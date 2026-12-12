@@ -4,7 +4,7 @@ Written 2026-12-11. Companion to [ryan-xu-pipeline-dossier.md](ryan-xu-pipeline-
 
 ## Short answer
 
-Yes, it is feasible on the existing PC, running Windows with WSL2, with no upgrades. Revised 2026-12-11 on that basis.
+Yes, it is feasible on the existing PC running native Windows, with no Linux (no WSL2, no dual boot, no Docker, which also runs Linux underneath) and no upgrades. Revised 2026-12-11 on that basis. Native Windows adds a porting step, because Xu's code and most standard genomics tools were written for Linux and macOS. Section 6 lists what runs, what must be ported, and what is replaced.
 
 The fixed hardware changes the strategy more than the tools. Xu won on volume: 62,000 samples, cheap per sample, accepting that 60% yielded nothing. On one 64 GB workstation the budget is roughly 40 to 80 samples, so the plan is built to get the most out of each sample instead. Section 4 lists what that changes, section 5 gives the phases, and section 6 the machine setup.
 
@@ -103,37 +103,37 @@ Xu's design choices were driven by cost per sample across tens of thousands of r
 |---|---|---|
 | Statistical ranker, hourly reranking, 60% of runs wasted | Selection had to be automatic and cheap | Hand-built shortlist. Every candidate is pre-screened before it is run (4.1), so almost no run is wasted |
 | 4-k fast assembly mode | Quality mode cost 42 to 56% more CPU for a small gain | 6-k quality mode (`--klist 21,31,49,73,95,119`, no `--fast`). CPU time is not our constraint |
-| His pipeline only | It recovered 2.5 to 12 times more genomes per CPU-hour | Run his pipeline and a standard one (MEGAHIT plus a binner) on every sample and keep the better bin for each genome. His own tests show the standard route recovers slightly more per sample in some single-sample cases |
+| His pipeline only | It recovered 2.5 to 12 times more genomes per CPU-hour | His pipeline is the main route, because MEGAHIT and the standard binners do not run on native Windows. As a cross-check, port his own C++ rewrites `megahit_99` and `metabat2_fast` and run them on the same reads (stretch goal, see 6.3) |
 | Kept sub-1 kb pieces in output bins | Recovers low-coverage sequence | Drop them at output (`--min-contig-len 1000`). His forensics show this removes most chimera failures at no cost |
-| `bm-qc` pre-filter and known-species pre-strip | Saved QC compute on 6.6 million bins | Skip both. Run the real checks on every eukaryotic bin. This also removes the need to retrain his unpublished model weights |
+| `bm-qc` pre-filter and known-species pre-strip | Saved QC compute on 6.6 million bins | Skip the pre-strip and the prokaryote predictor (so no need for his unpublished model weights). Keep and port `bm-qc`'s eukaryote module, because it measures BUSCO completeness without the Linux-only tools compleasm depends on |
 | Tool speed-ups (11 rewrites) | Iteration time and fleet cost | Skip all of them except `megahit_99` as the baseline assembler |
 | Single-sample mode only | Simpler fleet | Small co-assemblies where a study has several samples of the same community (total input still about 10 Gbp) |
 | Bulk automated novelty by ANI | 285,000 genomes to screen | Each genome checked individually: marker genes, protein identity, and a tree |
 | No organelle handling | Not his target | Dedicated organelle assembly per sample |
 
-The consequence for effort: section 3's tool work shrinks. The solver changes in 3.1 stay (size ceiling, positive eukaryote evidence, organelle handling, multi-sample). Section 3.2 (rebuilding `bm-qc`) is dropped. Section 3.3 and 3.4 stay but run per genome with existing tools rather than as a custom high-throughput stage.
+The consequence for effort: section 3's tool work shrinks. The solver changes in 3.1 stay (size ceiling, positive eukaryote evidence, organelle handling, multi-sample). Section 3.2 is reduced to the eukaryote module of `bm-qc`, rebuilt with algal lineage sets and validated on reference algae. Sections 3.3 and 3.4 stay but run per genome, using the Windows-native tools in section 6.2.
 
 ### 4.1 Sample selection becomes the main lever
 
 1. **Shortlist by metadata and taxonomy.** Query the NCBI STAT taxonomy table (hosted in BigQuery, free tier or a few dollars; the only cloud step) for runs with a high algal read share, then filter by habitat from section 2.2 and by the studies in the dossier. Aim for about 300 candidates.
-2. **Pre-screen each candidate for a few minutes.** `fastq-dump -X 500000` fetches only the first half-million reads over the network. Classify them against a small algal and host protein set to measure the real algal share and which lineage dominates. This costs about 150 MB of download per candidate and replaces Xu's Logan and ranker machinery.
+2. **Pre-screen each candidate for a few minutes.** `fastq-dump -X 500000` (sra-tools has official Windows builds) fetches only the first half-million reads over the network. Classify them with DIAMOND against a small algal and host protein set to measure the real algal share and which lineage dominates. This costs about 150 MB of download per candidate and replaces Xu's Logan and ranker machinery.
 3. **Apply the coverage rule.** Estimated coverage = 10 Gbp × algal share ÷ expected genome size. Keep runs at 20x or more. A 30% share of a 50 Mb alga gives 60x.
 4. **Balance the final list by hand** across lineages and habitats (green algae, diatoms, haptophytes, red algae, symbionts, extreme habitats), about 60 runs plus reserves, with two or three small co-assembly sets.
 
-### 4.2 Per-sample workflow
+### 4.2 Per-sample workflow (all native Windows)
 
-1. Download the `.sra` to the hard disk, then pipe locally into `bm-graph` with `--max-bases` at 10 Gbp and `--max-ram-gb 44`.
+1. Download the `.sra` to the hard disk, convert to FASTQ on the NVMe with `fasterq-dump`, and run `bm-graph` with `--max-bases` at 10 Gbp and `--max-ram-gb 46`. Writing a file avoids Windows pipe problems; a 10 Gbp sample is about 25 GB of temporary FASTQ.
 2. Solver with the algae changes; emit bins with pieces under 1 kb dropped.
-3. In parallel on spare threads: `megahit_99` plus a standard binner on the same reads.
-4. Organelles: Tiara labels plastid and mitochondrial contigs; assemble them separately with an organelle assembler such as GetOrganelle (to be confirmed as the best current choice) and pair them to nuclear bins.
-5. Every eukaryotic bin from both routes: compleasm with the best-fitting lineage set, taxon votes per contig against the reduced protein database, host and contaminant removal, 18S and rbcL extraction.
-6. Pick the better bin per genome, record why, and write a one-page record per genome.
+3. Organelles: the solver already emits closed circular sequences from 1.5 kb up. Label plastid and mitochondrial contigs with Tiara and with DIAMOND hits to organelle proteins, then pair them to nuclear bins by co-occurrence.
+4. Every eukaryotic bin: completeness from the ported `bm-qc` eukaryote module, cross-checked by DIAMOND `blastx` against the BUSCO lineage proteins; taxon votes per contig with DIAMOND against the reduced protein database; host and contaminant removal; 18S and rbcL found with BLAST+.
+5. Stretch: the ported `megahit_99` plus `metabat2_fast` on the same reads, keeping the better bin per genome.
+6. Write a one-page record per genome.
 
 ## 5. Phases
 
 | Phase | Work | Output | Wall time (estimate) |
 |---|---|---|---|
-| 0. Setup and reproduce | WSL2 setup (section 6). Build the repo. Run one public sample end to end at 16, 24 and 48 threads to measure time and peak memory | Working fork; measured hours and GB per sample, which resets every estimate below | 2 to 3 days |
+| 0. Port and reproduce | Windows toolchain (section 6). Port Xu's code to Windows and pass its own test suites. Run one of his published benchmark samples and compare with his reported scores. Time one sample at 16, 24 and 48 threads | Working Windows fork; measured hours and GB per sample, which resets every estimate below | 1 to 2 weeks, mostly porting |
 | 1. Algal benchmark | Simulated communities from 20 to 30 reference algae with organelles, bacteria and a host, sized to fit 10 Gbp. A frozen scorer | The test that tells us whether a change helps | 2 to 3 days |
 | 2. Solver changes | Section 3.1 only, one change at a time against the benchmark | Algae-tuned solver with before and after numbers | 1 to 2 weeks, mostly engineering |
 | 3. Selection | Section 4.1 | About 60 chosen runs with measured algal share | 2 to 3 days |
@@ -144,54 +144,77 @@ The consequence for effort: section 3's tool work shrinks. The solver changes in
 
 Cost is electricity, roughly $2 a day under load, plus model usage for the agents.
 
-Timing: I estimate 4 to 6 hours per sample with quality-mode assembly, the second pipeline and organelle work, so 4 to 6 samples a day. That is derived from Xu's costs and an assumed cloud price, not measured; phase 0 replaces it with a real number. If the machine is twice as slow, cut the main batch rather than extend it.
+Timing: I estimate 3 to 6 hours per sample with quality-mode assembly, the eukaryote checks and organelle work, so 4 to 6 samples a day. That is derived from Xu's costs and an assumed cloud price, not measured; phase 0 replaces it with a real number. If the machine is twice as slow, cut the main batch rather than extend it.
 
 Realistic expectation: if two thirds of pre-screened samples yield a medium-quality or better algal genome, that is 30 to 50 genomes, of which the novel ones will be a minority. Organelle genomes should be more numerous than nuclear ones.
 
-## 6. Machine setup: Windows with WSL2, as is
+## 6. Machine setup: native Windows, as is
 
 Hardware: Threadripper 2970WX (24 cores, 48 threads), 64 GB RAM, 512 GB NVMe system disk, 4 TB hard disk (D:), GTX 1650, Wi-Fi.
 
-### 6.1 Setup
+### 6.1 Porting Xu's code
 
-1. `wsl --install -d Ubuntu-24.04`. Virtualization is already enabled.
-2. Create `%UserProfile%\.wslconfig`:
-   ```
-   [wsl2]
-   memory=54GB
-   processors=48
-   swap=32GB
-   ```
-   By default WSL takes only about half the RAM. This leaves about 10 GB for Windows, so close heavy Windows applications during runs.
-3. Keep code, databases and scratch inside the Linux filesystem (`~/`), which sits on the NVMe. Use the hard disk at `/mnt/d` only for sequential copies of downloaded archives and finished results, because WSL access to Windows drives is slow.
-4. Install `build-essential`, `libdeflate-dev`, `zlib1g-dev`, Rust via rustup, Python 3.12 with `uv`, `sra-tools`, `awscli`, and a micromamba environment for compleasm, Tiara, DIAMOND or MMseqs2, MEGAHIT and a binner. Build Xu's repo per its README; the Makefiles have an x86-64 path.
-5. Turn off sleep and pause Windows updates during a batch.
+I checked the source. It targets macOS and Linux only, but the obstacles are small and specific:
 
-### 6.2 Limits and how the plan respects them
+| Component | What blocks a Windows build | Effort |
+|---|---|---|
+| `bm-graph` | Build script looks for `libdeflate` only in Unix paths; a few `cfg(unix)` blocks | Small. Supply `libdeflate` through vcpkg and adjust the build script |
+| `bm-onephase`, `opus_onephase` (Python) | Library loaded as `.so`/`.dylib`; one `os.getuid()` call and a `/var/tmp` path | Small |
+| `bm-scg-m4` | Links system zlib | Small |
+| `bm-uemb` | Uses Apple's or a Unix BLAS library | Small to medium. Link OpenBLAS, or run the solver with `--no-uemb`, which his README supports |
+| `bm-qc`, `megahit_99`, `bm-sketch` | Direct POSIX memory-mapping calls | Medium. Replace with a Windows file-mapping shim |
+
+Toolchain: Rust (MSVC target), Visual Studio Build Tools for C++20, vcpkg for zlib and libdeflate, Python 3.12 with numpy, scipy, pandas and numba. All are standard on Windows.
+
+Verification without a Linux reference: his crates ship unit tests (61 in `bm-graph`, plus Python tests including a Rust-to-Python parity test), and his reports give scores on public benchmarks such as CAMI II and ZymoBIOMICS. The port passes when the tests pass and a benchmark sample scores in line with his reported numbers.
+
+### 6.2 Supporting tools on Windows
+
+The Windows status below is from my knowledge of these tools and needs confirming at install time.
+
+| Job | Linux tool in the earlier plan | Native Windows route |
+|---|---|---|
+| Download and convert reads | sra-tools, AWS CLI | Same. Both have official Windows builds |
+| Protein search, taxon votes | DIAMOND or MMseqs2 | DIAMOND, official Windows binary |
+| Contig domain and organelle labels | Tiara | Tiara is Python on PyTorch and should install with pip. If not, DIAMOND votes alone |
+| Eukaryote completeness | compleasm (needs miniprot and HMMER, Unix-only) | Ported `bm-qc` eukaryote module, cross-checked with DIAMOND `blastx` against BUSCO lineage proteins |
+| Second assembler and binner | MEGAHIT, MetaBAT2, SemiBin2 (Unix-only) | Xu's `megahit_99` and `metabat2_fast` ported, as a stretch goal |
+| Organelle assembly | GetOrganelle (Unix-only dependencies) | Solver's circular output plus labelling (4.2 step 3) |
+| Marker genes, novelty | skani, Barrnap | BLAST+ (official Windows build) for 18S, rbcL and genome-to-genome identity; protein identity over shared BUSCO genes with DIAMOND |
+| Trees | MAFFT, IQ-TREE, FastTree | Same. All have Windows builds |
+
+### 6.3 What is lost by staying on Windows, stated plainly
+
+1. **An independent second pipeline.** On Linux, every sample would also go through MEGAHIT and a standard binner, so results would not depend on Xu's unreviewed solver. On Windows the cross-check is his own rewrites of those tools, which is weaker and costs extra porting.
+2. **The standard completeness score.** Other groups report BUSCO or compleasm numbers. Ours will come from a reimplementation that Xu validated only on three fungi, so phase 1 must validate it on reference algae. For any genome proposed as new, I would want the standard score confirmed on some other machine before publication.
+3. **One to two weeks** of porting before the first sample runs.
+
+### 6.4 Limits and how the plan respects them
 
 | Resource | Limit | How it is handled |
 |---|---|---|
-| RAM 64 GB (54 GB to WSL) | Xu used 28 GB per job up to 9.5 Gbp and 92 GB or more beyond | One assembly at a time, 10 Gbp cap, `--max-ram-gb 44`. Second pipeline and QC share the remaining ~10 GB, so MEGAHIT runs after the main assembly if memory is tight |
-| CPU | Only two of the four dies connect directly to memory. WSL2 normally hides this layout, so jobs cannot be pinned to the right cores | Do not assume 48 threads is fastest for assembly. Phase 0 times 16, 24 and 48 and fixes the setting. Marker searches and alignments are less sensitive and can use whatever is left |
-| NVMe 477 GB | Shared with Windows | Needs about 150 GB free: tools 30, databases 40, scratch 60, headroom. Check before starting; if short, move the WSL disk image's bulk data rather than the scratch |
+| RAM 64 GB | Xu used 28 GB per job up to 9.5 Gbp and 92 GB or more beyond. Windows itself was using about 16 GB in the screenshot | One assembly at a time, 10 Gbp cap, `--max-ram-gb 46`. Close other applications during runs. Keep the page file on the NVMe as a safety net |
+| CPU | Only two of the four dies connect directly to memory | Native Windows can see this layout, which WSL2 could not. Pin assembly to the two memory-attached dies (`start /node` or a processor-affinity mask) and run searches on the other two. Enabling Dynamic Local Mode in AMD Ryzen Master is worth testing. Phase 0 times 16, 24 and 48 threads and fixes the setting |
+| NVMe 477 GB | Shared with Windows | Needs about 150 GB free: tools and databases 60, FASTQ and assembly scratch 70, headroom. Add Microsoft Defender exclusions for the scratch and database folders, which otherwise slow file-heavy jobs considerably |
 | Hard disk | Slow for random access | Archives and results only. 60 samples is about 250 GB of downloads |
-| Wi-Fi | 10 to 30 MB/s realistic | Download first, then process. A background queue stays a few samples ahead. Check for an internet data cap |
+| Wi-Fi | 10 to 30 MB/s realistic | Download first, then process, with a background queue a few samples ahead. Check for an internet data cap |
 | GPU | Not usable | Xu's GPU path is Apple-only |
 
-### 6.3 What does not fit, and what we do instead
+Also turn off sleep and pause Windows updates during a batch.
+
+### 6.5 What does not fit, and what we do instead
 
 | Item | Instead |
 |---|---|
 | Samples that need more than 10 Gbp | Not selected. The pre-screen and coverage rule exclude them |
 | Large co-assemblies | Subsampled sets totalling about 10 Gbp |
-| metaSPAdes | MEGAHIT or `megahit_99` (9 to 12 GB) |
 | Full nr protein database | Reduced set: EukProt plus RefSeq algae, protists, and representative plants, animals, fungi and bacteria, 10 to 30 GB |
-| GTDB-Tk, CheckM2, GUNC, large skani indexes | Prokaryote tools, not used |
+| Prokaryote QC tools (CheckM2, GUNC, GTDB-Tk) | Not used |
 | Thousands of samples | Out of scope |
 
 ## 7. Main risks
 
-1. **Xu's numbers are unreviewed and his reports are AI-written.** Phase 0 checks the code before anything is built on it. Running a standard pipeline alongside also means the project does not depend on his solver working well for algae.
+1. **Xu's numbers are unreviewed and his reports are AI-written.** Phase 0 checks the code before anything is built on it. On Windows the project depends on his solver more than it would on Linux (6.3), so the benchmark in phase 1 carries more weight.
 2. **Memory is the unknown.** His 28 GB figure is for prokaryote-dominated samples in fast mode. Quality mode on a eukaryote-rich sample may need more. If phase 0 shows 10 Gbp does not fit, lower the cap to 6 to 8 Gbp and tighten the coverage rule.
 3. **Fragmentation.** Repeat-rich algal genomes will assemble in small pieces from short reads. Gene-space completeness can be good while contiguity is poor.
 4. **Eukaryote contamination checks are weaker than bacterial ones.** With few genomes, each can be audited individually, which is the advantage of the small scale.
