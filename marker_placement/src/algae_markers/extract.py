@@ -237,7 +237,20 @@ def build_locus(
         extra = contig_gap - seed_gap
         if extra > p.min_intron:
             introns.append(extra)
-            segments.append([b.lo, b.hi])
+            # The seed bases between the two hits are exon that did not
+            # align: keep that many contig bases, split across both sides of
+            # the intron, and drop only the extra. When the hits overlap on
+            # the seed (each ran into the intron), trim the overlap from both
+            # sides so it is not written twice.
+            overlap = max(0, (a.qe - b.qs + 1) * unit)
+            grow_a = (seed_gap + 1) // 2 - (overlap + 1) // 2
+            grow_b = seed_gap // 2 - overlap // 2
+            if strand == 1:
+                segments[-1][1] += grow_a
+                segments.append([b.lo - grow_b, b.hi])
+            else:
+                segments[-1][0] -= grow_a
+                segments.append([b.lo, b.hi + grow_b])
         else:
             # Same exon: absorb the gap (or overlap) into the current segment.
             if strand == 1:

@@ -54,10 +54,27 @@ class BinSummary:
     flags: list[str] = field(default_factory=list)
 
 
+def unique_bin_names(paths: list[Path]) -> dict[Path, str]:
+    """Bin name per file. Per-sample binners name every sample's bins
+    bin.1.fa, so when stems collide prefix the parent folder; if that still
+    collides, stop rather than merge two bins."""
+    stems = [_bin_name(p) for p in paths]
+    out: dict[Path, str] = {}
+    for p, stem in zip(paths, stems):
+        out[p] = f"{p.parent.name}_{stem}" if stems.count(stem) > 1 else stem
+    seen: dict[str, Path] = {}
+    for p, n in out.items():
+        if n in seen:
+            raise ValueError(f"bins {seen[n]} and {p} would both be named {n!r}; rename one")
+        seen[n] = p
+    return out
+
+
 def _primary(placements: list[Placement], loci: dict[str, Locus]) -> Placement | None:
     if not placements:
         return None
-    return max(placements, key=lambda pl: (pl.best_identity is not None, loci[pl.locus_id].chain_bits))
+    return max(placements, key=lambda pl: (pl.best_identity is not None, not loci[pl.locus_id].partial,
+                                           loci[pl.locus_id].chain_bits))
 
 
 def summarise_bin(bin_name: str, loci: list[Locus], placements: list[Placement]) -> BinSummary:
@@ -141,9 +158,13 @@ def run_pipeline(
     if not refsets:
         log("warning: no reference sets found; markers will be extracted but not placed")
     all_loci: list[Locus] = []
-    for b in find_bins(bins):
-        log(f"extracting markers from {b.name}")
-        loci = extract_bin(b, tools, extract_params, work_dir=work / "extract" / b.name.replace(" ", "_"))
+    bin_files = find_bins(bins)
+    names = unique_bin_names(bin_files)
+    for b in bin_files:
+        name = names[b]
+        log(f"extracting markers from {b} as {name}")
+        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+        loci = extract_bin(b, tools, extract_params, work_dir=work / "extract" / safe, bin_name=name)
         all_loci.extend(loci)
     write_loci(all_loci, out_dir / "loci.fasta")
 
@@ -156,10 +177,18 @@ def run_pipeline(
         placements.extend(place_markers(queries, ref, tools, place_params, work_dir=work / "place",
                                         tree_dir=out_dir / "trees"))
 
-    bin_names = list(dict.fromkeys(l.bin for l in all_loci))
-    for b in find_bins(bins):
-        if _bin_name(b) not in bin_names:
-            bin_names.append(_bin_name(b))
+    # Partial loci (short of the seed or cut by a contig end) give a local
+    # identity that can overstate similarity; say so on the placement.
+    by_locus = {l.locus_id: l for l in all_loci}
+    for pl in placements:
+        loc = by_locus.get(pl.locus_id)
+        if loc is not None and loc.partial and "partial_query" not in pl.flags:
+            pl.flags.append("partial_query")
+
+    bin_names = list(dict.fromkeys(names[b] for b in bin_files))
+    for n in dict.fromkeys(l.bin for l in all_loci):
+        if n not in bin_names:
+            bin_names.append(n)
     summaries = []
     for name in bin_names:
         loci = [l for l in all_loci if l.bin == name]

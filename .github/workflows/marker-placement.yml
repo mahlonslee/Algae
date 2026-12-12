@@ -1,0 +1,28 @@
+name: marker-placement tests
+
+on:
+  push:
+    paths: ["marker_placement/**", ".github/workflows/marker-placement.yml"]
+  pull_request:
+    paths: ["marker_placement/**", ".github/workflows/marker-placement.yml"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      # BLAST+, MAFFT and FastTree for the integration tests (Linux only;
+      # on Windows those tests skip and the unit tests still run)
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q ncbi-blast+ mafft fasttree
+      - run: pip install -e "marker_placement[test]"
+      - run: python -m pytest -q -rs
+        working-directory: marker_placement

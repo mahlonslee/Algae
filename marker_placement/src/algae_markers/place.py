@@ -231,7 +231,9 @@ def build_tree(
     return newick, leaf_to_ref
 
 
-def tree_placement(newick: str, leaf_to_ref: dict[str, str], ref: RefSet, pl: Placement) -> None:
+def tree_placement(newick: str, leaf_to_ref: dict[str, str], ref: RefSet, pl: Placement,
+                   support_scale: float = 1.0) -> None:
+    """support_scale: 100 for IQ-TREE UFBoot (0-100), 1 for FastTree local support (0-1)."""
     tree = parse_newick(newick)
     dist = tree.distances_from("QUERY")
     ordered = sorted(dist.items(), key=lambda kv: kv[1])
@@ -247,7 +249,7 @@ def tree_placement(newick: str, leaf_to_ref: dict[str, str], ref: RefSet, pl: Pl
     pl.tree_lineage = lineage_to_str(lin)
     pl.tree_rank = RANKS[len(lin) - 1] if lin else ""
     if support is not None:
-        pl.tree_support = round(support / 100.0 if support > 1.0 else support, 3)
+        pl.tree_support = round(support / support_scale, 3)
 
 
 def place_markers(
@@ -305,7 +307,8 @@ def place_markers(
                     tf = tree_dir / f"{safe}.nwk"
                     tf.write_text(_rename_leaves(newick, leaf_to_ref, ref), encoding="utf-8")
                     pl.tree_file = str(tf)
-                tree_placement(newick, leaf_to_ref, ref, pl)
+                tree_placement(newick, leaf_to_ref, ref, pl,
+                               support_scale=100.0 if p.tree == "iqtree" else 1.0)
         for _, pl in placements:
             _flag(pl)
         return [pl for _, pl in placements]

@@ -131,6 +131,37 @@ def test_build_locus_excises_intron_and_extends(minus):
     assert not loc.partial
 
 
+@pytest.mark.parametrize("minus", [False, True])
+@pytest.mark.parametrize("gap", [40, -30])
+def test_build_locus_keeps_unaligned_exon_beside_intron(minus, gap):
+    """Hits that stop short of the intron (gap > 0) must not lose exon bases;
+    hits that overlap on the seed (gap < 0) must not write bases twice."""
+    rng = random.Random(3)
+    gene = "".join(rng.choices("ACGT", k=1800))
+    contig = _contig_with_gene(rng, gene, intron_at=900, intron_len=400, minus=minus)
+    # gene position g -> contig position (plus strand); hits that overlap on
+    # the seed run |gap|/2 bases into the intron on each side
+    pos = lambda g: 1000 + g + (400 if g > 900 else 0)
+    if gap > 0:
+        a_end, b_start = 900 - gap // 2, 901 + gap - gap // 2
+        a_hi, b_lo = pos(a_end), pos(b_start)
+    else:
+        a_end, b_start = 900 - gap // 2, 901 + gap // 2
+        a_hi, b_lo = pos(900) - gap // 2, pos(901) + gap // 2
+    if not minus:
+        h1 = _hsp(21, a_end, pos(21), a_hi)
+        h2 = _hsp(b_start, 1780, b_lo, pos(1780))
+    else:
+        L = len(contig)
+        mpos = lambda g: L - pos(g) + 1
+        h1 = _hsp(21, a_end, L - a_hi + 1, mpos(21), strand=-1)
+        h2 = _hsp(b_start, 1780, mpos(1780), L - b_lo + 1, strand=-1)
+    bits, chain = best_chain([h1, h2], max_gap=2500, overlap_tol=40)
+    loc = build_locus("b", "contig1", contig, chain, bits, (None, 0.0), ExtractParams())
+    assert abs(loc.introns[0] - 400) <= abs(gap) and len(loc.introns) == 1
+    assert loc.sequence == gene
+
+
 def test_build_locus_protein_extension_keeps_frame():
     rng = random.Random(2)
     prot_len = 470
@@ -269,3 +300,31 @@ def test_toolbox_tool_dir(tmp_path: Path):
 def test_blast_db_args_avoid_spaces(tmp_path: Path):
     cwd, name = blast_db_args(tmp_path / "dir with space" / "ref")
     assert " " not in name and cwd.name == "dir with space"
+
+
+# ---------------------------------------------------------------- review fixes
+
+def test_same_named_bins_from_different_folders_stay_separate(tmp_path):
+    from algae_markers.pipeline import unique_bin_names
+    a = tmp_path / "sample1" / "bin.1.fa"
+    b = tmp_path / "sample2" / "bin.1.fa"
+    c = tmp_path / "sample2" / "bin.2.fa"
+    names = unique_bin_names([a, b, c])
+    assert names[a] == "sample1_bin.1" and names[b] == "sample2_bin.1" and names[c] == "bin.2"
+    with pytest.raises(ValueError):
+        unique_bin_names([a, tmp_path / "x" / "sample1" / "bin.1.fa"])
+
+
+@pytest.mark.parametrize("scale,raw,expected", [(100.0, 1, 0.01), (100.0, 95, 0.95), (1.0, 0.95, 0.95)])
+def test_tree_support_scale_follows_tree_program(scale, raw, expected):
+    from types import SimpleNamespace
+    from algae_markers.place import tree_placement
+    from algae_markers.taxonomy import RANKS
+    full = lambda *xs: tuple(xs) + tuple(f"{xs[-1]}_{i}" for i in range(len(RANKS) - len(xs)))
+    tax = {"r1": full("Eukaryota", "A", "B", "s1"), "r2": full("Eukaryota", "A", "B", "s2"),
+           "r3": full("Eukaryota", "C", "D")}
+    newick = f"((QUERY:0.01,(R1:0.01,R2:0.01){raw}:0.02){raw}:0.05,R3:0.3);"
+    pl = Placement(locus_id="x", marker="18S", query_length=1800)
+    tree_placement(newick, {"R1": "r1", "R2": "r2", "R3": "r3"}, SimpleNamespace(taxonomy=tax), pl,
+                   support_scale=scale)
+    assert pl.tree_support == expected
