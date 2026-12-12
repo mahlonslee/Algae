@@ -1,0 +1,258 @@
+"""Configuration: one TOML file, with defaults for everything that has a sensible one.
+
+See `pilot.example.toml` for the annotated version. Command templates are lists of
+strings, one argument per item, so paths with spaces (such as C:\\LLM Projects) need no
+quoting. Placeholders in braces, such as {out} or {threads}, are filled in per step.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULTS: dict = {
+    "paths": {
+        "shortlist": "",          # algae_pilot_shortlist.csv
+        "work": "",               # fast scratch (NVMe): FASTQ, graph, intermediate files
+        "data": "",               # big slow disk: .sra cache, results, state, logs
+        "sra_cache": "",          # default <data>/sra
+        "euk_qc_src": "",         # folder holding the euk_qc package (…/euk_qc/src), if not pip-installed
+        "markers_src": "",        # folder holding algae_markers (…/marker_placement/src), if not pip-installed
+    },
+    "run": {
+        "cap_gbp": 10.0,              # read cap per job (summed over runs in a co-assembly)
+        "threads": 24,
+        "max_ram_gb": 46,
+        "fetch_ahead": 1,             # jobs downloaded ahead of the one being assembled
+        "stream_above_cap_factor": 1.15,  # runs bigger than cap x this are streamed (first N reads), not prefetched
+        "fastq_gb_per_gbp": 2.4,      # disk estimate for uncompressed FASTQ
+        "sra_gb_per_gbp": 0.6,        # disk estimate for a .sra file
+        "assembly_scratch_gb": 60,    # disk kept free for the graph and solver of the job being assembled
+        "min_free_work_gb": 20,       # never let the scratch disk drop below this
+        "min_free_data_gb": 50,
+        "keep_sra": True,
+        "keep_fastq": False,
+        "keep_graph": False,
+        "keep_work": False,
+        "keep_failed_work": False,    # never delete a failed job's finished steps, even when short of space
+        "stop_after_same_failures": 3,  # stop the batch when this many jobs in a row fail at the same step (0 = never)
+        "skip_single_end": True,
+        "include_slices": [],         # empty = all
+        "prevent_sleep": True,
+        "ram_wait_minutes": 20,       # wait this long for free RAM before an assembly, then go ahead
+        "disk_wait_hours": 6,         # wait this long for disk space to free up before failing a job
+        "stop_file": "STOP",          # create <data>/STOP to stop cleanly after the current step
+    },
+    "network": {
+        "check_hosts": ["www.ncbi.nlm.nih.gov", "sra-pub-run-odp.s3.amazonaws.com"],
+        "retries": 4,                 # failures with the network up, per download step
+        "backoff_s": 60,
+        "offline_wait_hours": 12,     # how long to wait for the connection to come back
+        "poll_s": 60,
+    },
+    "timeouts_hours": {
+        "fetch": 12, "assemble": 36, "bin": 24, "qc": 24, "place": 12, "archive": 6,
+    },
+    "tools": {
+        "python": "",                 # default: the Python running the runner
+        "prefetch": "prefetch",
+        "fasterq_dump": "fasterq-dump",
+        "fastq_dump": "fastq-dump",
+        "bm_graph": "bm-graph",
+        "diamond": "diamond",
+    },
+    "env": {},                        # extra environment for every tool
+    "commands": {
+        "prefetch": ["{prefetch}", "{acc}", "--output-directory", "{sra_dir}",
+                     "--max-size", "100g", "--resume", "yes"],
+        "fasterq_dump": ["{fasterq_dump}", "{sra_file}", "--split-3", "--outdir", "{out}",
+                         "--temp", "{tmp}", "--threads", "{fetch_threads}", "--skip-technical"],
+        "probe": ["{fastq_dump}", "--skip-technical", "-X", "{probe_spots}", "-Z", "{acc}"],
+        "stream": ["{fastq_dump}", "--split-3", "--skip-technical", "-X", "{max_spots}",
+                   "--outdir", "{out}", "{acc}"],
+        "assemble": ["{bm_graph}", "--out", "{out}", "--threads", "{threads}", "--pairs", "{pairs}",
+                     "--max-bases", "{max_bases}", "--max-ram-gb", "{max_ram_gb}"],
+        "assemble_single": [],
+        "bin": ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{out}",
+                "--no-uemb", "--algae"],
+        "diamond": ["{diamond}", "blastx", "-q", "{query}", "-d", "{diamond_db}", "-o", "{out}",
+                    "--threads", "{threads}", "--range-culling", "-F", "15", "--top", "10",
+                    "--evalue", "1e-5", "--outfmt", "6", "qseqid", "sseqid", "pident", "length",
+                    "qstart", "qend", "evalue", "bitscore", "staxids"],
+        "tiara": [],                  # optional, e.g. ["C:\\envs\\tiara\\Scripts\\tiara.exe", "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
+        "markers": [],                # optional, must write marker<TAB>contig<TAB>start<TAB>end to {out}
+        "rrna": [],                   # optional, GFF3 or contig<TAB>type to {out}
+    },
+    "stage_env": {"bin": {}, "qc": {}, "place": {}, "assemble": {}, "fetch": {}},
+    "qc": {
+        "min_bin_mb": 2.0,            # bins below this skip the eukaryote check (bacteria-sized or fragments)
+        "diamond_db": "",
+        "taxdump": "",
+        "lineages": "",
+        "organelle_subjects": "",
+        "marker_list": "",
+        "markers_format": "generic",
+        "euk_qc_config": "",
+        "extra_args": [],
+        "place_tiers": ["HQ", "MQ", "LQ", "unscored"],
+    },
+    "place": {
+        "refs": "",
+        "tool_dir": "",
+        "tree": "fasttree",
+        "circular_glob": "ns1circ*",  # solver's closed circles: organelle candidates, always placed
+        "extra_args": [],
+    },
+    "coassembly": [],                 # [{name = "...", runs = ["SRR...", ...]}]
+}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _merge(base: dict, over: dict, where: str = "") -> dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        if k not in base and where not in ("env", "stage_env", "stage_env.bin", "stage_env.qc",
+                                             "stage_env.place", "stage_env.assemble", "stage_env.fetch"):
+            raise ConfigError(f"unknown setting [{where}] {k}" if where else f"unknown section [{k}]")
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            out[k] = _merge(base[k], v, f"{where}.{k}" if where else k)
+        else:
+            out[k] = v
+    return out
+
+
+@dataclass
+class Config:
+    raw: dict
+    source: Path | None = None
+    paths: dict = field(init=False)
+    run: dict = field(init=False)
+
+    def __post_init__(self):
+        self.paths = self.raw["paths"]
+        self.run = self.raw["run"]
+
+    # ---- locations
+    def path(self, key: str) -> Path | None:
+        v = self.paths.get(key) or ""
+        return Path(os.path.expandvars(os.path.expanduser(v))) if v else None
+
+    @property
+    def work(self) -> Path:
+        return self.path("work")
+
+    @property
+    def data(self) -> Path:
+        return self.path("data")
+
+    @property
+    def sra_cache(self) -> Path:
+        return self.path("sra_cache") or self.data / "sra"
+
+    @property
+    def state_dir(self) -> Path:
+        return self.data / "state"
+
+    @property
+    def results_dir(self) -> Path:
+        return self.data / "results"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.data / "logs"
+
+    @property
+    def stop_file(self) -> Path:
+        return self.data / self.run["stop_file"]
+
+    # ---- tools and commands
+    def tool(self, name: str) -> str:
+        v = self.raw["tools"].get(name) or ""
+        if name == "python" and not v:
+            return sys.executable
+        return v
+
+    def tool_values(self) -> dict:
+        return {k: self.tool(k) for k in self.raw["tools"]}
+
+    def command(self, name: str, **values) -> list[str]:
+        tmpl = self.raw["commands"].get(name) or []
+        vals = self.tool_values()
+        vals.update({k: str(v) for k, v in values.items()})
+        out = []
+        for item in tmpl:
+            try:
+                out.append(str(item).format(**vals))
+            except KeyError as exc:
+                raise ConfigError(f"commands.{name}: unknown placeholder {exc} in {item!r}") from None
+        return out
+
+    def has_command(self, name: str) -> bool:
+        return bool(self.raw["commands"].get(name))
+
+    def env_for(self, stage: str) -> dict:
+        env = {str(k): str(v) for k, v in self.raw["env"].items()}
+        env.update({str(k): str(v) for k, v in self.raw["stage_env"].get(stage, {}).items()})
+        extra = []
+        if stage == "qc" and self.path("euk_qc_src"):
+            extra.append(str(self.path("euk_qc_src")))
+        if stage == "place" and self.path("markers_src"):
+            extra.append(str(self.path("markers_src")))
+        if extra:
+            prev = env.get("PYTHONPATH") or os.environ.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = os.pathsep.join(extra + ([prev] if prev else []))
+        return env
+
+    def timeout_s(self, stage: str) -> float | None:
+        h = self.raw["timeouts_hours"].get(stage)
+        return float(h) * 3600 if h else None
+
+
+def load_config(path: Path | str) -> Config:
+    path = Path(path)
+    try:
+        with open(path, "rb") as fh:
+            user = tomllib.load(fh)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    raw = _merge(DEFAULTS, user)
+    cfg = Config(raw, path)
+    validate(cfg)
+    return cfg
+
+
+def config_from_dict(user: dict) -> Config:
+    cfg = Config(_merge(DEFAULTS, user))
+    validate(cfg)
+    return cfg
+
+
+def validate(cfg: Config) -> None:
+    for key in ("shortlist", "work", "data"):
+        if not cfg.paths.get(key):
+            raise ConfigError(f"[paths] {key} must be set")
+    r = cfg.run
+    if float(r["cap_gbp"]) <= 0:
+        raise ConfigError("[run] cap_gbp must be positive")
+    if int(r["fetch_ahead"]) < 0:
+        raise ConfigError("[run] fetch_ahead must be 0 or more")
+    for name, tmpl in cfg.raw["commands"].items():
+        if not isinstance(tmpl, list) or not all(isinstance(x, str) for x in tmpl):
+            raise ConfigError(f"commands.{name} must be a list of strings (one argument per item)")
+    for name in ("prefetch", "fasterq_dump", "probe", "stream", "assemble", "bin"):
+        if not cfg.raw["commands"].get(name):
+            raise ConfigError(f"commands.{name} must not be empty")
+    seen = set()
+    for co in cfg.raw["coassembly"]:
+        if not isinstance(co, dict) or not co.get("name") or not co.get("runs"):
+            raise ConfigError("each [[coassembly]] needs name and runs")
+        if co["name"] in seen:
+            raise ConfigError(f"coassembly name {co['name']} used twice")
+        seen.add(co["name"])

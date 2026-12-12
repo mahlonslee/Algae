@@ -1,0 +1,86 @@
+# Settings for the algae pilot runner. Copy to pilot.toml and adjust the lines marked ADJUST.
+# Single quotes ('C:\like\this') keep Windows backslashes as they are.
+# Anything left out takes the default listed in src/pilot_runner/config.py.
+
+[paths]
+shortlist = 'C:\LLM Projects\Algae_ID\research\pilot-shortlist\algae_pilot_shortlist.csv'   # ADJUST
+work = 'C:\AlgaePilot\scratch'          # NVMe: FASTQ, graph and intermediate files of the current jobs
+data = 'D:\Algae_Data\pilot'            # hard disk: .sra cache, results, state, logs, pilot_summary.tsv
+euk_qc_src = 'C:\LLM Projects\Algae_ID\euk_qc\src'              # ADJUST, or leave '' if pip-installed
+markers_src = 'C:\LLM Projects\Algae_ID\marker_placement\src'   # ADJUST, or leave '' if pip-installed
+
+[run]
+cap_gbp = 10              # read cap per job; plan section 7 risk 2: lower to 6-8 if phase 0 says so
+threads = 24              # phase 0 timing (16, 24, 48) decides this
+max_ram_gb = 46
+fetch_ahead = 1           # download the next job while this one assembles
+keep_sra = true           # keep downloaded .sra files on D: (small runs only; big runs are streamed)
+keep_fastq = false
+keep_graph = false        # true copies each assembly graph to D: (large)
+skip_single_end = true    # one shortlist run is single-end; bm-graph's single-end input is untested
+stop_after_same_failures = 3  # stop the batch when this many jobs in a row fail at the same step
+keep_failed_work = false  # true: never delete a failed job's graph and bins, even when the NVMe is short
+include_slices = []       # e.g. ["E", "A"] for the positive controls and coverage-ready runs
+
+[network]
+retries = 4
+offline_wait_hours = 12   # Wi-Fi drops are waited out this long before a job is marked failed
+
+[timeouts_hours]
+assemble = 36
+bin = 24
+
+[tools]
+# Full paths, or names on PATH. Avoid spaces in the folder of the sra-tools and BLAST programs.
+prefetch = 'C:\bio\sratoolkit\bin\prefetch.exe'          # ADJUST
+fasterq_dump = 'C:\bio\sratoolkit\bin\fasterq-dump.exe'  # ADJUST
+fastq_dump = 'C:\bio\sratoolkit\bin\fastq-dump.exe'      # ADJUST
+bm_graph = 'C:\LLM Projects\Algae_ID\crates\bm-graph\target\release\bm-graph.exe'   # ADJUST
+diamond = 'C:\bio\bin\diamond.exe'                       # ADJUST
+python = ''               # '' = the Python running the runner
+
+[env]
+# Read by every tool. The solver needs these (see python/opus_onephase/README.md in the port).
+BM_BM_SCG_M4 = 'C:\LLM Projects\Algae_ID\crates\bm-scg-m4\target\release\bm-scg.exe'               # ADJUST
+BM_ONEPHASE_LIB = 'C:\LLM Projects\Algae_ID\crates\bm-onephase\target\release\bm_onephase.dll'      # ADJUST
+BM_SCG_PFAM_HMM = 'D:\Algae_Data\markers\pfam_markers.hmm.gz'                                        # ADJUST
+BM_SCG_TIGR_HMM = 'D:\Algae_Data\markers\tigr_markers.hmm.gz'                                        # ADJUST
+
+[stage_env.bin]
+PYTHONPATH = 'C:\LLM Projects\Algae_ID\python'           # ADJUST: where opus_onephase lives
+
+[commands]
+# One list item per argument. {out} is always the step's own output folder.
+# The solver with the algae profile. Check the flag names against the windows-port branch.
+bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{out}", "--no-uemb", "--algae"]
+# Optional extra inputs for the eukaryote check. Each must write its result to {out}.
+# {query} is all candidate bins in one FASTA; {bins_dir} holds them one file per bin.
+# tiara = ['C:\envs\tiara\Scripts\tiara.exe', "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
+# markers = [ ...the ported bm-qc / bm-scg-m4 eukaryote scanner, writing marker<TAB>contig<TAB>start<TAB>end to {out}... ]
+
+[qc]
+min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)
+diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'           # ADJUST
+taxdump = 'D:\Algae_Data\db\taxdump'                     # ADJUST: holds nodes.dmp and names.dmp
+organelle_subjects = ''
+marker_list = ''          # all marker ids of the set, when [commands] markers is used
+euk_qc_config = ''        # optional params.json for euk_qc thresholds
+place_tiers = ["HQ", "MQ", "LQ", "unscored"]
+
+[place]
+refs = 'D:\Algae_Data\db\marker_refs'                    # ADJUST: built with python -m algae_markers build-ref
+tool_dir = 'C:\bio\bin'                                  # ADJUST: blastn, makeblastdb, mafft.bat, FastTree.exe
+tree = "fasttree"
+
+# Co-assembly sets from the shortlist README. The read cap is shared equally between the runs.
+[[coassembly]]
+name = "PRJNA1233604_hotspring"
+runs = ["SRR32674778", "SRR32674777", "SRR32674780"]
+
+[[coassembly]]
+name = "PRJNA530373_river"
+runs = ["SRR31615982", "SRR31615984", "SRR31615985", "SRR31615986"]
+
+[[coassembly]]
+name = "PRJNA1403615_hypersaline"
+runs = ["SRR37523376", "SRR37523348", "SRR37523393"]

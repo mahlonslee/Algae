@@ -1,0 +1,241 @@
+"""Command line.
+
+  python -m pilot_runner check  --config pilot.toml      check tools, folders, disks, network
+  python -m pilot_runner plan   --config pilot.toml      list the jobs and the commands they will run
+  python -m pilot_runner run    --config pilot.toml      run (or resume) the pilot
+  python -m pilot_runner status --config pilot.toml      where every job stands
+  python -m pilot_runner reset  --config pilot.toml JOB --from STEP   redo a job from a step
+  python -m pilot_runner autostart --config pilot.toml   print the command that restarts the runner at log-on
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from . import __version__
+from .config import Config, ConfigError, load_config
+from .jobs import build_jobs, select_jobs
+from .report import write_summary
+from .runner import Runner
+from .stages import fetch_estimate_gb, fetch_mode
+from .state import STAGES, StateStore
+from .system import RunnerLock, available_ram_gb, free_gb, network_up
+
+log = logging.getLogger("pilot_runner")
+
+
+def setup_logging(cfg: Config | None, verbose: bool = False) -> None:
+    root = logging.getLogger("pilot_runner")
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    root.handlers.clear()
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
+    h = logging.StreamHandler(sys.stdout)
+    h.setFormatter(fmt)
+    root.addHandler(h)
+    if cfg is not None:
+        cfg.logs_dir.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(cfg.logs_dir / "runner.log", encoding="utf-8")
+        fh.setFormatter(fmt)
+        root.addHandler(fh)
+
+
+def _jobs(cfg: Config, a):
+    jobs = build_jobs(cfg)
+    return jobs, select_jobs(jobs, cfg, only=a.only or None, slices=a.slice or None,
+                             limit=a.limit, no_coassembly=a.no_coassembly)
+
+
+def _which(tool: str) -> str | None:
+    if not tool:
+        return None
+    p = Path(tool)
+    if p.is_file():
+        return str(p)
+    return shutil.which(tool)
+
+
+def cmd_check(cfg: Config, a) -> int:
+    problems, notes = [], []
+    jobs, sel = _jobs(cfg, a)
+    notes.append(f"shortlist: {len(jobs)} jobs, {len(sel)} selected")
+    for key in ("work", "data"):
+        p = cfg.path(key)
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            problems.append(f"[paths] {key} {p}: {exc}")
+            continue
+        notes.append(f"{key}: {p} ({free_gb(p):.0f} GB free)")
+    if cfg.work and cfg.data and free_gb(cfg.work) < float(cfg.run["assembly_scratch_gb"]) + \
+            float(cfg.run["min_free_work_gb"]) + float(cfg.run["cap_gbp"]) * float(cfg.run["fastq_gb_per_gbp"]):
+        problems.append("work disk has less free space than one job needs (FASTQ + assembly scratch + reserve)")
+    ram = available_ram_gb()
+    if ram is not None:
+        notes.append(f"RAM available now: {ram:.0f} GB (assembly asks for {cfg.run['max_ram_gb']})")
+    for name in ("prefetch", "fasterq_dump", "fastq_dump", "bm_graph", "python"):
+        hit = _which(cfg.tool(name))
+        (notes if hit else problems).append(f"tool {name}: {hit or 'NOT FOUND: ' + cfg.tool(name)}")
+    q = cfg.raw["qc"]
+    if q["diamond_db"]:
+        hit = _which(cfg.tool("diamond"))
+        (notes if hit else problems).append(f"tool diamond: {hit or 'NOT FOUND'}")
+    for key in ("diamond_db", "taxdump", "lineages", "organelle_subjects", "marker_list", "euk_qc_config"):
+        if q[key] and not Path(q[key]).exists():
+            problems.append(f"[qc] {key}: {q[key]} does not exist")
+    if not q["diamond_db"]:
+        notes.append("WARNING: [qc] diamond_db not set; the eukaryote check will run without taxon votes")
+    if not q["taxdump"] and not q["lineages"] and q["diamond_db"]:
+        problems.append("[qc] needs taxdump or lineages to read DIAMOND hits")
+    refs = cfg.raw["place"]["refs"]
+    if refs and not Path(refs).is_dir():
+        problems.append(f"[place] refs: {refs} is not a folder")
+    if not refs:
+        notes.append("WARNING: [place] refs not set; tree placement will be skipped")
+    for stage, mod in (("qc", "euk_qc"), ("place", "algae_markers"), ("bin", "opus_onephase")):
+        env = dict(os.environ)
+        env.update(cfg.env_for(stage))
+        r = subprocess.run([cfg.tool("python"), "-c", f"import {mod}"], env=env, capture_output=True, text=True)
+        (notes if r.returncode == 0 else problems).append(
+            f"python module {mod}: {'ok' if r.returncode == 0 else 'cannot import (' + (r.stderr.strip().splitlines() or ['?'])[-1] + ')'}")
+    up = network_up(cfg.raw["network"]["check_hosts"])
+    (notes if up else problems).append(f"network: {'up' if up else 'DOWN'}")
+    for n in notes:
+        print("  " + n)
+    for p in problems:
+        print("  PROBLEM: " + p)
+    print("ok" if not problems else f"{len(problems)} problem(s)")
+    return 0 if not problems else 1
+
+
+def cmd_plan(cfg: Config, a) -> int:
+    _all, sel = _jobs(cfg, a)
+    print(f"{len(sel)} jobs; reads capped at {cfg.run['cap_gbp']} Gbp per job\n")
+    print("rank\tjob\tslice\truns\tfetch\tfastq_gb_est")
+    for j in sel:
+        modes = ",".join(f"{r.acc}:{fetch_mode(cfg, r)}" for r in j.runs)
+        print(f"{j.rank}\t{j.name}\t{j.slice}\t{len(j.runs)}\t{modes}\t{fetch_estimate_gb(cfg, j):.0f}")
+    if sel:
+        j = sel[0]
+        w = cfg.work / j.name
+        r = j.runs[0]
+        print(f"\nCommands for {j.name} (first run):")
+        print("  fetch:   ", subprocess.list2cmdline(
+            cfg.command("prefetch", acc=r.acc, sra_dir=cfg.sra_cache)) if fetch_mode(cfg, r) == "prefetch"
+            else subprocess.list2cmdline(cfg.command("stream", acc=r.acc, max_spots="<N>", out=w / "fetch")))
+        print("  assemble:", subprocess.list2cmdline(cfg.command(
+            "assemble", out=w / "assemble", threads=cfg.run["threads"], pairs=f"{w}/fetch/{r.acc}_1.fastq,{w}/fetch/{r.acc}_2.fastq",
+            singles="", reads_dir=w / "fetch", max_bases=int(j.cap_gbp * 1e9), max_ram_gb=cfg.run["max_ram_gb"])))
+        print("  bin:     ", subprocess.list2cmdline(cfg.command("bin", graph=w / "assemble", out=w / "bin",
+                                                                   threads=cfg.run["threads"])))
+    return 0
+
+
+def cmd_status(cfg: Config, a) -> int:
+    jobs, sel = _jobs(cfg, a)
+    store = StateStore(cfg.state_dir)
+    counts: dict[str, int] = {}
+    print("job\tstatus\t" + "\t".join(STAGES) + "\terror")
+    for j in sel:
+        st = store.load(j.name)
+        counts[st["status"]] = counts.get(st["status"], 0) + 1
+        if a.all or st["status"] != "pending" or any(st["stages"][s]["status"] != "pending" for s in STAGES):
+            print(f"{j.name}\t{st['status']}\t" + "\t".join(st["stages"][s]["status"] for s in STAGES)
+                  + f"\t{(st.get('error') or '')[:120]}")
+    print("\n" + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
+    write_summary(cfg, jobs, store)
+    print(f"summary: {cfg.data / 'pilot_summary.tsv'}")
+    return 0
+
+
+def cmd_reset(cfg: Config, a) -> int:
+    jobs = {j.name: j for j in build_jobs(cfg)}
+    store = StateStore(cfg.state_dir)
+    cfg.data.mkdir(parents=True, exist_ok=True)
+    lock = RunnerLock(cfg.data / "runner.lock")
+    if not lock.acquire():
+        print("the runner is working right now; stop it first (STOP file or Ctrl+C), then reset",
+              file=sys.stderr)
+        return 3
+    for name in a.jobs:
+        if name not in jobs:
+            print(f"unknown job {name}", file=sys.stderr)
+            lock.release()
+            return 2
+        if a.skip:
+            store.update(name, lambda st: st.update(status="skipped", error="skipped by the user"))
+        else:
+            store.reset_from(name, a.step, "reset by the user")
+        print(f"{name}: {'skipped' if a.skip else 'will redo from ' + a.step}")
+    lock.release()
+    return 0
+
+
+def cmd_autostart(cfg: Config, a) -> int:
+    py = cfg.tool("python")
+    cfgp = Path(cfg.source).resolve() if cfg.source else Path("pilot.toml")
+    action = subprocess.list2cmdline([py, "-m", "pilot_runner", "run", "--config", str(cfgp)])
+    print("To start the runner again automatically after a restart (for example a Windows Update),")
+    print("run this once in a Command Prompt. It creates a Task Scheduler task that starts the")
+    print("runner when you log on. The runner skips finished work, so starting it twice is harmless:")
+    print("the second copy sees the lock and exits.\n")
+    print(f'schtasks /Create /TN "Algae pilot runner" /SC ONLOGON /RL LIMITED /TR "{action.replace(chr(34), chr(92) + chr(34))}"')
+    print('\nTo remove it later:  schtasks /Delete /TN "Algae pilot runner" /F')
+    print("If PYTHONPATH or other variables are needed, put them in [env] in the config, not the task.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="pilot_runner", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"pilot_runner {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p, selection=True):
+        p.add_argument("--config", required=True, help="the TOML settings file")
+        p.add_argument("-v", "--verbose", action="store_true")
+        if selection:
+            p.add_argument("--only", nargs="*", help="run only these jobs (accessions or co_<name>)")
+            p.add_argument("--slice", nargs="*", help="only these shortlist slices, e.g. A E or A_coverage_ready")
+            p.add_argument("--limit", type=int, help="only the first N selected jobs")
+            p.add_argument("--no-coassembly", action="store_true", help="leave out co-assembly sets")
+
+    common(sub.add_parser("check", help="check tools, folders, disks and network"))
+    common(sub.add_parser("plan", help="list jobs and show the commands"))
+    p = sub.add_parser("run", help="run or resume")
+    common(p)
+    p.add_argument("--retry-failed", action="store_true", help="give failed jobs another go from the failed step")
+    p = sub.add_parser("status", help="where every job stands")
+    common(p)
+    p.add_argument("--all", action="store_true", help="also list jobs not started")
+    p = sub.add_parser("reset", help="redo a job from a step, or skip it")
+    common(p, selection=False)
+    p.add_argument("jobs", nargs="+")
+    p.add_argument("--from", dest="step", choices=STAGES, default="fetch")
+    p.add_argument("--skip", action="store_true", help="mark the job skipped instead")
+    common(sub.add_parser("autostart", help="print the Task Scheduler command"), selection=False)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
+    try:
+        cfg = load_config(a.config)
+    except (ConfigError, OSError) as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2
+    setup_logging(cfg if a.cmd == "run" else None, a.verbose)
+    try:
+        if a.cmd == "run":
+            jobs, sel = _jobs(cfg, a)
+            return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs).run()
+        return {"check": cmd_check, "plan": cmd_plan, "status": cmd_status, "reset": cmd_reset,
+                "autostart": cmd_autostart}[a.cmd](cfg, a)
+    except ConfigError as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2

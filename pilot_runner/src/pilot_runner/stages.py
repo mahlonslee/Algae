@@ -1,0 +1,531 @@
+"""The six steps of one job.
+
+Each step writes into a fresh '<step>.partial' folder and returns a small dict of
+facts for the state file. The runner renames the folder to '<step>' only when the step
+returns normally, so a folder without '.partial' is always complete. A step that is
+interrupted is simply run again from an empty folder.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import gzip
+import json
+import logging
+import math
+import shutil
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Config
+from .jobs import Job, Run
+from .system import (RunResult, Stopped, available_ram_gb, free_gb, network_up, remove_tree,
+                     run_tool)
+
+log = logging.getLogger("pilot_runner")
+
+FASTA_SUFFIXES = (".fa", ".fna", ".fasta", ".fa.gz", ".fna.gz", ".fasta.gz")
+
+
+class StageError(Exception):
+    """A step failed in a way that retrying straight away will not fix."""
+
+
+class NotEnoughDisk(StageError):
+    pass
+
+
+@dataclass
+class Context:
+    cfg: Config
+    job: Job
+    stop_now: threading.Event          # Ctrl+C: kill the running tool
+    stop_after: threading.Event        # STOP file: finish the current step, then exit
+    reclaim: object = None             # callable freeing failed jobs' scratch; True if it freed any
+
+    @property
+    def job_dir(self) -> Path:
+        return self.cfg.work / self.job.name
+
+    def stage_dir(self, stage: str) -> Path:
+        if stage == "archive":
+            return self.cfg.results_dir / self.job.name
+        return self.job_dir / stage
+
+    def log_path(self, stage: str) -> Path:
+        return self.cfg.logs_dir / self.job.name / f"{stage}.log"
+
+    @property
+    def threads(self) -> int:
+        return int(self.cfg.run["threads"])
+
+    def run(self, stage: str, cmd: list[str], *, stdout_path: Path | None = None,
+            cwd: Path | None = None, timeout_s: float | None = None) -> RunResult:
+        if self.stop_now.is_set():
+            raise Stopped()
+        res = run_tool(cmd, self.log_path(stage), env=self.cfg.env_for(stage), cwd=cwd,
+                       timeout_s=timeout_s if timeout_s is not None else self.cfg.timeout_s(stage),
+                       stop_event=self.stop_now, stdout_path=stdout_path)
+        if res.stopped:
+            raise Stopped()
+        return res
+
+    def check(self, stage: str, res: RunResult, what: str) -> None:
+        if res.timed_out:
+            raise StageError(f"{what} timed out after {res.seconds / 3600:.1f} h; see {self.log_path(stage)}")
+        if res.returncode != 0:
+            raise StageError(f"{what} exited with code {res.returncode}: {log_tail(self.log_path(stage))}")
+
+    def sleep(self, seconds: float) -> None:
+        """Sleep, waking early if asked to stop."""
+        if self.stop_now.wait(seconds):
+            raise Stopped()
+
+
+def log_tail(path: Path, lines: int = 3) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    except OSError:
+        return "(no log)"
+    tail = [l for l in text if l.strip() and not l.startswith(("[exit ", "$ "))][-lines:]
+    return " | ".join(t.strip()[:300] for t in tail) or "(empty log)"
+
+
+def fasta_bp(path: Path) -> int:
+    opener = gzip.open if path.name.endswith(".gz") else open
+    bp = 0
+    with opener(path, "rt", encoding="ascii", errors="replace") as fh:
+        for line in fh:
+            if not line.startswith(">"):
+                bp += len(line.strip())
+    return bp
+
+
+def list_fasta(folder: Path) -> list[Path]:
+    if not folder.is_dir():
+        return []
+    return sorted(p for p in folder.iterdir() if p.is_file() and p.name.endswith(FASTA_SUFFIXES))
+
+
+def bin_name(path: Path) -> str:
+    for suf in sorted(FASTA_SUFFIXES, key=len, reverse=True):
+        if path.name.endswith(suf):
+            return path.name[: -len(suf)]
+    return path.stem
+
+
+# =========================================================================== fetch
+
+def _net_run(ctx: Context, cmd: list[str], what: str, *, stdout_path: Path | None = None,
+             cleanup=None) -> RunResult:
+    """Run a download command, waiting out network drops and retrying other failures."""
+    net = ctx.cfg.raw["network"]
+    failures = 0
+    while True:
+        if ctx.stop_now.is_set():
+            raise Stopped()
+        res = ctx.run("fetch", cmd, stdout_path=stdout_path)
+        if res.returncode == 0 and not res.timed_out:
+            return res
+        if cleanup:
+            cleanup()
+        if not network_up(net["check_hosts"]):
+            _wait_for_network(ctx, what)
+            continue  # an outage does not count as a failure
+        failures += 1
+        if failures > int(net["retries"]):
+            ctx.check("fetch", res, what)
+            raise StageError(f"{what} failed {failures} times")
+        wait = float(net["backoff_s"]) * failures
+        log.warning("%s: %s failed (attempt %d), retrying in %.0f s", ctx.job.name, what, failures, wait)
+        ctx.sleep(wait)
+
+
+def _wait_for_network(ctx: Context, what: str) -> None:
+    net = ctx.cfg.raw["network"]
+    deadline = time.monotonic() + float(net["offline_wait_hours"]) * 3600
+    log.warning("%s: network is down during %s; waiting for it to come back", ctx.job.name, what)
+    while not network_up(net["check_hosts"]):
+        if time.monotonic() > deadline:
+            raise StageError(f"network down for more than {net['offline_wait_hours']} h during {what}")
+        ctx.sleep(float(net["poll_s"]))
+    log.info("%s: network is back", ctx.job.name)
+
+
+def _need_disk(path: Path, need_gb: float, keep_free_gb: float, what: str,
+               ctx: "Context | None" = None) -> None:
+    """Check free space; with a context, wait for space to free up before giving up."""
+    deadline = time.monotonic() + (float(ctx.cfg.run["disk_wait_hours"]) * 3600 if ctx else 0)
+    warned = False
+    while True:
+        have = free_gb(path)
+        if have >= need_gb + keep_free_gb:
+            return
+        if ctx is not None and ctx.reclaim is not None and _same_disk(path, ctx.cfg.work) and ctx.reclaim():
+            continue
+        if ctx is None or time.monotonic() >= deadline:
+            raise NotEnoughDisk(f"not enough space for {what} on {path}: {have:.0f} GB free, "
+                                f"need {need_gb:.0f} GB plus {keep_free_gb:.0f} GB kept free")
+        if not warned:
+            log.warning("%s: waiting for disk space on %s (%.0f GB free, need %.0f)",
+                        ctx.job.name, path, have, need_gb + keep_free_gb)
+            warned = True
+        ctx.sleep(min(300.0, max(1.0, deadline - time.monotonic())))
+
+
+def _same_disk(a: Path, b: Path) -> bool:
+    def anchor(p):
+        p = Path(p).resolve()
+        while not p.exists() and p.parent != p:
+            p = p.parent
+        return p.stat().st_dev
+    try:
+        return anchor(a) == anchor(b)
+    except OSError:
+        return False
+
+
+def fetch_mode(cfg: Config, run: Run) -> str:
+    if run.gbp_total is not None and run.gbp_total <= run.cap_gbp * float(cfg.run["stream_above_cap_factor"]):
+        return "prefetch"
+    return "stream"
+
+
+def fetch_estimate_gb(cfg: Config, job: Job) -> float:
+    """Scratch space the FASTQ of this job will take."""
+    gb = 0.0
+    for r in job.runs:
+        if r.gbp_total is not None and fetch_mode(cfg, r) == "prefetch":
+            gbp = r.gbp_total           # fasterq-dump converts the whole run (up to 1.15 x cap)
+        else:
+            gbp = r.cap_gbp
+        gb += gbp * float(cfg.run["fastq_gb_per_gbp"])
+    return gb
+
+
+def _find_sra(cfg: Config, acc: str) -> Path | None:
+    for cand in (cfg.sra_cache / acc / f"{acc}.sra", cfg.sra_cache / acc / f"{acc}.sralite",
+                 cfg.sra_cache / f"{acc}.sra", cfg.sra_cache / f"{acc}.sralite"):
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand
+    return None
+
+
+def _probe_bases_per_spot(ctx: Context, run: Run, out: Path) -> float:
+    probe = out / f"{run.acc}.probe.fastq"
+    spots = 2000
+    _net_run(ctx, ctx.cfg.command("probe", acc=run.acc, probe_spots=spots), f"probing {run.acc}",
+             stdout_path=probe)
+    # Count bases per *spot*: -X counts spots. If the template splits mates into separate
+    # records they share a name (@ACC.N), so spots are counted by distinct names.
+    spot_ids: set[str] = set()
+    bases = 0
+    with open(probe, encoding="ascii", errors="replace") as fh:
+        while True:
+            head = fh.readline()
+            if not head:
+                break
+            seq = fh.readline().strip()
+            fh.readline()
+            fh.readline()
+            if head.startswith("@"):
+                name = head[1:].split()[0] if head[1:].split() else head
+                spot_ids.add(name.rsplit("/", 1)[0])
+                bases += len(seq)
+    probe.unlink()
+    n = len(spot_ids)
+    if n == 0:
+        raise StageError(f"{run.acc}: probe returned no reads (does the accession exist?)")
+    return bases / n
+
+
+def _collect_fastq(folder: Path, run: Run) -> dict:
+    r1, r2, single = (folder / f"{run.acc}_1.fastq", folder / f"{run.acc}_2.fastq",
+                      folder / f"{run.acc}.fastq")
+    if r1.is_file() and r2.is_file() and r1.stat().st_size and r2.stat().st_size:
+        if single.exists():  # unpaired leftovers from --split-3; not used by the assembler
+            single.unlink()
+        return {"r1": r1.name, "r2": r2.name, "bytes": r1.stat().st_size + r2.stat().st_size}
+    if single.is_file() and single.stat().st_size:
+        return {"single": single.name, "bytes": single.stat().st_size}
+    raise StageError(f"{run.acc}: no FASTQ produced in {folder}")
+
+
+def stage_fetch(ctx: Context, out: Path, *, ahead_of_other_job: bool = False) -> dict:
+    cfg = ctx.cfg
+    r = cfg.run
+    keep_free = float(r["min_free_work_gb"]) + (float(r["assembly_scratch_gb"]) if ahead_of_other_job else 0)
+    # Running ahead, a shortage is not waited out here: the runner defers the download instead.
+    _need_disk(cfg.work, fetch_estimate_gb(cfg, ctx.job), keep_free, f"the reads of {ctx.job.name}",
+               None if ahead_of_other_job else ctx)
+    tmp = ctx.job_dir / "tmp"
+    runs_out = []
+    for run in ctx.job.runs:
+        mode = fetch_mode(cfg, run)
+        info = {"acc": run.acc, "mode": mode, "cap_gbp": run.cap_gbp, "gbp_total": run.gbp_total}
+        if mode == "prefetch":
+            sra = _find_sra(cfg, run.acc)
+            if sra is None:
+                _need_disk(cfg.sra_cache, run.gbp_total * float(r["sra_gb_per_gbp"]),
+                           float(r["min_free_data_gb"]), f"{run.acc}.sra",
+                           None if ahead_of_other_job else ctx)
+                cfg.sra_cache.mkdir(parents=True, exist_ok=True)
+                _net_run(ctx, cfg.command("prefetch", acc=run.acc, sra_dir=cfg.sra_cache),
+                         f"downloading {run.acc}")
+                sra = _find_sra(cfg, run.acc)
+                if sra is None:
+                    raise StageError(f"prefetch finished but no {run.acc}.sra found under {cfg.sra_cache}")
+            remove_tree(tmp)
+            tmp.mkdir(parents=True)
+            res = ctx.run("fetch", cfg.command("fasterq_dump", sra_file=sra, out=out, tmp=tmp,
+                                               fetch_threads=min(ctx.threads, 8), acc=run.acc))
+            ctx.check("fetch", res, f"fasterq-dump {run.acc}")
+            remove_tree(tmp)
+            if not r["keep_sra"]:
+                remove_tree(sra.parent if sra.parent.name == run.acc else sra)
+        else:
+            bps = _probe_bases_per_spot(ctx, run, out)
+            max_spots = max(1, math.ceil(run.cap_gbp * 1e9 / bps))
+            info.update(bases_per_spot=round(bps, 1), max_spots=max_spots)
+
+            def clean(acc=run.acc):
+                for name in (f"{acc}.fastq", f"{acc}_1.fastq", f"{acc}_2.fastq"):
+                    (out / name).unlink(missing_ok=True)
+            _net_run(ctx, cfg.command("stream", acc=run.acc, max_spots=max_spots, out=out),
+                     f"streaming {run.acc}", cleanup=clean)
+        info.update(_collect_fastq(out, run))
+        runs_out.append(info)
+    (out / "reads.json").write_text(json.dumps({"runs": runs_out}, indent=1), encoding="utf-8")
+    return {"runs": runs_out, "fastq_gb": round(sum(x["bytes"] for x in runs_out) / 1e9, 2)}
+
+
+def read_fetch(ctx: Context) -> list[dict]:
+    d = ctx.stage_dir("fetch")
+    return json.loads((d / "reads.json").read_text(encoding="utf-8"))["runs"]
+
+
+# =========================================================================== assemble
+
+def wait_for_ram(ctx: Context) -> None:
+    need = float(ctx.cfg.run["max_ram_gb"]) + 2
+    deadline = time.monotonic() + float(ctx.cfg.run["ram_wait_minutes"]) * 60
+    warned = False
+    while True:
+        have = available_ram_gb()
+        if have is None or have >= need:
+            return
+        if time.monotonic() > deadline:
+            log.warning("%s: only %.0f GB RAM free (want %.0f); starting the assembly anyway",
+                        ctx.job.name, have, need)
+            return
+        if not warned:
+            log.warning("%s: only %.0f GB RAM free, want %.0f; waiting up to %s min (close other programs)",
+                        ctx.job.name, have, need, ctx.cfg.run["ram_wait_minutes"])
+            warned = True
+        ctx.sleep(30)
+
+
+def stage_assemble(ctx: Context, out: Path) -> dict:
+    cfg = ctx.cfg
+    _need_disk(cfg.work, float(cfg.run["assembly_scratch_gb"]), float(cfg.run["min_free_work_gb"]),
+               f"assembling {ctx.job.name}", ctx)
+    fetch = ctx.stage_dir("fetch")
+    runs = read_fetch(ctx)
+    pairs = ";".join(f"{fetch / x['r1']},{fetch / x['r2']}" for x in runs if "r1" in x)
+    singles = ";".join(str(fetch / x["single"]) for x in runs if "single" in x)
+    values = dict(out=out, threads=ctx.threads, pairs=pairs, singles=singles, reads_dir=fetch,
+                  max_bases=int(ctx.job.cap_gbp * 1e9), max_ram_gb=cfg.run["max_ram_gb"])
+    if singles:
+        if pairs or not cfg.has_command("assemble_single"):
+            raise StageError("single-end reads need commands.assemble_single (and cannot be mixed with paired runs)")
+        cmd = cfg.command("assemble_single", **values)
+    else:
+        cmd = cfg.command("assemble", **values)
+    wait_for_ram(ctx)
+    res = ctx.run("assemble", cmd)
+    ctx.check("assemble", res, "assembly")
+    if not any(out.iterdir()):
+        raise StageError("the assembler finished but wrote nothing")
+    return {"seconds": round(res.seconds), "peak_ram_gb": _r(res.peak_ram_gb)}
+
+
+def _r(x):
+    return round(x, 2) if x is not None else None
+
+
+# =========================================================================== bin
+
+def stage_bin(ctx: Context, out: Path) -> dict:
+    res = ctx.run("bin", ctx.cfg.command("bin", graph=ctx.stage_dir("assemble"), out=out,
+                                         threads=ctx.threads))
+    ctx.check("bin", res, "the solver")
+    kept = out / "kept_bins"
+    if not kept.is_dir():
+        raise StageError(f"the solver finished but there is no {kept.name} folder")
+    bins = list_fasta(kept)
+    return {"bins": len(bins), "seconds": round(res.seconds), "peak_ram_gb": _r(res.peak_ram_gb)}
+
+
+# =========================================================================== qc
+
+def _is_circular(cfg: Config, p: Path) -> bool:
+    return fnmatch.fnmatch(p.name, cfg.raw["place"]["circular_glob"])
+
+
+def stage_qc(ctx: Context, out: Path) -> dict:
+    cfg = ctx.cfg
+    q = cfg.raw["qc"]
+    kept = ctx.stage_dir("bin") / "kept_bins"
+    min_bp = float(q["min_bin_mb"]) * 1e6
+    bins_dir = out / "bins"
+    bins_dir.mkdir()
+    candidates = []
+    for p in list_fasta(kept):
+        if _is_circular(cfg, p):
+            continue
+        if fasta_bp(p) >= min_bp:
+            shutil.copy2(p, bins_dir / p.name)
+            candidates.append(p.name)
+    result = {"candidates": len(candidates), "tiers": {}, "pass": []}
+    if not candidates:
+        log.info("%s: no bins of %.1f Mb or more; nothing for the eukaryote check", ctx.job.name, q["min_bin_mb"])
+        return result
+
+    query = out / "candidates.fa"
+    with open(query, "wb") as dst:
+        for name in candidates:
+            src = bins_dir / name
+            opener = gzip.open if name.endswith(".gz") else open
+            with opener(src, "rb") as fh:
+                shutil.copyfileobj(fh, dst)
+            dst.write(b"\n")
+
+    args = []
+    if q["diamond_db"]:
+        dtsv = out / "diamond.tsv"
+        res = ctx.run("qc", cfg.command("diamond", query=query, diamond_db=q["diamond_db"], out=dtsv,
+                                        threads=ctx.threads))
+        ctx.check("qc", res, "DIAMOND")
+        args += ["--diamond", str(dtsv)]
+    else:
+        log.warning("%s: no [qc] diamond_db set; host and contamination checks will be weak", ctx.job.name)
+    for name, flag in (("tiara", "--tiara"), ("markers", "--markers"), ("rrna", "--rrna")):
+        if cfg.has_command(name):
+            dst = out / f"{name}.out"
+            res = ctx.run("qc", cfg.command(name, query=query, out=dst, threads=ctx.threads,
+                                            bins_dir=bins_dir, out_dir=out))
+            ctx.check("qc", res, name)
+            if not dst.exists():
+                raise StageError(f"commands.{name} must write its result to {{out}} ({dst})")
+            args += [flag, str(dst)]
+    if cfg.has_command("markers"):
+        args += ["--markers-format", q["markers_format"]]
+        if q["marker_list"]:
+            args += ["--marker-list", q["marker_list"]]
+    for key, flag in (("taxdump", "--taxdump"), ("lineages", "--lineages"),
+                      ("organelle_subjects", "--organelle-subjects"), ("euk_qc_config", "--config")):
+        if q[key]:
+            args += [flag, str(q[key])]
+    args += [str(a) for a in q["extra_args"]]
+    qc_out = out / "euk_qc"
+    cmd = [cfg.tool("python"), "-m", "euk_qc", "run", "--bins", str(bins_dir), "--out", str(qc_out)] + args
+    res = ctx.run("qc", cmd)
+    ctx.check("qc", res, "euk_qc")
+    rows = read_tsv(qc_out / "summary.tsv")
+    tiers: dict[str, int] = {}
+    for row in rows:
+        tiers[row.get("tier", "?")] = tiers.get(row.get("tier", "?"), 0) + 1
+    passing = [row["bin"] for row in rows if row.get("tier") in q["place_tiers"]]
+    query.unlink()  # a copy of the bins; no need to keep it
+    result.update(tiers=tiers, **{"pass": passing})
+    return result
+
+
+def read_tsv(path: Path) -> list[dict]:
+    import csv
+    if not path.exists():
+        return []
+    with open(path, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+# =========================================================================== place
+
+def stage_place(ctx: Context, out: Path) -> dict:
+    cfg = ctx.cfg
+    p = cfg.raw["place"]
+    if not p["refs"]:
+        log.warning("%s: no [place] refs set; skipping tree placement", ctx.job.name)
+        return {"skipped": "no references configured", "placed_bins": 0}
+    qc_dir = ctx.stage_dir("qc")
+    qc_state = {}
+    try:
+        qc_state = {r["bin"]: r for r in read_tsv(qc_dir / "euk_qc" / "summary.tsv")}
+    except OSError:
+        pass
+    want = {b for b, row in qc_state.items() if row.get("tier") in cfg.raw["qc"]["place_tiers"]}
+    inp = out / "input"
+    inp.mkdir()
+    n = 0
+    for f in list_fasta(qc_dir / "bins"):
+        if bin_name(f) in want:
+            shutil.copy2(f, inp / f.name)
+            n += 1
+    for f in list_fasta(ctx.stage_dir("bin") / "kept_bins"):
+        if _is_circular(cfg, f):
+            shutil.copy2(f, inp / f.name)
+            n += 1
+    if n == 0:
+        return {"placed_bins": 0}
+    cmd = [cfg.tool("python"), "-m", "algae_markers"]
+    if p["tool_dir"]:
+        cmd += ["--tool-dir", str(p["tool_dir"])]
+    cmd += ["run", str(inp), "--refs", str(p["refs"]), "--out", str(out / "markers"),
+            "--threads", str(ctx.threads), "--tree", p["tree"]] + [str(a) for a in p["extra_args"]]
+    res = ctx.run("place", cmd)
+    ctx.check("place", res, "algae_markers")
+    rows = read_tsv(out / "markers" / "bins.tsv")
+    return {"placed_bins": n, "bins_with_markers": sum(1 for r in rows if r.get("n_18S") not in ("", "0")
+                                                       or r.get("n_rbcL") not in ("", "0")
+                                                       or r.get("n_16S_plastid") not in ("", "0"))}
+
+
+# =========================================================================== archive
+
+_BIN_KEEP = ("kept_bins", "unified_manifest.json", "readout_ledger.json", "contigs.paths.tsv")
+
+
+def stage_archive(ctx: Context, out: Path) -> dict:
+    """Copy what is worth keeping from scratch to the data disk."""
+    cfg = ctx.cfg
+    b = ctx.stage_dir("bin")
+    (out / "bins").mkdir()
+    for name in _BIN_KEEP:
+        src = b / name
+        if src.is_dir():
+            shutil.copytree(src, out / "bins" / name)
+        elif src.is_file():
+            shutil.copy2(src, out / "bins" / name)
+    q = ctx.stage_dir("qc")
+    if q.is_dir():
+        shutil.copytree(q, out / "qc", ignore=shutil.ignore_patterns("bins", "candidates.fa"))
+    pl = ctx.stage_dir("place")
+    if (pl / "markers").is_dir():
+        shutil.copytree(pl / "markers", out / "placement")
+    if cfg.run["keep_graph"] and ctx.stage_dir("assemble").is_dir():
+        _need_disk(out, sum(f.stat().st_size for f in ctx.stage_dir("assemble").rglob("*") if f.is_file()) / 1e9,
+                   float(cfg.run["min_free_data_gb"]), "the assembly graph")
+        shutil.copytree(ctx.stage_dir("assemble"), out / "graph")
+    return {"results": str(ctx.stage_dir("archive"))}
+
+
+STAGE_FUNCS = {
+    "fetch": stage_fetch,
+    "assemble": stage_assemble,
+    "bin": stage_bin,
+    "qc": stage_qc,
+    "place": stage_place,
+    "archive": stage_archive,
+}

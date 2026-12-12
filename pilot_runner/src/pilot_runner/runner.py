@@ -1,0 +1,453 @@
+"""The run loop: downloads a job or two ahead, assembles one job at a time, and resumes.
+
+Two threads share the work:
+
+* the fetcher downloads and converts reads for upcoming jobs, at most `fetch_ahead`
+  jobs ahead of the one being assembled, and waits out network drops;
+* the main thread takes jobs in shortlist order through assembly, binning, the
+  eukaryote check, placement and archiving, one job at a time.
+
+Every finished step is recorded in the job's state file before anything else happens,
+so the runner can be stopped at any moment (Ctrl+C, a crash, a Windows Update restart)
+and started again with the same command. It skips what is done and redoes only the
+step that was interrupted.
+"""
+
+from __future__ import annotations
+
+import logging
+import signal
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from .config import Config
+from .jobs import Job
+from .report import write_summary
+from .stages import STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb
+from .state import INPUTS, STAGES, StateStore, now
+from .system import RunnerLock, Stopped, free_gb, prevent_sleep, promote_dir, remove_tree
+
+log = logging.getLogger("pilot_runner")
+
+
+class Runner:
+    def __init__(self, cfg: Config, jobs: list[Job], *, retry_failed: bool = False,
+                 all_jobs: list[Job] | None = None):
+        self.cfg = cfg
+        self.jobs = jobs
+        self.all_jobs = all_jobs or jobs      # for the summary table
+        self.retry_failed = retry_failed
+        self.store = StateStore(cfg.state_dir)
+        self.stop_now = threading.Event()
+        self.stop_after = threading.Event()
+        self.cond = threading.Condition()
+        self.claims: dict[str, str] = {}          # job -> "fetcher" | "main"
+        self.fetcher_done = False
+        self.current_main: str | None = None
+        self.breaker = ""
+
+    # ------------------------------------------------------------------ helpers
+    def ctx(self, job: Job) -> Context:
+        return Context(self.cfg, job, self.stop_now, self.stop_after, self.reclaim_scratch)
+
+    def status(self, job: Job, stage: str) -> str:
+        return self.store.load(job.name)["stages"][stage]["status"]
+
+    def job_status(self, job: Job) -> str:
+        return self.store.load(job.name)["status"]
+
+    def _check_stop_file(self) -> None:
+        if self.cfg.stop_file.exists() and not self.stop_after.is_set():
+            log.info("found %s: stopping after the current step", self.cfg.stop_file)
+            self.stop_after.set()
+            with self.cond:
+                self.cond.notify_all()
+
+    def _ensure_inputs(self, job: Job, stage: str) -> bool:
+        """If a step's input folders are gone, reset the step that made them. True if all present."""
+        c = self.ctx(job)
+        for inp in INPUTS[stage]:
+            if not c.stage_dir(inp).is_dir():
+                self.store.reset_from(job.name, inp, f"{inp} output missing, needed by {stage}")
+                return False
+        return True
+
+    def next_stage(self, job: Job) -> str | None:
+        for _ in range(len(STAGES) + 1):
+            st = self.store.load(job.name)
+            nxt = next((s for s in STAGES if st["stages"][s]["status"] != "done"), None)
+            if nxt is None or self._ensure_inputs(job, nxt):
+                return nxt
+        return None  # pragma: no cover
+
+    # ------------------------------------------------------------------ one step
+    def run_stage(self, job: Job, stage: str, **kwargs) -> bool:
+        """Run one step. True on success; False when the job failed or the step was deferred.
+
+        Raises Stopped."""
+        c = self.ctx(job)
+        final = c.stage_dir(stage)
+        partial = final.with_name(final.name + ".partial")
+
+        def start(st):
+            s = st["stages"][stage]
+            s.update(status="running", started=now(), error="")
+            s["attempts"] = s.get("attempts", 0) + 1
+            st["status"] = "running"
+        self.store.update(job.name, start)
+        log.info("%s: %s started", job.name, stage)
+        t0 = time.monotonic()
+        try:
+            # File-system work sits inside the try too: a folder that Windows will not let go of
+            # (antivirus, an orphaned tool) fails this job, not the whole batch.
+            remove_tree(partial)
+            if final.exists() and stage != "archive":  # left over from an earlier, reset attempt
+                remove_tree(final)                     # (archived results are only replaced on success)
+            partial.mkdir(parents=True)
+            facts = STAGE_FUNCS[stage](c, partial, **kwargs) or {}
+            promote_dir(partial, final)
+        except NotEnoughDisk as exc:
+            if not kwargs.get("ahead_of_other_job"):
+                return self._fail(job, stage, str(exc), t0, partial)
+            remove_tree(partial)
+            self.store.update(job.name, lambda st: (st["stages"][stage].update(status="pending"),
+                                                   st.update(status="pending")))
+            log.info("%s: no room to download ahead yet (%s); it will be fetched when its turn comes",
+                     job.name, exc)
+            return False
+        except Stopped:
+            self.store.update(job.name, lambda st: (st["stages"][stage].update(status="pending"),
+                                                   st.update(status="pending")))
+            self.store.note(job.name, f"{stage}: stopped by the user, will run again")
+            log.info("%s: %s stopped; it will run again next time", job.name, stage)
+            raise
+        except Exception as exc:  # noqa: BLE001 - every failure is recorded, then the next job runs
+            msg = str(exc) if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
+            if not isinstance(exc, StageError):
+                c.log_path(stage).parent.mkdir(parents=True, exist_ok=True)
+                with open(c.log_path(stage), "a", encoding="utf-8") as fh:
+                    fh.write(traceback.format_exc())
+            return self._fail(job, stage, msg, t0, partial)
+
+        def done(st):
+            st["stages"][stage].update(status="done", finished=now(),
+                                       seconds=round(time.monotonic() - t0), facts=facts)
+            st["status"] = "pending" if stage != "archive" else "done"
+        self.store.update(job.name, done)
+        log.info("%s: %s done in %.1f min", job.name, stage, (time.monotonic() - t0) / 60)
+        try:
+            self._after_stage(job, stage)
+        except OSError as exc:
+            log.warning("%s: clean-up after %s failed (%s); it will be retried later", job.name, stage, exc)
+        return True
+
+    def _fail(self, job: Job, stage: str, msg: str, t0: float, partial: Path) -> bool:
+        def fail(st):
+            st["stages"][stage].update(status="failed", finished=now(), error=msg,
+                                       seconds=round(time.monotonic() - t0))
+            st.update(status="failed", error=f"{stage}: {msg}")
+        self.store.update(job.name, fail)
+        log.error("%s: %s FAILED: %s (log: %s)", job.name, stage, msg, self.ctx(job).log_path(stage))
+        # Free what a retry does not need: the unfinished output and the reads. Finished steps
+        # (graph, bins) stay so that a retry picks up at the failed step. If the scratch disk
+        # later runs short, reclaim_scratch() removes failed jobs' leftovers, oldest first.
+        try:
+            remove_tree(partial)
+            if stage != "fetch" and not self.cfg.run["keep_fastq"]:
+                remove_tree(self.ctx(job).stage_dir("fetch"))
+            remove_tree(self.ctx(job).job_dir / "tmp")
+        except OSError as exc:
+            log.warning("%s: could not clean up after the failure: %s", job.name, exc)
+        return False
+
+    def reclaim_scratch(self) -> bool:
+        """Delete the scratch folder of the oldest failed job. True if anything was freed."""
+        if self.cfg.run["keep_failed_work"]:
+            return False
+        with self.cond:
+            busy = {self.current_main, *self.claims}
+        failed = []
+        for j in self.all_jobs:
+            d = self.ctx(j).job_dir
+            if j.name in busy or not d.exists():
+                continue
+            st = self.store.load(j.name)
+            if st["status"] == "failed":
+                failed.append((st.get("updated", ""), j, d))
+        for _when, j, d in sorted(failed, key=lambda x: x[0]):
+            try:
+                remove_tree(d)
+            except OSError:
+                continue
+            self.store.note(j.name, "scratch removed to make room; a retry will start from the reads")
+            log.info("%s: removed the failed job's scratch to make room", j.name)
+            return True
+        return False
+
+    def _after_stage(self, job: Job, stage: str) -> None:
+        r = self.cfg.run
+        c = self.ctx(job)
+        if stage == "assemble" and not r["keep_fastq"]:
+            remove_tree(c.stage_dir("fetch"))      # frees the NVMe for the next download
+        if stage == "archive":
+            if not r["keep_work"]:
+                remove_tree(c.job_dir)
+            write_summary(self.cfg, self.all_jobs, self.store)
+
+    # ------------------------------------------------------------------ fetcher thread
+    def _waiting_reads(self) -> int:
+        """Jobs other than the current one whose reads are downloaded but not yet assembled."""
+        n = 0
+        current = self.current_main
+        for j in self.active:
+            if j.name == current or not self.ctx(j).stage_dir("fetch").is_dir():
+                continue
+            st = self.store.load(j.name)
+            if st["status"] in ("failed", "skipped", "done"):
+                continue
+            if st["stages"]["fetch"]["status"] == "done" and st["stages"]["assemble"]["status"] != "done":
+                n += 1
+        return n
+
+    def _fetcher(self) -> None:
+        ahead = int(self.cfg.run["fetch_ahead"])
+        try:
+            for job in self.active:
+                # Stay on this job until it is fetched, failed, or taken over by the main
+                # thread. A download put off for lack of room is tried again here rather than
+                # letting later, smaller jobs overtake it and use up the space.
+                while True:
+                    self._check_stop_file()
+                    if self.stop_now.is_set() or self.stop_after.is_set():
+                        return
+                    claimed = False
+                    with self.cond:
+                        if self.claims.get(job.name) == "main":
+                            break
+                        st = self.store.load(job.name)
+                        if st["status"] in ("failed", "skipped", "done") or \
+                                st["stages"]["fetch"]["status"] == "done" or \
+                                st["stages"]["assemble"]["status"] == "done":
+                            break
+                        ahead_of_other = self.current_main != job.name
+                        if self._waiting_reads() < ahead and \
+                                (not ahead_of_other or self._room_to_fetch_ahead(job)):
+                            self.claims[job.name] = "fetcher"
+                            claimed = True
+                        else:
+                            self.cond.wait(timeout=10)
+                    if not claimed:
+                        continue
+                    try:
+                        self.run_stage(job, "fetch", ahead_of_other_job=ahead_of_other)
+                    finally:
+                        with self.cond:
+                            self.claims.pop(job.name, None)
+                            self.cond.notify_all()
+                    if self.store.load(job.name)["stages"]["fetch"]["status"] == "pending":
+                        # Deferred for lack of room: try again only once the main thread has
+                        # moved on (space may have been freed) or takes this job over itself.
+                        seen = self.current_main
+                        with self.cond:
+                            while self.current_main == seen and self.claims.get(job.name) != "main" \
+                                    and not (self.stop_now.is_set() or self.stop_after.is_set()):
+                                self.cond.wait(timeout=10)
+        except Stopped:
+            pass
+        except Exception:  # pragma: no cover - logged; the main thread fetches inline instead
+            log.exception("download thread stopped unexpectedly; downloads continue one job at a time")
+        finally:
+            with self.cond:
+                self.fetcher_done = True
+                self.cond.notify_all()
+
+    def _room_to_fetch_ahead(self, job: Job) -> bool:
+        r = self.cfg.run
+        need = fetch_estimate_gb(self.cfg, job) + float(r["min_free_work_gb"]) + float(r["assembly_scratch_gb"])
+        # No reclaiming here: downloading early is optional and not worth a failed job's graph.
+        return free_gb(self.cfg.work) >= need
+
+    # ------------------------------------------------------------------ main loop
+    def _wait_for_fetch(self, job: Job) -> None:
+        """Wait while the fetcher works on this job; claim it for inline fetching otherwise."""
+        with self.cond:
+            while True:
+                owner = self.claims.get(job.name)
+                st = self.store.load(job.name)
+                if st["stages"]["fetch"]["status"] in ("done", "failed") and owner != "fetcher":
+                    return
+                if owner is None:
+                    self.claims[job.name] = "main"
+                    return
+                if owner == "main":
+                    return
+                if self.stop_now.is_set():
+                    raise Stopped()
+                self.cond.wait(timeout=5)
+
+    def _prepare(self) -> None:
+        self.active: list[Job] = []
+        for job in self.jobs:
+            if self.store.recover(job.name):
+                log.info("%s: resuming after an interrupted step", job.name)
+            if self.retry_failed and self.store.retry_failed(job.name):
+                log.info("%s: retrying the failed step", job.name)
+            st = self.store.load(job.name)
+            if st["status"] == "skipped" and st.get("error", "").startswith("single-end") \
+                    and self.cfg.has_command("assemble_single"):
+                self.store.reset_from(job.name, "fetch", "assemble_single is now set")
+                st = self.store.load(job.name)
+            if not self.store.path(job.name).exists():
+                self.store.save(st)
+            if st["status"] == "done" and not self.cfg.run["keep_work"] and self.ctx(job).job_dir.exists():
+                remove_tree(self.ctx(job).job_dir)     # left by a stop just after archiving
+            if st["status"] in ("done", "failed", "skipped"):
+                continue
+            if self.cfg.run["skip_single_end"] and any(r.layout == "SINGLE" for r in job.runs) \
+                    and not self.cfg.has_command("assemble_single"):
+                self.store.update(job.name, lambda s: s.update(
+                    status="skipped", error="single-end run; set commands.assemble_single to include it"))
+                log.info("%s: skipped (single-end)", job.name)
+                continue
+            self.active.append(job)
+        for leftover in self.cfg.work.glob("*/*.partial"):
+            log.info("removing unfinished output %s", leftover)
+            remove_tree(leftover)
+
+    def run(self) -> int:
+        cfg = self.cfg
+        for d in (cfg.work, cfg.data, cfg.state_dir, cfg.logs_dir, cfg.results_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        lock = RunnerLock(cfg.data / "runner.lock")
+        if not lock.acquire():
+            log.error("another pilot runner is already working on %s", cfg.data)
+            return 3
+        if cfg.stop_file.exists():
+            cfg.stop_file.unlink()  # a STOP from the previous session must not stop this one
+        old_handlers = self._install_signals()
+        if cfg.run["prevent_sleep"]:
+            prevent_sleep(True)
+        fetcher = None
+        try:
+            self._prepare()
+            log.info("%d jobs to work on (%d in the list)", len(self.active), len(self.jobs))
+            fetcher = threading.Thread(target=self._fetcher, name="fetcher", daemon=True)
+            fetcher.start()
+            limit = int(cfg.run["stop_after_same_failures"])
+            streak: tuple[str, int] = ("", 0)
+            for job in self.active:
+                self._check_stop_file()
+                if self.stop_now.is_set() or self.stop_after.is_set():
+                    break
+                self._run_job(job)
+                st = self.store.load(job.name)
+                if st["status"] == "done":
+                    streak = ("", 0)
+                elif st["status"] == "failed":
+                    step = next((s for s in STAGES if st["stages"][s]["status"] == "failed"), "?")
+                    streak = (step, streak[1] + 1) if streak[0] == step else (step, 1)
+                    if limit and streak[1] >= limit:
+                        self.breaker = f"{limit} jobs in a row failed at {step}"
+                        log.error("%s: stopping the batch, this looks like a setup problem, not bad samples. "
+                                  "Last error: %s. Fix it, then run again with --retry-failed.",
+                                  self.breaker, st.get("error", ""))
+                        break
+            self.stop_after.set()
+            with self.cond:
+                self.cond.notify_all()
+            while fetcher.is_alive():            # a timed join stays interruptible on Windows
+                fetcher.join(timeout=1.0)
+                if self.stop_now.is_set():
+                    fetcher.join(timeout=5)
+                    break
+        except (Stopped, KeyboardInterrupt):
+            self.stop_now.set()
+            if fetcher is not None:
+                fetcher.join(timeout=60)    # let it end its tool and record its state first
+            log.info("stopped. Run the same command again to carry on where it left off.")
+        finally:
+            write_summary(cfg, self.all_jobs, self.store)
+            if cfg.run["prevent_sleep"]:
+                prevent_sleep(False)
+            self._restore_signals(old_handlers)
+            lock.release()
+        if self.breaker:
+            return 4
+        if self.stop_now.is_set() or (self.stop_after.is_set() and cfg.stop_file.exists()):
+            return 130 if self.stop_now.is_set() else 0
+        failed = [j.name for j in self.jobs if self.job_status(j) == "failed"]
+        if failed:
+            log.warning("%d job(s) failed: %s. See %s; rerun with --retry-failed after fixing.",
+                        len(failed), ", ".join(failed[:10]), cfg.data / "pilot_summary.tsv")
+        return 0
+
+    def _run_job(self, job: Job) -> None:
+        self.current_main = job.name
+        try:
+            while True:
+                self._check_stop_file()
+                if self.stop_now.is_set():
+                    raise Stopped()
+                if self.job_status(job) in ("failed", "skipped", "done"):
+                    return
+                stage = self.next_stage(job)
+                if stage is None:
+                    return
+                if stage == "fetch":
+                    self._wait_for_fetch(job)
+                    st = self.store.load(job.name)
+                    fs = st["stages"]["fetch"]["status"]
+                    if fs == "done" or st["status"] == "failed":
+                        continue
+                    if self.stop_after.is_set():
+                        with self.cond:
+                            self.claims.pop(job.name, None)
+                        return
+                    ok = self.run_stage(job, "fetch")
+                    with self.cond:
+                        self.claims.pop(job.name, None)
+                        self.cond.notify_all()
+                    if not ok:
+                        return
+                    continue
+                if self.stop_after.is_set():
+                    return
+                if not self.run_stage(job, stage):
+                    return
+                if stage == "assemble":
+                    with self.cond:
+                        self.cond.notify_all()      # the fetcher may start the next download
+        finally:
+            self.current_main = None
+            with self.cond:
+                self.cond.notify_all()
+
+    # ------------------------------------------------------------------ signals
+    def _install_signals(self):
+        if threading.current_thread() is not threading.main_thread():
+            return {}
+        old = {}
+
+        def handler(signum, frame):
+            if self.stop_now.is_set():
+                raise KeyboardInterrupt
+            # Only set the flag: taking locks inside a signal handler can deadlock, and every
+            # wait in the runner wakes up on its own within a few seconds to look at it.
+            self.stop_now.set()
+        for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+            sig = getattr(signal, name, None)
+            if sig is not None:
+                try:
+                    old[sig] = signal.signal(sig, handler)
+                except (ValueError, OSError):
+                    pass
+        return old
+
+    def _restore_signals(self, old) -> None:
+        for sig, h in old.items():
+            try:
+                signal.signal(sig, h)
+            except (ValueError, OSError):
+                pass
