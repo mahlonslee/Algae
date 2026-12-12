@@ -1,0 +1,220 @@
+"""End-to-end scenarios with known truth."""
+
+from conftest import Scenario, clean_alga
+
+
+def _rrna(root, contig="alg_0"):
+    p = root / "rrna.gff"
+    p.write_text("##gff-version 3\n"
+                 f"{contig}\tbarrnap:0.9\trRNA\t100\t1900\t1e-50\t+\t.\tName=18S_rRNA;product=18S ribosomal RNA\n")
+    return p
+
+
+def test_clean_alga_is_hq_with_plastid_separated(tmp_root):
+    s = clean_alga(completeness=95)
+    r = s.run(tmp_root, "--rrna", str(_rrna(tmp_root)))
+    assert r["tier"] == "HQ", r["reasons"]
+    assert r["alga_call"] == "alga"
+    assert r["markers"]["completeness"] == 95.0
+    assert r["_contigs"]["cp_1"] == "plastid"
+    assert r["plastid_circular"] is True
+    assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae"
+    assert (r["_out"] / "bin1.plastid.fa").exists()
+    assert (r["_out"] / "bin1.nuclear.fa").exists()
+
+
+def test_hq_needs_nuclear_rrna(tmp_root):
+    r = clean_alga(completeness=95).run(tmp_root)
+    assert r["tier"] == "MQ"
+    assert any("18S" in x for x in r["reasons"])
+
+
+def test_bacterial_contamination_removed_and_completeness_recomputed(tmp_root):
+    s = clean_alga(completeness=80)
+    # a bacterium carrying 15 of the eukaryote markers (BUSCO sets are not bacteria-free)
+    for i in range(6):
+        s.contig(f"bac_{i}", 400_000, 12.0, taxon="ecoli", tiara=("bacteria", "n/a"), pident=90.0,
+                 marker_ids=[f"m{90 + i:04d}"] + ([f"m{3 + i:04d}"] if i < 3 else []))
+    r = s.run(tmp_root)
+    cats = r["_contigs"]
+    assert all(cats[f"bac_{i}"] == "prokaryote" for i in range(6))
+    assert r["removed_prokaryote_bp"] == 2_400_000
+    assert r["markers"]["completeness"] == 80.0
+    assert r["markers_before_cleaning"]["completeness"] == 86.0
+    assert r["markers_before_cleaning"]["duplicated"] == 3
+    assert r["markers"]["duplicated"] == 0
+    assert r["tier"] == "MQ"
+
+
+def test_cyanobacteria_like_deep_contig_is_plastid_not_contamination(tmp_root):
+    s = clean_alga(completeness=60)
+    # no Tiara label, votes say Cyanobacteria, 20x nuclear depth -> plastid
+    s.contig("cp_2", 120_000, 640.0, taxon="synecho", pident=70.0)
+    # alphaproteobacteria-like and circular -> mitochondrion
+    s.contig("mt_1", 45_000, 31.0, taxon="rickettsia", pident=55.0, circular=True)
+    # cyanobacterium at nuclear depth and linear -> a real contaminant
+    s.contig("cyano_free", 300_000, 28.0, taxon="synecho", pident=95.0)
+    r = s.run(tmp_root)
+    assert r["_contigs"]["cp_2"] == "plastid"
+    assert r["_contigs"]["mt_1"] == "mitochondrion"
+    assert r["_contigs"]["cyano_free"] == "prokaryote"
+    assert r["mitochondrion_bp"] == 45_000
+
+
+def test_host_contigs_purged_but_alga_kept(tmp_root):
+    s = clean_alga(completeness=70)
+    for i in range(4):
+        s.contig(f"coral_{i}", 200_000, 8.0, taxon="coral", tiara=("eukarya", "n/a"), pident=92.0)
+    r = s.run(tmp_root)
+    assert all(r["_contigs"][f"coral_{i}"] == "host" for i in range(4))
+    assert r["host_veto"] is None
+    assert r["tier"] == "MQ"
+
+
+def test_host_dominated_bin_is_vetoed(tmp_root):
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"plant_{i}", 500_000, 5.0, taxon="arabidopsis", tiara=("eukarya", "n/a"),
+                 pident=96.0, markers=2)
+    s.contig("alg_0", 200_000, 5.0, taxon="chlamy", tiara=("eukarya", "n/a"), markers=5)
+    r = s.run(tmp_root)
+    assert r["tier"] == "rejected"
+    assert "host veto" in " ".join(r["reasons"])
+
+
+def test_green_alga_not_mistaken_for_land_plant(tmp_root):
+    s = clean_alga(completeness=70)
+    # tied best hits to a land plant and a green alga: the LCA is Viridiplantae, not Embryophyta
+    s.contig("shared_1", 200_000, 30.0, taxon="arabidopsis", extra_taxa=["chlamy"],
+             tiara=("eukarya", "n/a"), pident=88.0)
+    # best hit to a land plant, but at low identity: could be a streptophyte alga
+    s.contig("strepto_1", 200_000, 30.0, taxon="arabidopsis", tiara=("eukarya", "n/a"), pident=48.0)
+    r = s.run(tmp_root)
+    assert r["_contigs"]["shared_1"] == "eukaryote"
+    assert r["_contigs"]["strepto_1"] == "eukaryote"
+    assert r["host_veto"] is None
+
+
+def test_divergent_streptophyte_bin_flagged_not_vetoed(tmp_root):
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"s_{i}", 300_000, 25.0, taxon="arabidopsis", tiara=("eukarya", "n/a"),
+                 pident=45.0, markers=3)
+    r = s.run(tmp_root)
+    assert r["host_veto"] is None
+    assert any("low identity" in f for f in r["flags"])
+
+
+def test_two_algae_chimera_fails(tmp_root):
+    s = Scenario()
+    for i in range(20):
+        s.contig(f"g_{i}", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"), markers=3)
+    for i in range(10):
+        s.contig(f"d_{i}", 300_000, 32.0, taxon="diatom", tiara=("eukarya", "n/a"),
+                 marker_ids=[f"m{j:04d}" for j in range(i * 3, i * 3 + 3)])
+    r = s.run(tmp_root)
+    assert r["chimera"]["status"] == "fail"
+    assert r["tier"] == "rejected"
+    assert r["markers"]["duplication_cross_taxon"] >= 2.0
+    assert any("may_hold_two_eukaryotes" in f for f in r["flags"])
+
+
+def test_purge_foreign_rescues_mostly_clean_bin(tmp_root):
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"g_{i}", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"), markers=2)
+    for i in range(3):
+        s.contig(f"d_{i}", 300_000, 30.0, taxon="diatom", tiara=("eukarya", "n/a"))
+    r = s.run(tmp_root, "--purge-foreign")
+    assert all(r["_contigs"][f"d_{i}"] == "foreign_eukaryote" for i in range(3))
+    assert r["chimera"]["status"] == "pass"
+    assert r["tier"] == "MQ"
+
+
+def test_small_foreign_signal_passes(tmp_root):
+    s = Scenario()
+    for i in range(40):
+        s.contig(f"g_{i}", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"), markers=2)
+    s.contig("d_0", 40_000, 30.0, taxon="diatom", tiara=("eukarya", "n/a"))
+    r = s.run(tmp_root)
+    assert r["chimera"]["status"] == "pass"
+
+
+def test_novel_alga_with_few_assignments_is_not_assessable_not_failed(tmp_root):
+    s = Scenario()
+    for i in range(40):
+        s.contig(f"n_{i}", 300_000, 30.0, taxon="chlamy" if i == 0 else None,
+                 tiara=("eukarya", "n/a"), markers=2)
+    r = s.run(tmp_root)
+    assert r["chimera"]["status"] == "not_assessable"
+    assert r["tier"] == "MQ"
+
+
+def test_haplotig_duplicates_not_counted_when_ploidy_aware(tmp_root):
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"c_{i}", 300_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=2)
+    # heterozygous regions assembled twice, each copy at about half depth
+    for i in range(8):
+        ids = [f"m{900 + i:04d}"]
+        s.contig(f"hapA_{i}", 50_000, 20.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids)
+        s.contig(f"hapB_{i}", 50_000, 19.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids)
+    s.n_markers = 1000
+    r = s.run(tmp_root)
+    assert r["markers"]["duplicated"] == 8
+    assert r["markers"]["duplication_haplotig_like"] == r["markers"]["duplication"]
+    assert r["markers"]["duplication_effective"] == 0.0
+
+    r2 = s.run(tmp_root / "strict", "--no-ploidy-aware")
+    assert r2["markers"]["duplication_effective"] == r2["markers"]["duplication"]
+
+
+def test_bacterial_bin_rejected_as_not_eukaryote(tmp_root):
+    s = Scenario()
+    for i in range(20):
+        s.contig(f"b_{i}", 200_000, 30.0, taxon="ecoli", tiara=("bacteria", "n/a"), markers=1)
+    s.contig("e_0", 50_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"), markers=1)
+    r = s.run(tmp_root)
+    assert r["tier"] == "rejected"
+    assert any("not a eukaryote bin" in x for x in r["reasons"])
+
+
+def test_non_algal_protist_called(tmp_root):
+    s = Scenario()
+    # a fungus-like heterotroph is a host clade, so use a non-host, non-algal phylum
+    s_lin = "d__Eukaryota;Sar;Alveolata;p__Ciliophora;c__Oligohymenophorea"
+    for i in range(30):
+        s.contig(f"c_{i}", 300_000, 30.0, taxon="ciliate", tiara=("eukarya", "n/a"), markers=2)
+    import conftest
+    conftest.LINEAGES["ciliate"] = s_lin
+    try:
+        r = s.run(tmp_root)
+    finally:
+        del conftest.LINEAGES["ciliate"]
+    assert r["alga_call"] == "not_algal"
+
+
+def test_short_contigs_dropped(tmp_root):
+    s = clean_alga(completeness=60)
+    s.contig("tiny", 600, 30.0, taxon="ecoli")
+    r = s.run(tmp_root)
+    assert r["_contigs"]["tiny"] == "short"
+    assert r["removed_short_bp"] == 600
+
+
+def test_summary_tsv_has_every_column(tmp_root):
+    s = clean_alga()
+    r = s.run(tmp_root)
+    lines = (r["_out"] / "summary.tsv").read_text().splitlines()
+    header = lines[0].split("\t")
+    assert len(lines) == 2
+    assert len(lines[1].split("\t")) == len(header)
+    assert (r["_out"] / "params.json").exists()
+
+
+def test_output_is_deterministic(tmp_root):
+    a = clean_alga(completeness=70).run(tmp_root / "a")
+    b = clean_alga(completeness=70).run(tmp_root / "b")
+    ta = (a["_out"] / "bin1.contigs.tsv").read_text()
+    tb = (b["_out"] / "bin1.contigs.tsv").read_text()
+    assert ta == tb
