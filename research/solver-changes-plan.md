@@ -1,6 +1,6 @@
 # Solver changes for algae: implementation plan
 
-Written 2026-12-11 and approved by Dan the same day. **Revision 1 (2026-12-11, after package 0):** package 2 was rewritten because the baseline forensics showed the *Ostreococcus* piece split off through GC bias in read depth, not through composition. Changed parts: the fourth bullet under "How the solver treats eukaryotes today", tier T6, all of package 2, and the last section. **Revision 2 (2026-12-11, after the first package 2 tests):** package 2 rewritten again. The sample-wide GC correction is demoted to an experiment, and the rejoin pass now leads with physical link evidence and fits the GC effect per genome. Revision 1's numbers are kept in the package 2 section as the record of what failed. Companion to [algae-adaptation-plan.md](algae-adaptation-plan.md) and [marker-and-tool-review.md](marker-and-tool-review.md).
+Written 2026-12-11 and approved by Dan the same day. **Revision 1 (2026-12-11, after package 0):** package 2 was rewritten because the baseline forensics showed the *Ostreococcus* piece split off through GC bias in read depth, not through composition. Changed parts: the fourth bullet under "How the solver treats eukaryotes today", tier T6, all of package 2, and the last section. **Revision 2 (2026-12-11, after the first package 2 tests):** package 2 rewritten again. The sample-wide GC correction is demoted to an experiment, and the rejoin pass now leads with physical link evidence and fits the GC effect per genome. Revision 1's numbers are kept in the package 2 section as the record of what failed. **Revision 3 (2026-12-11, after the package 1 diagnosis and package 2 forensics):** package 1 shrinks to one fix, because the diagnosis found a simpler cause than the one I suspected. In package 2 the depth gap turned out to be only partly GC, so whether a piece may rejoin with its depth unexplained is now a switch awaiting Dan's decision. The strain tier is renamed T3s. Companion to [algae-adaptation-plan.md](algae-adaptation-plan.md) and [marker-and-tool-review.md](marker-and-tool-review.md).
 
 Code references are to Xu's repo `ry-xu/mag-research` at commit `e03c9bf`, which I read directly. I did not read the Windows port (`C:\LLM Projects\Algae_ID`, local branch `windows-port`), so line numbers there may differ by a few lines. Search for the quoted text, not the line number.
 
@@ -82,6 +82,27 @@ Reference genomes are a few hundred MB in total. Ask Dan before downloading, as 
 Exit test: the table exists for T1 to T6, the T6 run is reproducible to the byte on a second run, and the forensics numbers are recorded.
 
 ## Package 1: scanner detection (`bm-scg-m4`)
+
+### Revision 3: what the diagnosis found, and the reduced package
+
+My suspected causes A to G below were mostly wrong for this genome. Steps 1 to 3 found that the scanner's whole-gene path (`scan_orf`) only runs when a bacterial or archaeal bank is loaded as well (the `has_non_euk` gate in `main.rs` `cmd_scan`). With only an algal bank loaded it was skipped, and intron-poor genes were left to the block-chaining path.
+
+| Genome and marker set | Path skipped | Path on |
+|---|---|---|
+| *O. tauri*, green-algae set (1,410) | 71.2% | 97.8% |
+| *O. tauri*, eukaryota set (122) | 77.9% | 99.2% |
+| *Chlamydomonas*, green-algae set (1,434) | 96.2% | 96.5% |
+
+Scanner scores run about 3% above HMMER's and 0.4% of true proteins fall below cutoff, so calibration (cause C) is not a problem. Both exit targets are already met with the path on.
+
+The package is therefore reduced to:
+
+1. Always run the whole-gene path for eukaryote banks, whatever other banks are loaded. For eukaryote profiles use the standard genetic code, not the auto-selected prokaryote code.
+2. Step 7 (false-hit checks) and step 8 for the diatom only.
+3. Step 6 (the `--min-cutoff-frac` option for the solver scan).
+4. Keep Xu's self-test passing and add a unit test that an intronless eukaryote gene is found with only a eukaryote bank loaded.
+
+Fixes 1 to 7 of step 5 are parked. Reopen them only if the diatom falls below 90%, or if the 22 under-cutoff partial hits on *O. tauri* turn out to matter for the solver. The original text follows as the record.
 
 Goal: at least 95% of the markers that real HMMER finds in the *O. tauri* reference genome, at least 90% in *Chlamydomonas* and in a diatom, with no rise in false or duplicated hits.
 
@@ -217,12 +238,16 @@ Host A must have at least 3 Mb and at least 20 lineage markers. Piece B must hav
 | Link specificity | At least 50 times the links to any other bin over 100 kb | About 435 times |
 | Lineage markers | B has at least 5, and `BF` at most -5 | From F4 |
 | Not allelic | F3 share at most 5% | From F3 |
-| GC explanation | G1 or G2 passes in every sample | From F1, F2 |
+| GC explanation, only when `require_depth_explained` is on | G1 or G2 passes in every sample | Both fail: G1 1.35, G2 predicted -0.24 against observed -1.69 |
 | Mean GC of A and B | Differ by at least 0.02 | A depth gap with no GC gap cannot be GC bias |
 
 A marker-poor piece cannot use route L. It is logged as "linked, unexplained" and left as its own bin, with its host named in the manifest so a person can decide.
 
 If B passes for two hosts, do not join; log it as ambiguous. Process hosts largest first, and re-evaluate after each join.
+
+**Revision 3: forensics result and the open decision.** On the true piece: allelic share 0.08%, lineage markers `k = 38`, `c = 2`, `BF = -82.8` (a bacterial bin scored +73.7 against the same host), prokaryote collisions 1 of 4. Every condition passes except the GC explanation. Raw reads show why: DNA of 48 to 52% GC reads 24x on other chromosomes but 13x on chromosomes 2 and 19, so about half the gap is not GC at all. Chromosomes 2 and 19 are the two known "outlier" chromosomes of *O. tauri*; a real difference in copy number in the culture (for example part of the cell population having lost or rearranged them) is a plausible cause, but that is my inference and is not established here. Eukaryote chromosomes can differ in dose for ordinary biological reasons, so an unexplained depth gap is not by itself evidence of a different organism.
+
+Build route L with a parameter `require_depth_explained`. Its value is Dan's decision. With it off, a piece joined through route L is marked in the manifest and in its contig names as "attached, depth-discordant", with both depths recorded, so the join stays visible and reversible downstream.
 
 How far links outweigh depth, stated plainly: links never override depth by themselves. They open route L, and then complementary markers, non-allelic structure and a GC explanation each have to hold.
 
@@ -234,10 +259,10 @@ How far links outweigh depth, stated plainly: links never override depth by them
 4. Add the bin-level marker scan and the hash split in a small module of their own, so package 3 can share them.
 5. Write the manifest record `euk_joins`: host, piece, sizes, route, plain depth ratio, G1 and G2 numbers, links to A and to the next-best bin, allelic share, `k`, `c`, `BF`, prokaryote marker collisions, composition distance, joined or the first failed condition.
 6. Unit tests with synthetic inputs: route P joins a complementary linked piece; route L joins a GC-biased piece whose internal trend predicts the gap; route L refuses a low-depth piece with no internal GC trend; refuses an allelic piece (bubble partners in the host); refuses a piece whose markers repeat the host's; refuses a piece with 50 links; refuses a marker-poor piece; ambiguous piece is refused.
-7. **Strain test, new tier T3b.** Simulate *O. tauri* at 60x plus a copy of the same genome with 2% random substitutions at 10x. Whatever low-depth pieces the solver produces must not be joined to the main bin by route L.
-8. Run T1, T2, T3, T3b, T5, T6.
+7. **Strain test, new tier T3s.** Simulate *O. tauri* at 60x plus a copy of the same genome with 2% random substitutions at 10x. Whatever low-depth pieces the solver produces must not be joined to the main bin by route L.
+8. Run T1, T2, T3, T3s, T5, T6.
 
-**Exit test.** T1's main bin holds at least 98% of the reference, purity no lower than baseline, chloroplast and mitochondrion still separate. On T2, T3, T3b and T5 no join attaches sequence from a different reference or strain (purity of every algal bin within 0.5 points of baseline). On T6 no join happens at all. With the switch off, every tier is byte-identical to baseline.
+**Exit test.** T1's main bin holds at least 98% of the reference, purity no lower than baseline, chloroplast and mitochondrion still separate. On T2, T3, T3s and T5 no join attaches sequence from a different reference or strain (purity of every algal bin within 0.5 points of baseline). On T6 no join happens at all. With the switch off, every tier is byte-identical to baseline.
 
 **Review** in two cases. First, if the forensics show that neither G1 nor G2 holds for the T1 piece: report F1 to F4 and stop. Second, if the piece fails any other condition by a small margin: report the numbers, and do not loosen a limit to make T1 pass.
 
