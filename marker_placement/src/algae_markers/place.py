@@ -133,13 +133,14 @@ def classify(hits: list[Hit], ref: RefSet, p: PlaceParams, pl: Placement) -> lis
     pl.best_ref_lineage = lineage_to_str(ref.taxonomy[best.ref])
     tied = [ref.taxonomy[h.ref] for h in valid if h.pident >= best.pident - p.tie_window]
     lineage = lca(tied)
-    rank = ref.thresholds.deepest_rank(best.pident)
+    th = ref.thresholds_for(ref.taxonomy[best.ref])
+    rank = th.deepest_rank(best.pident)
     # Ranks above class are always kept; below that only what identity supports.
     max_depth = RANK_INDEX[rank] + 1 if rank else RANK_INDEX["class"]
     lineage = lineage[:max_depth]
     pl.blast_lineage = lineage_to_str(lineage)
     pl.blast_rank = RANKS[len(lineage) - 1] if lineage else ""
-    pl.novelty = ref.thresholds.novelty(best.pident)
+    pl.novelty = th.novelty(best.pident)
     # PR2 names environmental sequences '<taxon>_sp.' or '<taxon>_X...'. A
     # close match to one of those means "seen before, never named or
     # genome-sequenced", which is worth knowing before claiming novelty.

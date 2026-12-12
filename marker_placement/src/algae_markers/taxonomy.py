@@ -166,6 +166,65 @@ DEFAULT_THRESHOLDS: dict[str, Thresholds] = {
     "rbcL": Thresholds(species=98.5, genus=95.0, family=90.0, order=87.0, klass=83.0),
 }
 
+# Per-lineage overrides of DEFAULT_THRESHOLDS: marker -> algal group -> thresholds.
+DEFAULT_GROUP_THRESHOLDS: dict[str, dict[str, Thresholds]] = {}
+
+DEFAULT_THRESHOLD_STATUS: dict[str, str] = {
+    "18S": "provisional, not yet calibrated",
+    "16S_plastid": "provisional, not yet calibrated",
+    "rbcL": "provisional, not yet calibrated",
+}
+
+
+def thresholds_to_dict(pooled: Thresholds, by_group: dict[str, Thresholds] | None = None) -> dict:
+    """The --thresholds JSON form of one marker: rank -> identity, plus an
+    optional 'by_group' of the same for single algal lineages."""
+    d: dict = pooled.as_dict()
+    if by_group:
+        d["by_group"] = {g: th.as_dict() for g, th in sorted(by_group.items())}
+    return d
+
+
+def thresholds_from_dict(d: dict) -> tuple[Thresholds, dict[str, Thresholds]]:
+    by_group = {g: Thresholds.from_dict(v) for g, v in (d.get("by_group") or {}).items()}
+    return Thresholds.from_dict(d), by_group
+
+
+# Algal lineages, each matched against any rank name of a lineage (PR2 v5
+# names). The first rule that matches wins. Used to pick lineage-specific
+# thresholds and to spread the calibration across lineages.
+ALGAL_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("diatoms", frozenset({"Bacillariophyceae", "Coscinodiscophyceae", "Mediophyceae", "Diatomeae_X",
+                           "Bacillariophyta"})),
+    ("other_ochrophytes", frozenset({
+        "Bolidophyceae", "Chrysophyceae", "Chrysomerophyceae", "Dictyochophyceae", "Eustigmatophyceae",
+        "Pelagophyceae", "Phaeophyceae", "Phaeothamniophyceae", "Pinguiophyceae", "Raphidophyceae",
+        "Synchromophyceae", "Xanthophyceae", "Synurophyceae", "Schizocladiophyceae", "Aurearenophyceae",
+        "Ochrophyta"})),
+    ("green_algae", frozenset({"Chlorophyta", "Prasinodermophyta"})),
+    ("charophytes", frozenset({"Charophyceae", "Coleochaetophyceae", "Klebsormidiophyceae",
+                               "Mesostigmatophyceae", "Zygnemophyceae", "Chlorokybophyceae"})),
+    ("red_algae", frozenset({"Rhodophyta"})),
+    ("glaucophytes", frozenset({"Glaucophyta"})),
+    ("haptophytes", frozenset({"Haptophyta"})),
+    ("cryptophytes", frozenset({"Cryptophyta"})),
+    ("dinoflagellates", frozenset({"Dinophyceae"})),
+    ("euglenids", frozenset({"Euglenophyceae"})),
+    ("chlorarachniophytes", frozenset({"Chlorarachniophyceae"})),
+)
+
+
+def algal_group(lineage: Sequence[str]) -> str | None:
+    """The algal lineage of a lineage, or None (land plants and non-algae)."""
+    names = set(lineage)
+    if "Embryophyceae" in names:
+        return None
+    for group, taxa in ALGAL_GROUPS:
+        if names & taxa:
+            return group
+    return None
+
+
 # Lineage names that mark a bin as host or contaminant rather than microalga
 # (plan section 3.3, host veto). Matched against any rank of the lineage.
 HOST_TAXA = {
