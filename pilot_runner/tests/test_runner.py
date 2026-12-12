@@ -175,8 +175,43 @@ def test_failed_step_then_retry(tmp):
 def test_failure_frees_scratch(tmp):
     cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "bm-graph:1"})
     run(cfg, only=["SRR0000001"])
-    assert not (cfg.work / "SRR0000001").exists(), "a failed job must not keep its scratch on the NVMe"
+    job_dir = cfg.work / "SRR0000001"
+    assert not (job_dir / "fetch").exists(), "a failed job must not keep its reads on the NVMe"
+    assert not list(job_dir.glob("*.partial"))
     assert (cfg.logs_dir / "SRR0000001" / "assemble.log").is_file(), "the log is kept"
+
+
+def test_retry_after_late_failure_keeps_assembly(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "diamond:1"})
+    run(cfg, only=["SRR0000001"])
+    assert state(cfg, "SRR0000001")["stages"]["qc"]["status"] == "failed"
+    assert run(cfg, only=["SRR0000001"], retry_failed=True) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done"
+    assert [st["stages"][s]["attempts"] for s in ("fetch", "assemble", "bin", "qc")] == [1, 1, 1, 2]
+
+
+def test_failed_jobs_scratch_reclaimed_when_short(tmp, monkeypatch):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:1"})
+    run(cfg, only=["SRR0000001"])
+    old = cfg.work / "SRR0000001"
+    assert (old / "assemble").is_dir()
+    # the next job finds the disk short until the failed job's leftovers are removed
+    monkeypatch.setattr(stages, "free_gb", lambda p: 1e6 if not old.exists() else 0.0)
+    assert run(cfg, only=["SRR0000004"]) == 0
+    assert not old.exists()
+    assert state(cfg, "SRR0000004")["status"] == "done"
+    assert any("make room" in h for h in state(cfg, "SRR0000001")["history"])
+
+
+def test_repeated_failures_at_one_step_stop_the_batch(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:99"},
+               run__stop_after_same_failures=2,
+               coassembly=[{"name": "x", "runs": ["SRR0000001", "SRR0000004"]}])
+    assert run(cfg, only=["SRR0000001", "SRR0000002", "SRR0000004", "co_x"]) == 4
+    assert state(cfg, "SRR0000001")["status"] == "failed"
+    assert state(cfg, "SRR0000002")["status"] == "failed"
+    assert state(cfg, "SRR0000004")["stages"]["bin"]["status"] == "pending", "the batch stopped"
 
 
 def test_file_error_fails_one_job_not_the_batch(tmp, monkeypatch):

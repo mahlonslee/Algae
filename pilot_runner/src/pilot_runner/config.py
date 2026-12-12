@@ -38,7 +38,8 @@ DEFAULTS: dict = {
         "keep_fastq": False,
         "keep_graph": False,
         "keep_work": False,
-        "keep_failed_work": False,    # keep a failed job's scratch (graph, bins) instead of freeing the NVMe
+        "keep_failed_work": False,    # never delete a failed job's finished steps, even when short of space
+        "stop_after_same_failures": 3,  # stop the batch when this many jobs in a row fail at the same step (0 = never)
         "skip_single_end": True,
         "include_slices": [],         # empty = all
         "prevent_sleep": True,

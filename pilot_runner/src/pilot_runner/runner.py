@@ -46,10 +46,11 @@ class Runner:
         self.claims: dict[str, str] = {}          # job -> "fetcher" | "main"
         self.fetcher_done = False
         self.current_main: str | None = None
+        self.breaker = ""
 
     # ------------------------------------------------------------------ helpers
     def ctx(self, job: Job) -> Context:
-        return Context(self.cfg, job, self.stop_now, self.stop_after)
+        return Context(self.cfg, job, self.stop_now, self.stop_after, self.reclaim_scratch)
 
     def status(self, job: Job, stage: str) -> str:
         return self.store.load(job.name)["stages"][stage]["status"]
@@ -149,15 +150,40 @@ class Runner:
             st.update(status="failed", error=f"{stage}: {msg}")
         self.store.update(job.name, fail)
         log.error("%s: %s FAILED: %s (log: %s)", job.name, stage, msg, self.ctx(job).log_path(stage))
-        # Free the scratch disk so one failure cannot starve the jobs after it. The tool logs
-        # stay on the data disk. A retry rebuilds whatever is missing, starting from the reads
-        # (a cached .sra is reused). keep_failed_work keeps everything for debugging instead.
+        # Free what a retry does not need: the unfinished output and the reads. Finished steps
+        # (graph, bins) stay so that a retry picks up at the failed step. If the scratch disk
+        # later runs short, reclaim_scratch() removes failed jobs' leftovers, oldest first.
         try:
             remove_tree(partial)
-            if not self.cfg.run["keep_failed_work"]:
-                remove_tree(self.ctx(job).job_dir)
+            if stage != "fetch" and not self.cfg.run["keep_fastq"]:
+                remove_tree(self.ctx(job).stage_dir("fetch"))
+            remove_tree(self.ctx(job).job_dir / "tmp")
         except OSError as exc:
             log.warning("%s: could not clean up after the failure: %s", job.name, exc)
+        return False
+
+    def reclaim_scratch(self) -> bool:
+        """Delete the scratch folder of the oldest failed job. True if anything was freed."""
+        if self.cfg.run["keep_failed_work"]:
+            return False
+        with self.cond:
+            busy = {self.current_main, *self.claims}
+        failed = []
+        for j in self.all_jobs:
+            d = self.ctx(j).job_dir
+            if j.name in busy or not d.exists():
+                continue
+            st = self.store.load(j.name)
+            if st["status"] == "failed":
+                failed.append((st.get("updated", ""), j, d))
+        for _when, j, d in sorted(failed, key=lambda x: x[0]):
+            try:
+                remove_tree(d)
+            except OSError:
+                continue
+            self.store.note(j.name, "scratch removed to make room; a retry will start from the reads")
+            log.info("%s: removed the failed job's scratch to make room", j.name)
+            return True
         return False
 
     def _after_stage(self, job: Job, stage: str) -> None:
@@ -189,10 +215,14 @@ class Runner:
         ahead = int(self.cfg.run["fetch_ahead"])
         try:
             for job in self.active:
+                # Stay on this job until it is fetched, failed, or taken over by the main
+                # thread. A download put off for lack of room is tried again here rather than
+                # letting later, smaller jobs overtake it and use up the space.
                 while True:
                     self._check_stop_file()
                     if self.stop_now.is_set() or self.stop_after.is_set():
                         return
+                    claimed = False
                     with self.cond:
                         if self.claims.get(job.name) == "main":
                             break
@@ -201,20 +231,24 @@ class Runner:
                                 st["stages"]["fetch"]["status"] == "done" or \
                                 st["stages"]["assemble"]["status"] == "done":
                             break
-                        if self._waiting_reads() < ahead:
-                            ahead_of_other = self.current_main != job.name
-                            if not ahead_of_other or self._room_to_fetch_ahead(job):
-                                self.claims[job.name] = "fetcher"
-                                break
-                        self.cond.wait(timeout=10)
-                if self.claims.get(job.name) != "fetcher":
-                    continue
-                try:
-                    self.run_stage(job, "fetch", ahead_of_other_job=self.current_main != job.name)
-                finally:
+                        ahead_of_other = self.current_main != job.name
+                        if self._waiting_reads() < ahead and \
+                                (not ahead_of_other or self._room_to_fetch_ahead(job)):
+                            self.claims[job.name] = "fetcher"
+                            claimed = True
+                        else:
+                            self.cond.wait(timeout=10)
+                    if not claimed:
+                        continue
+                    try:
+                        self.run_stage(job, "fetch", ahead_of_other_job=ahead_of_other)
+                    finally:
+                        with self.cond:
+                            self.claims.pop(job.name, None)
+                            self.cond.notify_all()
                     with self.cond:
-                        self.claims.pop(job.name, None)
-                        self.cond.notify_all()
+                        if self.store.load(job.name)["stages"]["fetch"]["status"] == "pending":
+                            self.cond.wait(timeout=30)   # deferred: wait a little, then look again
         except Stopped:
             pass
         except Exception:  # pragma: no cover - logged; the main thread fetches inline instead
@@ -227,7 +261,10 @@ class Runner:
     def _room_to_fetch_ahead(self, job: Job) -> bool:
         r = self.cfg.run
         need = fetch_estimate_gb(self.cfg, job) + float(r["min_free_work_gb"]) + float(r["assembly_scratch_gb"])
-        return free_gb(self.cfg.work) >= need
+        while free_gb(self.cfg.work) < need:
+            if not self.reclaim_scratch():
+                return False
+        return True
 
     # ------------------------------------------------------------------ main loop
     def _wait_for_fetch(self, job: Job) -> None:
@@ -295,11 +332,25 @@ class Runner:
             log.info("%d jobs to work on (%d in the list)", len(self.active), len(self.jobs))
             fetcher = threading.Thread(target=self._fetcher, name="fetcher", daemon=True)
             fetcher.start()
+            limit = int(cfg.run["stop_after_same_failures"])
+            streak: tuple[str, int] = ("", 0)
             for job in self.active:
                 self._check_stop_file()
                 if self.stop_now.is_set() or self.stop_after.is_set():
                     break
                 self._run_job(job)
+                st = self.store.load(job.name)
+                if st["status"] == "done":
+                    streak = ("", 0)
+                elif st["status"] == "failed":
+                    step = next((s for s in STAGES if st["stages"][s]["status"] == "failed"), "?")
+                    streak = (step, streak[1] + 1) if streak[0] == step else (step, 1)
+                    if limit and streak[1] >= limit:
+                        self.breaker = f"{limit} jobs in a row failed at {step}"
+                        log.error("%s: stopping the batch, this looks like a setup problem, not bad samples. "
+                                  "Last error: %s. Fix it, then run again with --retry-failed.",
+                                  self.breaker, st.get("error", ""))
+                        break
             self.stop_after.set()
             with self.cond:
                 self.cond.notify_all()
@@ -319,6 +370,8 @@ class Runner:
                 prevent_sleep(False)
             self._restore_signals(old_handlers)
             lock.release()
+        if self.breaker:
+            return 4
         if self.stop_now.is_set() or (self.stop_after.is_set() and cfg.stop_file.exists()):
             return 130 if self.stop_now.is_set() else 0
         failed = [j.name for j in self.jobs if self.job_status(j) == "failed"]

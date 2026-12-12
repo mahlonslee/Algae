@@ -43,6 +43,7 @@ class Context:
     job: Job
     stop_now: threading.Event          # Ctrl+C: kill the running tool
     stop_after: threading.Event        # STOP file: finish the current step, then exit
+    reclaim: object = None             # callable freeing failed jobs' scratch; True if it freed any
 
     @property
     def job_dir(self) -> Path:
@@ -162,6 +163,8 @@ def _need_disk(path: Path, need_gb: float, keep_free_gb: float, what: str,
         have = free_gb(path)
         if have >= need_gb + keep_free_gb:
             return
+        if ctx is not None and ctx.reclaim is not None and _same_disk(path, ctx.cfg.work) and ctx.reclaim():
+            continue
         if ctx is None or time.monotonic() >= deadline:
             raise NotEnoughDisk(f"not enough space for {what} on {path}: {have:.0f} GB free, "
                                 f"need {need_gb:.0f} GB plus {keep_free_gb:.0f} GB kept free")
@@ -170,6 +173,18 @@ def _need_disk(path: Path, need_gb: float, keep_free_gb: float, what: str,
                         ctx.job.name, path, have, need_gb + keep_free_gb)
             warned = True
         ctx.sleep(min(300.0, max(1.0, deadline - time.monotonic())))
+
+
+def _same_disk(a: Path, b: Path) -> bool:
+    def anchor(p):
+        p = Path(p).resolve()
+        while not p.exists() and p.parent != p:
+            p = p.parent
+        return p.stat().st_dev
+    try:
+        return anchor(a) == anchor(b)
+    except OSError:
+        return False
 
 
 def fetch_mode(cfg: Config, run: Run) -> str:
