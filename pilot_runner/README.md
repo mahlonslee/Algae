@@ -1,6 +1,6 @@
 # pilot_runner: one command for the algae pilot, with resume
 
-Runs the pilot shortlist (`research/pilot-shortlist/algae_pilot_shortlist.csv`, 109 runs, plus the three co-assembly sets) through the per-sample workflow of `research/algae-adaptation-plan.md` section 4.2, one job at a time, on native Windows:
+Runs the pilot shortlist (`research/pilot-shortlist/algae_pilot_shortlist.csv`, 111 runs after the refresh; jobs are named by accession, plus the three co-assembly sets) through the per-sample workflow of `research/algae-adaptation-plan.md` section 4.2, one job at a time, on native Windows:
 
 | Step | What runs | Output |
 |---|---|---|
@@ -21,9 +21,9 @@ It does no biology itself. It orders the steps, keeps the disks from filling, an
 | Ctrl+C | The running tool and everything it started are ended at once (Windows Job Object), and that step is redone next time |
 | `STOP` file | Create an empty file named `STOP` in the data folder: the runner finishes the step it is on and exits cleanly |
 | Wi-Fi drops | Download failures while the internet is unreachable are not counted as failures. The runner waits (up to 12 hours by default) and carries on. `prefetch` resumes partial downloads |
-| A tool fails or hangs | The job is marked failed with the last lines of the tool's log, and the next job starts. Each step has a time limit (assembly 36 h). Fix the cause, then `run --retry-failed` picks up from the failed step |
+| A tool fails or hangs | The job is marked failed with the last lines of the tool's log, its reads and unfinished output are deleted from the NVMe (finished steps such as the graph are kept), and the next job starts. Each step has a time limit (assembly 36 h). Fix the cause, then `run --retry-failed` picks up from the failed step |
 | Scratch deleted | If a step's input folder is missing (for example the graph was deleted), the step that makes it is run again first. Downloaded `.sra` files on D: are reused |
-| Disk filling | A download only starts if the NVMe will keep room for the FASTQ, the current assembly (60 GB by default) and a 20 GB reserve. FASTQ is deleted as soon as the graph exists |
+| Disk filling | A download ahead only starts if the NVMe will keep room for the FASTQ, the current assembly (60 GB by default) and a 20 GB reserve; otherwise it waits its turn. A step short of space waits up to 6 hours for room before failing. FASTQ is deleted as soon as the graph exists |
 | Two copies started | The second one sees the lock and exits. The lock is released by Windows when the process ends, so it never goes stale |
 | Sleep | The runner asks Windows not to sleep while it works. This does not block update restarts. Pause updates during a batch, or use `autostart` below |
 
@@ -53,7 +53,7 @@ python -m pilot_runner run --config pilot.toml --only SRR37784535 SRR29605924
 python -m pilot_runner run --config pilot.toml --limit 20               # the first 20 in rank order
 python -m pilot_runner run --config pilot.toml                          # everything, co-assemblies last
 python -m pilot_runner status --config pilot.toml                       # where each job stands
-python -m pilot_runner reset --config pilot.toml SRR29605924 --from bin # redo a job from a step
+python -m pilot_runner reset --config pilot.toml SRR29605924 --from bin # redo a job from a step (runner stopped)
 python -m pilot_runner reset --config pilot.toml SRR29605924 --skip     # leave a job out
 python -m pilot_runner run --config pilot.toml --retry-failed
 ```
@@ -80,7 +80,7 @@ pip install pytest
 python -m pytest
 ```
 
-16 tests, about 20 seconds, with stand-in tools (`tests/fake_tools`, `tests/fake_pkgs`) that write tiny synthetic reads, graphs and bins. They cover a full run of four jobs including a co-assembly; the download-ahead order; a failed step and `--retry-failed`; an interrupted step; deleted scratch; a network outage that is waited out and one that is too long; a hung tool hitting its time limit; a full disk; a second runner; the `STOP` file; and the runner process being killed hard (like a power cut) and by Ctrl+C, then resumed. CI runs them on Windows and Linux.
+23 tests, about 30 seconds, with stand-in tools (`tests/fake_tools`, `tests/fake_pkgs`) that write tiny synthetic reads, graphs and bins. They cover a full run of four jobs including a co-assembly; the download-ahead order; a failed step and `--retry-failed`; an interrupted step; deleted scratch; a network outage that is waited out and one that is too long; a hung tool hitting its time limit; a disk shortage that is waited out and one that is not; failed jobs freeing their scratch; download-ahead limited to one job; a corrupt state file; a second runner; the `STOP` file; and the runner process being killed hard (like a power cut) and by Ctrl+C, then resumed. CI runs them on Windows and Linux.
 
 The `qc` and `place` steps were also run once by hand with the real `euk_qc` (PR 1) and `algae_markers` (PR 3, with BLAST+, MAFFT and FastTree and its small PR2 test reference) on a synthetic bin carrying *Ostreococcus tauri* 18S and plastid 16S. Placement named it *Ostreococcus*, known species.
 
@@ -88,5 +88,5 @@ The `qc` and `place` steps were also run once by hand with the real `euk_qc` (PR
 
 - `bm-graph` and the solver were stand-ins. The real argument names in the Windows port, whether they accept an existing empty `--out` folder, and the name of the bins folder (`kept_bins`) need confirming on the first positive control.
 - The sra-tools commands follow their documented options but were not run here (NCBI is not reachable from the build machine). Watch the first streamed run: `fastq-dump -X` takes the first N spots of the run, not a random sample, which is also what `bm-graph --max-bases` does.
-- Single-end runs (one in the shortlist) are skipped until `[commands] assemble_single` is set.
+- Single-end runs (one in the shortlist) are skipped until `[commands] assemble_single` is set; they are picked up on the next start once it is.
 - Contig names must be unique across the bins of one sample for the DIAMOND step, which is true of the solver's output as far as I know.

@@ -25,7 +25,7 @@ from pathlib import Path
 from .config import Config
 from .jobs import Job
 from .report import write_summary
-from .stages import STAGE_FUNCS, Context, StageError, fetch_estimate_gb
+from .stages import STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb
 from .state import INPUTS, STAGES, StateStore, now
 from .system import RunnerLock, Stopped, free_gb, prevent_sleep, promote_dir, remove_tree
 
@@ -83,13 +83,15 @@ class Runner:
 
     # ------------------------------------------------------------------ one step
     def run_stage(self, job: Job, stage: str, **kwargs) -> bool:
-        """Run one step. True on success; False when the job failed. Raises Stopped."""
+        """Run one step. True on success; False when the job failed or the step was deferred.
+
+        Raises Stopped."""
         c = self.ctx(job)
         final = c.stage_dir(stage)
         partial = final.with_name(final.name + ".partial")
         remove_tree(partial)
-        if final.exists():  # left over from an earlier, reset attempt
-            remove_tree(final)
+        if final.exists() and stage != "archive":  # left over from an earlier, reset attempt
+            remove_tree(final)                     # (archived results are only replaced on success)
         partial.mkdir(parents=True)
 
         def start(st):
@@ -102,6 +104,15 @@ class Runner:
         t0 = time.monotonic()
         try:
             facts = STAGE_FUNCS[stage](c, partial, **kwargs) or {}
+        except NotEnoughDisk as exc:
+            if not kwargs.get("ahead_of_other_job"):
+                return self._fail(job, stage, str(exc), t0, partial)
+            remove_tree(partial)
+            self.store.update(job.name, lambda st: (st["stages"][stage].update(status="pending"),
+                                                   st.update(status="pending")))
+            log.info("%s: no room to download ahead yet (%s); it will be fetched when its turn comes",
+                     job.name, exc)
+            return False
         except Stopped:
             self.store.update(job.name, lambda st: (st["stages"][stage].update(status="pending"),
                                                    st.update(status="pending")))
@@ -111,16 +122,10 @@ class Runner:
         except Exception as exc:  # noqa: BLE001 - every failure is recorded, then the next job runs
             msg = str(exc) if isinstance(exc, StageError) else f"{type(exc).__name__}: {exc}"
             if not isinstance(exc, StageError):
+                c.log_path(stage).parent.mkdir(parents=True, exist_ok=True)
                 with open(c.log_path(stage), "a", encoding="utf-8") as fh:
                     fh.write(traceback.format_exc())
-
-            def fail(st):
-                st["stages"][stage].update(status="failed", finished=now(), error=msg,
-                                           seconds=round(time.monotonic() - t0))
-                st.update(status="failed", error=f"{stage}: {msg}")
-            self.store.update(job.name, fail)
-            log.error("%s: %s FAILED: %s", job.name, stage, msg)
-            return False
+            return self._fail(job, stage, msg, t0, partial)
         promote_dir(partial, final)
 
         def done(st):
@@ -131,6 +136,24 @@ class Runner:
         log.info("%s: %s done in %.1f min", job.name, stage, (time.monotonic() - t0) / 60)
         self._after_stage(job, stage)
         return True
+
+    def _fail(self, job: Job, stage: str, msg: str, t0: float, partial: Path) -> bool:
+        def fail(st):
+            st["stages"][stage].update(status="failed", finished=now(), error=msg,
+                                       seconds=round(time.monotonic() - t0))
+            st.update(status="failed", error=f"{stage}: {msg}")
+        self.store.update(job.name, fail)
+        log.error("%s: %s FAILED: %s (log: %s)", job.name, stage, msg, self.ctx(job).log_path(stage))
+        # Free the scratch disk so one failure cannot starve the jobs after it. The tool's
+        # log is kept on the data disk; finished steps (such as a graph) stay for a retry.
+        try:
+            remove_tree(partial)
+            if stage != "fetch" and not self.cfg.run["keep_fastq"]:
+                remove_tree(self.ctx(job).stage_dir("fetch"))
+            remove_tree(self.ctx(job).job_dir / "tmp")
+        except OSError as exc:
+            log.warning("%s: could not clean up after the failure: %s", job.name, exc)
+        return False
 
     def _after_stage(self, job: Job, stage: str) -> None:
         r = self.cfg.run
@@ -143,10 +166,13 @@ class Runner:
             write_summary(self.cfg, self.all_jobs, self.store)
 
     # ------------------------------------------------------------------ fetcher thread
-    def _assembly_backlog(self) -> int:
-        """Jobs with reads downloaded that have not finished assembly (including the current one)."""
+    def _waiting_reads(self) -> int:
+        """Jobs other than the current one whose reads are downloaded but not yet assembled."""
         n = 0
-        for j in self.jobs:
+        current = self.current_main
+        for j in self.active:
+            if j.name == current:
+                continue
             st = self.store.load(j.name)
             if st["status"] in ("failed", "skipped", "done"):
                 continue
@@ -170,8 +196,8 @@ class Runner:
                                 st["stages"]["fetch"]["status"] == "done" or \
                                 st["stages"]["assemble"]["status"] == "done":
                             break
-                        if self._assembly_backlog() <= ahead:
-                            ahead_of_other = self.current_main not in (None, job.name)
+                        if self._waiting_reads() < ahead:
+                            ahead_of_other = self.current_main != job.name
                             if not ahead_of_other or self._room_to_fetch_ahead(job):
                                 self.claims[job.name] = "fetcher"
                                 break
@@ -179,8 +205,7 @@ class Runner:
                 if self.claims.get(job.name) != "fetcher":
                     continue
                 try:
-                    self.run_stage(job, "fetch",
-                                   ahead_of_other_job=self.current_main not in (None, job.name))
+                    self.run_stage(job, "fetch", ahead_of_other_job=self.current_main != job.name)
                 finally:
                     with self.cond:
                         self.claims.pop(job.name, None)
@@ -225,6 +250,10 @@ class Runner:
             if self.retry_failed and self.store.retry_failed(job.name):
                 log.info("%s: retrying the failed step", job.name)
             st = self.store.load(job.name)
+            if st["status"] == "skipped" and st.get("error", "").startswith("single-end") \
+                    and self.cfg.has_command("assemble_single"):
+                self.store.reset_from(job.name, "fetch", "assemble_single is now set")
+                st = self.store.load(job.name)
             if not self.store.path(job.name).exists():
                 self.store.save(st)
             if st["status"] in ("done", "failed", "skipped"):
@@ -266,8 +295,13 @@ class Runner:
             self.stop_after.set()
             with self.cond:
                 self.cond.notify_all()
-            fetcher.join(timeout=5 if self.stop_now.is_set() else None)
-        except Stopped:
+            while fetcher.is_alive():            # a timed join stays interruptible on Windows
+                fetcher.join(timeout=1.0)
+                if self.stop_now.is_set():
+                    fetcher.join(timeout=5)
+                    break
+        except (Stopped, KeyboardInterrupt):
+            self.stop_now.set()
             log.info("stopped. Run the same command again to carry on where it left off.")
         finally:
             write_summary(cfg, self.all_jobs, self.store)
@@ -301,6 +335,10 @@ class Runner:
                     fs = st["stages"]["fetch"]["status"]
                     if fs == "done" or st["status"] == "failed":
                         continue
+                    if self.stop_after.is_set():
+                        with self.cond:
+                            self.claims.pop(job.name, None)
+                        return
                     ok = self.run_stage(job, "fetch")
                     with self.cond:
                         self.claims.pop(job.name, None)
@@ -329,10 +367,9 @@ class Runner:
         def handler(signum, frame):
             if self.stop_now.is_set():
                 raise KeyboardInterrupt
-            log.info("stopping now (signal %s); the running step will be redone next time", signum)
+            # Only set the flag: taking locks inside a signal handler can deadlock, and every
+            # wait in the runner wakes up on its own within a few seconds to look at it.
             self.stop_now.set()
-            with self.cond:
-                self.cond.notify_all()
         for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
             sig = getattr(signal, name, None)
             if sig is not None:

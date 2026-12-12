@@ -108,6 +108,41 @@ def test_fetch_runs_ahead_of_assembly(tmp):
     assert second_fetch < first_solver, "the next job is downloaded while the current one assembles"
 
 
+def test_fetch_ahead_is_one_job(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_SLEEP": "solver:1.5"})
+    assert run(cfg, only=["SRR0000001", "SRR0000002", "SRR0000004"]) == 0
+    seq = [(c["tool"], c["args"]) for c in calls(tmp)]
+    first_solver = next(i for i, (t, a) in enumerate(seq) if t == "solver")
+    third = next(i for i, (t, a) in enumerate(seq) if t == "prefetch" and a[0] == "SRR0000004")
+    assert third > first_solver, "only one job is downloaded ahead"
+
+
+def test_disk_shortage_is_waited_out(tmp, monkeypatch):
+    free = iter([0.0, 0.0] + [1e6] * 1000)
+    monkeypatch.setattr(stages, "free_gb", lambda p: next(free))
+    cfg = make(tmp, run__fetch_ahead=0, run__min_free_work_gb=1)
+    monkeypatch.setattr(stages.Context, "sleep", lambda self, s: None)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert state(cfg, "SRR0000001")["status"] == "done"
+
+
+def test_skipped_job_can_be_reopened(tmp):
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000003"])
+    assert state(cfg, "SRR0000003")["status"] == "skipped"
+    StateStore(cfg.state_dir).reset_from("SRR0000003", "fetch", "test")
+    assert state(cfg, "SRR0000003")["status"] == "pending"
+
+
+def test_corrupt_state_file_does_not_stop_the_batch(tmp):
+    cfg = make(tmp)
+    cfg.state_dir.mkdir(parents=True)
+    (cfg.state_dir / "SRR0000001.json").write_text("{ not json")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert state(cfg, "SRR0000001")["status"] == "done"
+    assert list(cfg.state_dir.glob("SRR0000001.json.corrupt-*"))
+
+
 # --------------------------------------------------------------------------- failure and resume
 
 def test_failed_step_then_retry(tmp):
@@ -123,8 +158,31 @@ def test_failed_step_then_retry(tmp):
     assert run(cfg, only=["SRR0000001"], retry_failed=True) == 0
     st = state(cfg, "SRR0000001")
     assert st["status"] == "done"
-    assert st["stages"]["fetch"]["attempts"] == 1, "reads were kept, not downloaded again"
     assert st["stages"]["assemble"]["attempts"] == 2
+    assert count(tmp, "prefetch") == 2, "the .sra on D: is reused; only the FASTQ is remade"
+
+
+def test_failure_frees_scratch(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "bm-graph:1"})
+    run(cfg, only=["SRR0000001"])
+    job_dir = cfg.work / "SRR0000001"
+    assert not (job_dir / "fetch").exists(), "a failed job must not keep its reads on the NVMe"
+    assert not list(job_dir.glob("*.partial"))
+    assert (cfg.logs_dir / "SRR0000001" / "assemble.log").is_file(), "the log is kept"
+
+
+def test_split_spot_probe_counts_spots(tmp):
+    cfg = make(tmp)
+    cfg.raw["commands"]["probe"] = ["{python}", str(Path(__file__).parent / "fake_tools" / "fake_tool.py"),
+                                    "fastq-dump", "--split-spot", "-X", "{probe_spots}", "-Z", "{acc}"]
+    assert run(cfg, only=["SRR0000002"]) == 0
+    f = state(cfg, "SRR0000002")["stages"]["fetch"]["facts"]["runs"][0]
+    assert f["bases_per_spot"] == 300.0 and f["max_spots"] == math.ceil(10e9 / 300)
+
+
+def test_default_probe_is_per_spot():
+    from pilot_runner.config import DEFAULTS
+    assert "--split-spot" not in DEFAULTS["commands"]["probe"]
 
 
 def test_interrupted_step_is_redone(tmp):
@@ -194,7 +252,7 @@ def test_timeout(tmp):
 
 def test_not_enough_disk(tmp, monkeypatch):
     monkeypatch.setattr(stages, "free_gb", lambda p: 5.0)
-    cfg = make(tmp)
+    cfg = make(tmp, run__min_free_work_gb=20, run__disk_wait_hours=0.0003)
     run(cfg, only=["SRR0000001"])
     st = state(cfg, "SRR0000001")
     assert st["status"] == "failed" and "not enough space" in st["error"]
@@ -260,7 +318,9 @@ def test_killed_runner_resumes(tmp, how):
     p = _cli(tmp, raw)
     assert _wait_for(lambda: count(tmp, "bm-graph") == 1), p.stdout.read() if p.poll() is not None else ""
     time.sleep(0.5)
-    if how == "hard":   # like a power cut or a forced restart: runner and tools die at once
+    if how == "hard":   # like a power cut: the runner dies without warning
+        # (On Linux the tool runs in its own session and outlives this kill; the resumed run
+        # must still produce a clean result.)
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
         else:

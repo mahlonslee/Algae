@@ -44,7 +44,7 @@ def base_config(tmp: Path) -> dict:
         "commands": {
             "prefetch": fake + ["prefetch", "{acc}", "--output-directory", "{sra_dir}"],
             "fasterq_dump": fake + ["fasterq-dump", "{sra_file}", "--outdir", "{out}", "--temp", "{tmp}"],
-            "probe": fake + ["fastq-dump", "-X", "{probe_spots}", "-Z", "{acc}"],
+            "probe": fake + ["fastq-dump", "--skip-technical", "-X", "{probe_spots}", "-Z", "{acc}"],
             "stream": fake + ["fastq-dump", "-X", "{max_spots}", "--outdir", "{out}", "{acc}"],
             "assemble": fake + ["bm-graph", "--out", "{out}", "--threads", "{threads}", "--pairs", "{pairs}",
                                 "--max-bases", "{max_bases}"],

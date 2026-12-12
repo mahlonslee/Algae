@@ -348,7 +348,9 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
             if IS_WINDOWS:
                 try:
                     job = _WinJob()
-                    job.assign(proc.pid)
+                    if not job.assign(proc.pid):
+                        job.close()
+                        job = None
                 except OSError:
                     job = None
             timed_out = stopped = False

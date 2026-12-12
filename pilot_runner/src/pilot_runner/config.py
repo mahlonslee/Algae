@@ -42,6 +42,7 @@ DEFAULTS: dict = {
         "include_slices": [],         # empty = all
         "prevent_sleep": True,
         "ram_wait_minutes": 20,       # wait this long for free RAM before an assembly, then go ahead
+        "disk_wait_hours": 6,         # wait this long for disk space to free up before failing a job
         "stop_file": "STOP",          # create <data>/STOP to stop cleanly after the current step
     },
     "network": {
@@ -68,7 +69,7 @@ DEFAULTS: dict = {
                      "--max-size", "100g", "--resume", "yes"],
         "fasterq_dump": ["{fasterq_dump}", "{sra_file}", "--split-3", "--outdir", "{out}",
                          "--temp", "{tmp}", "--threads", "{fetch_threads}", "--skip-technical"],
-        "probe": ["{fastq_dump}", "--split-spot", "--skip-technical", "-X", "{probe_spots}", "-Z", "{acc}"],
+        "probe": ["{fastq_dump}", "--skip-technical", "-X", "{probe_spots}", "-Z", "{acc}"],
         "stream": ["{fastq_dump}", "--split-3", "--skip-technical", "-X", "{max_spots}",
                    "--outdir", "{out}", "{acc}"],
         "assemble": ["{bm_graph}", "--out", "{out}", "--threads", "{threads}", "--pairs", "{pairs}",

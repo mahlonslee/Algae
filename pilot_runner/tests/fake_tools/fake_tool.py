@@ -64,7 +64,11 @@ elif tool == "fasterq-dump":
 elif tool == "fastq-dump" and "-Z" in args:      # probe: concatenated spots to stdout
     acc = args[-1]
     for i in range(int(opt("-X"))):
-        sys.stdout.write(f"@{acc}.{i}\n{'A' * 300}\n+\n{'I' * 300}\n")
+        if "--split-spot" in args:   # mates as separate records sharing the spot name
+            for _ in range(2):
+                sys.stdout.write(f"@{acc}.{i} {i} length=150\n{'A' * 150}\n+\n{'I' * 150}\n")
+        else:
+            sys.stdout.write(f"@{acc}.{i} {i} length=300\n{'A' * 300}\n+\n{'I' * 300}\n")
 elif tool == "fastq-dump":                       # stream the first N spots
     acc, out = args[-1], Path(opt("--outdir"))
     out.mkdir(parents=True, exist_ok=True)

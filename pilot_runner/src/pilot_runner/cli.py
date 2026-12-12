@@ -25,7 +25,7 @@ from .report import write_summary
 from .runner import Runner
 from .stages import fetch_estimate_gb, fetch_mode
 from .state import STAGES, StateStore
-from .system import available_ram_gb, free_gb, network_up
+from .system import RunnerLock, available_ram_gb, free_gb, network_up
 
 log = logging.getLogger("pilot_runner")
 
@@ -156,6 +156,12 @@ def cmd_status(cfg: Config, a) -> int:
 def cmd_reset(cfg: Config, a) -> int:
     jobs = {j.name: j for j in build_jobs(cfg)}
     store = StateStore(cfg.state_dir)
+    cfg.data.mkdir(parents=True, exist_ok=True)
+    lock = RunnerLock(cfg.data / "runner.lock")
+    if not lock.acquire():
+        print("the runner is working right now; stop it first (STOP file or Ctrl+C), then reset",
+              file=sys.stderr)
+        return 3
     for name in a.jobs:
         if name not in jobs:
             print(f"unknown job {name}", file=sys.stderr)
@@ -165,6 +171,7 @@ def cmd_reset(cfg: Config, a) -> int:
         else:
             store.reset_from(name, a.step, "reset by the user")
         print(f"{name}: {'skipped' if a.skip else 'will redo from ' + a.step}")
+    lock.release()
     return 0
 
 

@@ -9,7 +9,9 @@ written. On start-up any step still marked "running" was interrupted, and is res
 from __future__ import annotations
 
 import json
+import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,7 +62,16 @@ class StateStore:
             p = self.path(job)
             if not p.exists():
                 return new_state(job)
-            st = json.loads(p.read_text(encoding="utf-8"))
+            try:
+                st = json.loads(p.read_text(encoding="utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                # Should not happen (writes are atomic), but never let one bad file stop the batch.
+                bad = p.with_name(p.name + f".corrupt-{int(time.time())}")
+                os.replace(p, bad)
+                st = new_state(job)
+                st["history"].append(f"{now()} state file was unreadable; moved to {bad.name}, starting over")
+                atomic_write_json(p, st)
+                return st
             for s in STAGES:  # tolerate state files from an older version
                 st["stages"].setdefault(s, {"status": "pending", "attempts": 0})
             return st
@@ -111,7 +122,7 @@ class StateStore:
                 if st["stages"][s]["status"] != "pending":
                     st["stages"][s]["status"] = "pending"
             st["stages"][stage]["error"] = ""
-            if st["status"] in ("failed", "done"):
+            if st["status"] in ("failed", "done", "skipped"):
                 st["status"] = "pending"
                 st["error"] = ""
             st["history"].append(f"{now()} reset from {stage}: {reason}")

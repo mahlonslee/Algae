@@ -153,11 +153,23 @@ def _wait_for_network(ctx: Context, what: str) -> None:
     log.info("%s: network is back", ctx.job.name)
 
 
-def _need_disk(path: Path, need_gb: float, keep_free_gb: float, what: str) -> None:
-    have = free_gb(path)
-    if have < need_gb + keep_free_gb:
-        raise NotEnoughDisk(f"not enough space for {what} on {path}: {have:.0f} GB free, "
-                            f"need {need_gb:.0f} GB plus {keep_free_gb:.0f} GB kept free")
+def _need_disk(path: Path, need_gb: float, keep_free_gb: float, what: str,
+               ctx: "Context | None" = None) -> None:
+    """Check free space; with a context, wait for space to free up before giving up."""
+    deadline = time.monotonic() + (float(ctx.cfg.run["disk_wait_hours"]) * 3600 if ctx else 0)
+    warned = False
+    while True:
+        have = free_gb(path)
+        if have >= need_gb + keep_free_gb:
+            return
+        if ctx is None or time.monotonic() >= deadline:
+            raise NotEnoughDisk(f"not enough space for {what} on {path}: {have:.0f} GB free, "
+                                f"need {need_gb:.0f} GB plus {keep_free_gb:.0f} GB kept free")
+        if not warned:
+            log.warning("%s: waiting for disk space on %s (%.0f GB free, need %.0f)",
+                        ctx.job.name, path, have, need_gb + keep_free_gb)
+            warned = True
+        ctx.sleep(min(300.0, max(1.0, deadline - time.monotonic())))
 
 
 def fetch_mode(cfg: Config, run: Run) -> str:
@@ -170,7 +182,10 @@ def fetch_estimate_gb(cfg: Config, job: Job) -> float:
     """Scratch space the FASTQ of this job will take."""
     gb = 0.0
     for r in job.runs:
-        gbp = min(r.gbp_total, r.cap_gbp) if r.gbp_total is not None else r.cap_gbp
+        if r.gbp_total is not None and fetch_mode(cfg, r) == "prefetch":
+            gbp = r.gbp_total           # fasterq-dump converts the whole run (up to 1.15 x cap)
+        else:
+            gbp = r.cap_gbp
         gb += gbp * float(cfg.run["fastq_gb_per_gbp"])
     return gb
 
@@ -188,7 +203,10 @@ def _probe_bases_per_spot(ctx: Context, run: Run, out: Path) -> float:
     spots = 2000
     _net_run(ctx, ctx.cfg.command("probe", acc=run.acc, probe_spots=spots), f"probing {run.acc}",
              stdout_path=probe)
-    n = bases = 0
+    # Count bases per *spot*: -X counts spots. If the template splits mates into separate
+    # records they share a name (@ACC.N), so spots are counted by distinct names.
+    spot_ids: set[str] = set()
+    bases = 0
     with open(probe, encoding="ascii", errors="replace") as fh:
         while True:
             head = fh.readline()
@@ -198,9 +216,11 @@ def _probe_bases_per_spot(ctx: Context, run: Run, out: Path) -> float:
             fh.readline()
             fh.readline()
             if head.startswith("@"):
-                n += 1
+                name = head[1:].split()[0] if head[1:].split() else head
+                spot_ids.add(name.rsplit("/", 1)[0])
                 bases += len(seq)
     probe.unlink()
+    n = len(spot_ids)
     if n == 0:
         raise StageError(f"{run.acc}: probe returned no reads (does the accession exist?)")
     return bases / n
@@ -222,7 +242,9 @@ def stage_fetch(ctx: Context, out: Path, *, ahead_of_other_job: bool = False) ->
     cfg = ctx.cfg
     r = cfg.run
     keep_free = float(r["min_free_work_gb"]) + (float(r["assembly_scratch_gb"]) if ahead_of_other_job else 0)
-    _need_disk(cfg.work, fetch_estimate_gb(cfg, ctx.job), keep_free, f"the reads of {ctx.job.name}")
+    # Running ahead, a shortage is not waited out here: the runner defers the download instead.
+    _need_disk(cfg.work, fetch_estimate_gb(cfg, ctx.job), keep_free, f"the reads of {ctx.job.name}",
+               None if ahead_of_other_job else ctx)
     tmp = ctx.job_dir / "tmp"
     runs_out = []
     for run in ctx.job.runs:
@@ -232,7 +254,7 @@ def stage_fetch(ctx: Context, out: Path, *, ahead_of_other_job: bool = False) ->
             sra = _find_sra(cfg, run.acc)
             if sra is None:
                 _need_disk(cfg.sra_cache, run.gbp_total * float(r["sra_gb_per_gbp"]),
-                           float(r["min_free_data_gb"]), f"{run.acc}.sra")
+                           float(r["min_free_data_gb"]), f"{run.acc}.sra", ctx)
                 cfg.sra_cache.mkdir(parents=True, exist_ok=True)
                 _net_run(ctx, cfg.command("prefetch", acc=run.acc, sra_dir=cfg.sra_cache),
                          f"downloading {run.acc}")
@@ -253,8 +275,8 @@ def stage_fetch(ctx: Context, out: Path, *, ahead_of_other_job: bool = False) ->
             info.update(bases_per_spot=round(bps, 1), max_spots=max_spots)
 
             def clean(acc=run.acc):
-                for p in out.glob(f"{acc}*.fastq"):
-                    p.unlink()
+                for name in (f"{acc}.fastq", f"{acc}_1.fastq", f"{acc}_2.fastq"):
+                    (out / name).unlink(missing_ok=True)
             _net_run(ctx, cfg.command("stream", acc=run.acc, max_spots=max_spots, out=out),
                      f"streaming {run.acc}", cleanup=clean)
         info.update(_collect_fastq(out, run))
@@ -292,7 +314,7 @@ def wait_for_ram(ctx: Context) -> None:
 def stage_assemble(ctx: Context, out: Path) -> dict:
     cfg = ctx.cfg
     _need_disk(cfg.work, float(cfg.run["assembly_scratch_gb"]), float(cfg.run["min_free_work_gb"]),
-               f"assembling {ctx.job.name}")
+               f"assembling {ctx.job.name}", ctx)
     fetch = ctx.stage_dir("fetch")
     runs = read_fetch(ctx)
     pairs = ";".join(f"{fetch / x['r1']},{fetch / x['r2']}" for x in runs if "r1" in x)
