@@ -101,4 +101,9 @@ def makeblastdb(tools: Toolbox, fasta: Path, db_path: Path, dbtype: str) -> None
         fasta = local
     if " " in fasta.name:
         raise ToolError(f"FASTA file name must not contain spaces: {fasta.name}")
-    run([tools.find("makeblastdb"), "-in", fasta.name, "-dbtype", dbtype, "-out", name], cwd=cwd)
+    # Version 4 databases have no LMDB index (.ndb/.nos/.not). Nothing here
+    # looks sequences up by accession or taxid, and the LMDB step fails with
+    # "Database memory map file error" on some hosts (seen on GitHub's
+    # Ubuntu runners with BLAST 2.12).
+    run([tools.find("makeblastdb"), "-in", fasta.name, "-dbtype", dbtype, "-blastdb_version", "4",
+         "-out", name], cwd=cwd)
