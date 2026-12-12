@@ -68,8 +68,8 @@ class Params:
     mq_duplication: float = 10.0
     hq_completeness: float = 90.0
     hq_duplication: float = 5.0
-    hq_requires_rrna: bool = True
-    two_eukaryote_cross_taxon_dup: float = 2.0  # % duplicated markers on contigs of different taxa       # as in Xu's bm-qc eukaryote HQ tier (18S or 28S)
+    hq_requires_rrna: bool = True       # as in Xu's bm-qc eukaryote HQ tier (18S or 28S)
+    two_eukaryote_cross_taxon_dup: float = 2.0  # % duplicated markers on contigs of different taxa
 
     min_contig_len: int = 1000          # shorter pieces are dropped from outputs (Xu's post-hoc fix)
     algal_clades: list = field(default_factory=lambda: list(DEFAULT_ALGAL_CLADES))

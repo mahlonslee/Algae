@@ -272,3 +272,12 @@ def test_duplicate_bin_names_are_refused(tmp_root):
     rc = main(["run", "--bins", str(tmp_root / "a" / "bins"), str(tmp_root / "b" / "bins"),
                "--out", str(tmp_root / "out")])
     assert rc == 2
+
+
+def test_single_locus_plastid_fragment_not_called_nuclear_by_tiara_is_plastid(tmp_root):
+    s = clean_alga(completeness=60)
+    s.contig("cpfrag", 5_000, 30.0, taxon="chlamy_cp", loci=1, tiara=("bacteria", "n/a"), pident=85.0)
+    s.contig("cpfrag2", 5_000, 30.0, taxon="chlamy_cp", loci=1, pident=85.0)
+    r = s.run(tmp_root)
+    assert r["_contigs"]["cpfrag"] == "plastid"
+    assert r["_contigs"]["cpfrag2"] == "plastid"

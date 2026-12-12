@@ -50,7 +50,11 @@ def find_bins(paths) -> list[Path]:
             out.append(p)
         elif any(ch in str(p) for ch in "*?["):
             # PowerShell and cmd do not expand wildcards, so do it here
-            out.extend(sorted(q for q in p.parent.glob(p.name) if q.is_file()))
+            found = sorted(q for q in p.parent.glob(p.name)
+                           if q.is_file() and q.name.lower().endswith(FASTA_SUFFIXES))
+            if not found:
+                raise SystemExit(f"no bin FASTA files match {p}")
+            out.extend(found)
         else:
             raise SystemExit(f"bin file not found: {p}")
     return out

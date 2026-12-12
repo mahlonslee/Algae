@@ -98,8 +98,7 @@ def _classify_one(call: ContigCall, nuclear_depth, params: Params) -> tuple[str,
         # one or two organelle-like loci on a contig Tiara calls nuclear are
         # more likely NUPTs/NUMTs or nuclear paralogs than an organelle contig
         tiara_nuclear = t1 in ("eukarya", "eukaryote") and not (deep or c.circular)
-        if (kind and frac >= params.organelle_vote_fraction
-                and v.n_loci >= params.min_loci_for_call and not tiara_nuclear):
+        if kind and frac >= params.organelle_vote_fraction and not tiara_nuclear:
             return kind, f"{frac:.0%} of votes hit {kind}-encoded proteins"
     if t1 == "organelle" and t2 in ("plastid", "mitochondrion"):
         return t2, f"Tiara {t2}"
