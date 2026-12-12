@@ -218,3 +218,57 @@ def test_output_is_deterministic(tmp_root):
     ta = (a["_out"] / "bin1.contigs.tsv").read_text()
     tb = (b["_out"] / "bin1.contigs.tsv").read_text()
     assert ta == tb
+
+
+def test_busco5_metaeuk_region_ids_map_to_contigs(tmp_root):
+    s = clean_alga(completeness=95)
+    s.busco_regions = True
+    r = s.run(tmp_root)
+    assert r["markers"]["completeness"] == 95.0
+    assert r["markers"]["hits_on_bin"] == r["markers"]["hits_total"] > 0
+    assert not any("marker_table_mismatch" in f for f in r["flags"])
+
+
+def test_single_organelle_locus_on_tiara_nuclear_contig_stays_nuclear(tmp_root):
+    s = clean_alga(completeness=60)
+    # a NUPT-like contig: Tiara says nuclear, one locus hits a plastid-encoded protein
+    s.contig("nupt_1", 2_000_000, 30.0, taxon="chlamy_cp", loci=1, tiara=("eukarya", "n/a"),
+             pident=85.0)
+    r = s.run(tmp_root)
+    assert r["_contigs"]["nupt_1"] != "plastid"
+    assert r["_contigs"]["cp_1"] == "plastid"
+
+
+def test_unknown_only_labels_are_unconfirmed_not_rejected(tmp_root):
+    from conftest import Scenario
+    s = Scenario()
+    for i in range(10):
+        s.contig(f"u_{i}", 300_000, 30.0, tiara=("unknown", "n/a"), markers=6)
+    r = s.run(tmp_root)
+    assert any("unconfirmed" in x for x in r["reasons"])
+    assert not any("not a eukaryote bin" in x for x in r["reasons"])
+
+
+def test_colliding_contig_ids_across_bins_are_refused(tmp_root):
+    from euk_qc.cli import main
+    a = clean_alga("binA")
+    b = clean_alga("binB")
+    a.write(tmp_root / "a")
+    b.write(tmp_root / "b")
+    rc = main(["run", "--bins", str(tmp_root / "a" / "bins"), str(tmp_root / "b" / "bins"),
+               "--out", str(tmp_root / "out")])
+    assert rc == 2
+
+
+def test_duplicate_bin_names_are_refused(tmp_root):
+    from euk_qc.cli import main
+    a = clean_alga()
+    a.write(tmp_root / "a")
+    b = clean_alga()
+    for i in range(len(b.contigs)):
+        cid, *rest = b.contigs[i]
+        b.contigs[i] = (cid + "_s2", *rest)
+    b.write(tmp_root / "b")
+    rc = main(["run", "--bins", str(tmp_root / "a" / "bins"), str(tmp_root / "b" / "bins"),
+               "--out", str(tmp_root / "out")])
+    assert rc == 2

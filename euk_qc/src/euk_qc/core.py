@@ -3,6 +3,8 @@ host veto, algal identity and tier, for one bin."""
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 
 from .params import MITO_PROK_CLADES, PLASTID_PROK_CLADES, Params
@@ -93,7 +95,11 @@ def _classify_one(call: ContigCall, nuclear_depth, params: Params) -> tuple[str,
     # alphaproteobacteria-like mitochondrial contigs are not purged as bacteria
     if v is not None:
         frac, kind = v.organelle_support()
-        if kind and frac >= params.organelle_vote_fraction:
+        # one or two organelle-like loci on a contig Tiara calls nuclear are
+        # more likely NUPTs/NUMTs or nuclear paralogs than an organelle contig
+        tiara_nuclear = t1 in ("eukarya", "eukaryote") and not (deep or c.circular)
+        if (kind and frac >= params.organelle_vote_fraction
+                and v.n_loci >= params.min_loci_for_call and not tiara_nuclear):
             return kind, f"{frac:.0%} of votes hit {kind}-encoded proteins"
     if t1 == "organelle" and t2 in ("plastid", "mitochondrion"):
         return t2, f"Tiara {t2}"
@@ -130,6 +136,20 @@ def _classify_one(call: ContigCall, nuclear_depth, params: Params) -> tuple[str,
 
 # --------------------------------------------------------------------------- completeness
 
+_REGION_SUFFIX = re.compile(r"^(.*):\d+-\d+$")
+
+
+def resolve_hit_contig(raw: str, known) -> str:
+    """BUSCO 5+ genome mode (MetaEuk) writes the Sequence column as
+    contig:start-end. Map such ids back to the bin's contig id."""
+    if raw in known:
+        return raw
+    m = _REGION_SUFFIX.match(raw)
+    if m and m.group(1) in known:
+        return m.group(1)
+    return raw
+
+
 def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categories, params: Params,
                  subset: set | None = None, chimera_rank: str = "phylum") -> dict:
     if table is None or not table.markers:
@@ -140,11 +160,15 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
     n = len(markers)
     complete: dict[str, set] = {}
     fragmented: set[str] = set()
+    on_bin = 0
     for h in table.hits:
-        if h.marker not in markers or h.contig not in keep:
+        contig = resolve_hit_contig(h.contig, by_id)
+        if contig in by_id:
+            on_bin += 1
+        if h.marker not in markers or contig not in keep:
             continue
         if h.complete:
-            complete.setdefault(h.marker, set()).add((h.contig, h.start, h.end))
+            complete.setdefault(h.marker, set()).add((contig, h.start, h.end))
         else:
             fragmented.add(h.marker)
     single = sum(1 for s in complete.values() if len(s) == 1)
@@ -178,6 +202,8 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
         "duplication_effective": pct(eff_dup),
         "fragmented_pct": pct(frag),
         "strict_score": round(comp - 5 * pct(eff_dup), 2),
+        "hits_total": len(table.hits),
+        "hits_on_bin": on_bin,
     }
 
 
@@ -295,8 +321,11 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
                 flags.append(f"dominated by {hit} at low identity: divergent host or a "
                              "close relative (for example a streptophyte alga); check by hand")
 
-    if comp.get("duplicated") and comp.get("duplication_cross_taxon", 0) >= 2.0:
+    if comp.get("duplicated") and comp.get("duplication_cross_taxon", 0) >= params.two_eukaryote_cross_taxon_dup:
         flags.append("may_hold_two_eukaryotes: duplicated markers sit on contigs of different taxa")
+    if comp.get("hits_total") and not comp.get("hits_on_bin"):
+        flags.append("marker_table_mismatch: the marker table has hits but none on this bin's "
+                     "contigs; it probably belongs to another bin")
     if chim["status"] == "warn":
         flags.append("chimera warning: " + "; ".join(chim["reasons"]))
 
@@ -319,8 +348,8 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     reasons = []
     if veto:
         reasons.append("host veto: " + veto)
-    if labelled == 0:
-        reasons.append("no Tiara or DIAMOND labels: eukaryote status unconfirmed")
+    if labelled == 0 or (euk_bp + prok_bp) == 0:
+        reasons.append("no eukaryote or prokaryote labels: eukaryote status unconfirmed")
     elif euk_fraction < params.min_eukaryote_fraction:
         reasons.append(f"only {euk_fraction:.0%} of labelled bp is eukaryotic: not a eukaryote bin")
     if chim["status"] == "fail":

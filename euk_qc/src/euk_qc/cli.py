@@ -19,7 +19,7 @@ from .readers import (read_busco_table, read_depth_table, read_fasta, read_gener
 from .taxonomy import Taxonomy
 from .votes import DEFAULT_COLUMNS, build_votes, read_diamond, read_organelle_subjects
 
-FASTA_SUFFIXES = (".fa", ".fna", ".fasta", ".fa.gz", ".fna.gz", ".fasta.gz")
+FASTA_SUFFIXES = (".fa", ".fna", ".fasta", ".fas", ".fsa", ".fa.gz", ".fna.gz", ".fasta.gz", ".fas.gz", ".fsa.gz")
 
 SUMMARY_COLUMNS = [
     "bin", "tier", "alga_call", "lineage", "completeness", "duplication",
@@ -35,7 +35,7 @@ SUMMARY_COLUMNS = [
 def _bin_name(path: Path) -> str:
     name = path.name
     for suf in sorted(FASTA_SUFFIXES, key=len, reverse=True):
-        if name.endswith(suf):
+        if name.lower().endswith(suf):
             return name[: -len(suf)]
     return path.stem
 
@@ -44,9 +44,15 @@ def find_bins(paths) -> list[Path]:
     out = []
     for p in map(Path, paths):
         if p.is_dir():
-            out.extend(sorted(q for q in p.iterdir() if q.is_file() and q.name.endswith(FASTA_SUFFIXES)))
-        else:
+            out.extend(sorted(q for q in p.iterdir()
+                              if q.is_file() and q.name.lower().endswith(FASTA_SUFFIXES)))
+        elif p.exists():
             out.append(p)
+        elif any(ch in str(p) for ch in "*?["):
+            # PowerShell and cmd do not expand wildcards, so do it here
+            out.extend(sorted(q for q in p.parent.glob(p.name) if q.is_file()))
+        else:
+            raise SystemExit(f"bin file not found: {p}")
     return out
 
 
@@ -168,7 +174,22 @@ def cmd_run(args) -> int:
             return 2
 
     bin_contigs = {path: list(read_fasta(path)) for path in bins}
-    all_ids = {c.id for cs in bin_contigs.values() for c in cs}
+    names = [_bin_name(p) for p in bin_contigs]
+    dup_names = sorted({n for n in names if names.count(n) > 1})
+    if dup_names:
+        print(f"bin names occur more than once: {', '.join(dup_names)}; give each bin a unique "
+              "file name (for example prefix the sample)", file=sys.stderr)
+        return 2
+    seen: dict[str, Path] = {}
+    for path, cs in bin_contigs.items():
+        for c in cs:
+            if c.id in seen and seen[c.id] != path:
+                print(f"contig id {c.id} occurs in both {seen[c.id]} and {path}; Tiara, depth and "
+                      "DIAMOND inputs are keyed by contig id, so run bins from different assemblies "
+                      "separately or rename contigs to be unique", file=sys.stderr)
+                return 2
+            seen[c.id] = path
+    all_ids = set(seen)
     votes = {}
     if args.diamond:
         raw = {}
@@ -179,13 +200,19 @@ def cmd_run(args) -> int:
                     raw.setdefault(contig, {}).setdefault(q, []).extend(hits)
         votes = build_votes(raw, taxonomy, params, organelle_subjects)
 
+    if args.markers and Path(args.markers).is_file() and len(bin_contigs) > 1:
+        print("warning: --markers is a single file but several bins were given; the same table "
+              "is used for every bin", file=sys.stderr)
     rows = []
     for path, contigs in bin_contigs.items():
         name = _bin_name(path)
         table = None
         if args.markers:
             mpath = find_marker_table(Path(args.markers), name)
-            if mpath is not None:
+            if mpath is None:
+                print(f"warning: no marker table found for bin {name}; completeness not scored",
+                      file=sys.stderr)
+            else:
                 table = (read_busco_table(mpath) if args.markers_format == "busco"
                          else read_generic_markers(mpath, marker_list))
         result = evaluate_bin(name, contigs, tiara=tiara, votes=votes, depths=depths,

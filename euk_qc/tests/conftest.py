@@ -29,8 +29,9 @@ ORGANELLE_SUBJECTS = {"chlamy_cp": "plastid"}
 
 
 class Scenario:
-    def __init__(self, name="bin1", n_markers=100, seed=1):
+    def __init__(self, name="bin1", n_markers=100, seed=1, busco_regions=False):
         self.name = name
+        self.busco_regions = busco_regions   # BUSCO 5 MetaEuk style: contig:start-end
         self.n_markers = n_markers
         self.rng = random.Random(seed)
         self.contigs = []          # (id, length, depth, circular)
@@ -93,7 +94,8 @@ class Scenario:
                      "Fraction\tFrameshift events\tBest gene\tCodons\n")
             for m, cid, s, e in self.marker_rows:
                 status = "Single" if counts[m] == 1 else "Duplicated"
-                fh.write(f"{m}\t{status}\t{cid}\t{s}\t{e}\t+\t500\t600\t0.8\t1.0\t0\t{m}_x\t0\n")
+                seq_id = f"{cid}:{s}-{e}" if self.busco_regions else cid
+                fh.write(f"{m}\t{status}\t{seq_id}\t{s}\t{e}\t+\t500\t600\t0.8\t1.0\t0\t{m}_x\t0\n")
             for i in range(self.n_markers):
                 m = f"m{i:04d}"
                 if m not in counts:
