@@ -52,6 +52,19 @@ Amendments:
 5. **Ceiling, brought forward.** Because pre-screened samples are dominated by one alga and T4 is clean at 200 Mb, raise the cap in the `--algae` profile to 150 Mb now as a parameter change only, provided T2, T5 and T6 show no bin over 45 Mb that mixes references and no change to bacterial bins. The evidence-gated ceiling of package 4 remains as later hardening and is built together with package 3, since it needs the same marker columns.
 6. **Package 3 eukaryote-positive class.** Use the bacteria-blind eukaryota list, and raise the threshold from 6 to 10 present markers.
 
+## Revision 5 (2026-12-12): package 1b ruling
+
+Merged on the PC so far: package 1, package 2 (the 58 kb pond piece was confirmed a true join), and the 150 Mb cap in the `--algae` profile (*Chlamydomonas* one 101 Mb bin, 98.3% complete, 100% pure).
+
+Package 1b result: with one-gene-one-hit plus `pyhmmer` rescoring, extra duplicates fall below HMMER's own rate on all three algae. On the eukaryota set, the five profiles with cutoffs under 20 bits caused every remaining false hit. Without them (120 profiles): bacteria 0.8%, reversed DNA 0%, detection 99.1% (*O. tauri*), 94.1% (diatom), 88.3% (*Chlamydomonas*).
+
+Rulings:
+
+1. Drop the five weak profiles from the in-loop eukaryota list.
+2. The 90% detection limit applies to lineage sets, which grade completeness and drive the rejoin pass. For the in-loop eukaryota set the limit is 85%. Its jobs are telling eukaryotes from bacteria and counting repeated markers when two algae are about to merge; 106 of 120 is ample for both. Package 1b merges.
+3. Many-exon genes (13 of the 14 *Chlamydomonas* misses, 3 to 22 exons, never reported) stay a known limitation. Do not lower the cutoff to recover them. Reopen the parked fixes only if an intron-rich alga later shows low lineage-set detection.
+4. One consequence for package 3: on intron-rich algae the in-loop set under-detects by about 12%, so the count of markers shared by two such algae is lower by roughly a fifth. The penalty still has a wide margin (about 80 shared markers at 4 nats each), so no parameter changes.
+
 ## How the solver treats eukaryotes today
 
 Background for whoever carries this out.
