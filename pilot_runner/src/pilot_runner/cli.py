@@ -165,6 +165,7 @@ def cmd_reset(cfg: Config, a) -> int:
     for name in a.jobs:
         if name not in jobs:
             print(f"unknown job {name}", file=sys.stderr)
+            lock.release()
             return 2
         if a.skip:
             store.update(name, lambda st: st.update(status="skipped", error="skipped by the user"))

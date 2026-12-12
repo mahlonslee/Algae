@@ -38,6 +38,7 @@ DEFAULTS: dict = {
         "keep_fastq": False,
         "keep_graph": False,
         "keep_work": False,
+        "keep_failed_work": False,    # keep a failed job's scratch (graph, bins) instead of freeing the NVMe
         "skip_single_end": True,
         "include_slices": [],         # empty = all
         "prevent_sleep": True,

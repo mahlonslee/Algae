@@ -254,7 +254,8 @@ def stage_fetch(ctx: Context, out: Path, *, ahead_of_other_job: bool = False) ->
             sra = _find_sra(cfg, run.acc)
             if sra is None:
                 _need_disk(cfg.sra_cache, run.gbp_total * float(r["sra_gb_per_gbp"]),
-                           float(r["min_free_data_gb"]), f"{run.acc}.sra", ctx)
+                           float(r["min_free_data_gb"]), f"{run.acc}.sra",
+                           None if ahead_of_other_job else ctx)
                 cfg.sra_cache.mkdir(parents=True, exist_ok=True)
                 _net_run(ctx, cfg.command("prefetch", acc=run.acc, sra_dir=cfg.sra_cache),
                          f"downloading {run.acc}")

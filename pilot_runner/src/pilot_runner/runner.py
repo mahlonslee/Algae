@@ -89,10 +89,6 @@ class Runner:
         c = self.ctx(job)
         final = c.stage_dir(stage)
         partial = final.with_name(final.name + ".partial")
-        remove_tree(partial)
-        if final.exists() and stage != "archive":  # left over from an earlier, reset attempt
-            remove_tree(final)                     # (archived results are only replaced on success)
-        partial.mkdir(parents=True)
 
         def start(st):
             s = st["stages"][stage]
@@ -103,7 +99,14 @@ class Runner:
         log.info("%s: %s started", job.name, stage)
         t0 = time.monotonic()
         try:
+            # File-system work sits inside the try too: a folder that Windows will not let go of
+            # (antivirus, an orphaned tool) fails this job, not the whole batch.
+            remove_tree(partial)
+            if final.exists() and stage != "archive":  # left over from an earlier, reset attempt
+                remove_tree(final)                     # (archived results are only replaced on success)
+            partial.mkdir(parents=True)
             facts = STAGE_FUNCS[stage](c, partial, **kwargs) or {}
+            promote_dir(partial, final)
         except NotEnoughDisk as exc:
             if not kwargs.get("ahead_of_other_job"):
                 return self._fail(job, stage, str(exc), t0, partial)
@@ -126,7 +129,6 @@ class Runner:
                 with open(c.log_path(stage), "a", encoding="utf-8") as fh:
                     fh.write(traceback.format_exc())
             return self._fail(job, stage, msg, t0, partial)
-        promote_dir(partial, final)
 
         def done(st):
             st["stages"][stage].update(status="done", finished=now(),
@@ -134,7 +136,10 @@ class Runner:
             st["status"] = "pending" if stage != "archive" else "done"
         self.store.update(job.name, done)
         log.info("%s: %s done in %.1f min", job.name, stage, (time.monotonic() - t0) / 60)
-        self._after_stage(job, stage)
+        try:
+            self._after_stage(job, stage)
+        except OSError as exc:
+            log.warning("%s: clean-up after %s failed (%s); it will be retried later", job.name, stage, exc)
         return True
 
     def _fail(self, job: Job, stage: str, msg: str, t0: float, partial: Path) -> bool:
@@ -144,13 +149,13 @@ class Runner:
             st.update(status="failed", error=f"{stage}: {msg}")
         self.store.update(job.name, fail)
         log.error("%s: %s FAILED: %s (log: %s)", job.name, stage, msg, self.ctx(job).log_path(stage))
-        # Free the scratch disk so one failure cannot starve the jobs after it. The tool's
-        # log is kept on the data disk; finished steps (such as a graph) stay for a retry.
+        # Free the scratch disk so one failure cannot starve the jobs after it. The tool logs
+        # stay on the data disk. A retry rebuilds whatever is missing, starting from the reads
+        # (a cached .sra is reused). keep_failed_work keeps everything for debugging instead.
         try:
             remove_tree(partial)
-            if stage != "fetch" and not self.cfg.run["keep_fastq"]:
-                remove_tree(self.ctx(job).stage_dir("fetch"))
-            remove_tree(self.ctx(job).job_dir / "tmp")
+            if not self.cfg.run["keep_failed_work"]:
+                remove_tree(self.ctx(job).job_dir)
         except OSError as exc:
             log.warning("%s: could not clean up after the failure: %s", job.name, exc)
         return False
@@ -171,7 +176,7 @@ class Runner:
         n = 0
         current = self.current_main
         for j in self.active:
-            if j.name == current:
+            if j.name == current or not self.ctx(j).stage_dir("fetch").is_dir():
                 continue
             st = self.store.load(j.name)
             if st["status"] in ("failed", "skipped", "done"):
@@ -256,6 +261,8 @@ class Runner:
                 st = self.store.load(job.name)
             if not self.store.path(job.name).exists():
                 self.store.save(st)
+            if st["status"] == "done" and not self.cfg.run["keep_work"] and self.ctx(job).job_dir.exists():
+                remove_tree(self.ctx(job).job_dir)     # left by a stop just after archiving
             if st["status"] in ("done", "failed", "skipped"):
                 continue
             if self.cfg.run["skip_single_end"] and any(r.layout == "SINGLE" for r in job.runs) \
@@ -282,6 +289,7 @@ class Runner:
         old_handlers = self._install_signals()
         if cfg.run["prevent_sleep"]:
             prevent_sleep(True)
+        fetcher = None
         try:
             self._prepare()
             log.info("%d jobs to work on (%d in the list)", len(self.active), len(self.jobs))
@@ -302,6 +310,8 @@ class Runner:
                     break
         except (Stopped, KeyboardInterrupt):
             self.stop_now.set()
+            if fetcher is not None:
+                fetcher.join(timeout=60)    # let it end its tool and record its state first
             log.info("stopped. Run the same command again to carry on where it left off.")
         finally:
             write_summary(cfg, self.all_jobs, self.store)

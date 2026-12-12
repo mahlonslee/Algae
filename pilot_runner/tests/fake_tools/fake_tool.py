@@ -51,7 +51,8 @@ def reads(path, acc, k, n=20, length=150):
 if tool == "prefetch":
     acc, out = args[0], Path(opt("--output-directory"))
     (out / acc).mkdir(parents=True, exist_ok=True)
-    (out / acc / f"{acc}.sra").write_text(f"SRA {acc}\n")
+    single = acc in os.environ.get("FAKE_SINGLE", "").split(",")
+    (out / acc / f"{acc}.sra").write_text(f"SRA {acc}{' SINGLE' if single else ''}\n")
 elif tool == "fasterq-dump":
     sra, out = Path(args[0]), Path(opt("--outdir"))
     acc = sra.stem

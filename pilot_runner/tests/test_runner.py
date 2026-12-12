@@ -132,6 +132,16 @@ def test_skipped_job_can_be_reopened(tmp):
     assert state(cfg, "SRR0000003")["status"] == "skipped"
     StateStore(cfg.state_dir).reset_from("SRR0000003", "fetch", "test")
     assert state(cfg, "SRR0000003")["status"] == "pending"
+    # and once single-end assembly is configured, a skipped single-end job runs by itself
+    run(cfg, only=["SRR0000003"])
+    assert state(cfg, "SRR0000003")["status"] == "skipped"
+    fake = ["{python}", str(Path(__file__).parent / "fake_tools" / "fake_tool.py")]
+    cfg.raw["commands"]["assemble_single"] = fake + ["bm-graph", "--out", "{out}", "--pairs", "{singles},{singles}"]
+    cfg.raw["env"]["FAKE_SINGLE"] = "SRR0000003"
+    assert run(cfg, only=["SRR0000003"]) == 0
+    assert state(cfg, "SRR0000003")["stages"]["assemble"]["status"] == "done"
+    bm = [c for c in calls(tmp) if c["tool"] == "bm-graph"][-1]
+    assert bm["args"][bm["args"].index("--pairs") + 1].endswith("SRR0000003.fastq")
 
 
 def test_corrupt_state_file_does_not_stop_the_batch(tmp):
@@ -165,10 +175,44 @@ def test_failed_step_then_retry(tmp):
 def test_failure_frees_scratch(tmp):
     cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "bm-graph:1"})
     run(cfg, only=["SRR0000001"])
-    job_dir = cfg.work / "SRR0000001"
-    assert not (job_dir / "fetch").exists(), "a failed job must not keep its reads on the NVMe"
-    assert not list(job_dir.glob("*.partial"))
+    assert not (cfg.work / "SRR0000001").exists(), "a failed job must not keep its scratch on the NVMe"
     assert (cfg.logs_dir / "SRR0000001" / "assemble.log").is_file(), "the log is kept"
+
+
+def test_file_error_fails_one_job_not_the_batch(tmp, monkeypatch):
+    from pilot_runner import runner as runner_mod
+    real = runner_mod.promote_dir
+
+    def flaky(partial, final):
+        if final.name == "bin" and "SRR0000001" in str(final):
+            raise PermissionError("[WinError 32] file in use")
+        return real(partial, final)
+    monkeypatch.setattr(runner_mod, "promote_dir", flaky)
+    cfg = make(tmp)
+    assert run(cfg, only=["SRR0000001", "SRR0000004"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "failed" and "WinError 32" in st["error"]
+    assert state(cfg, "SRR0000004")["status"] == "done"
+
+
+def test_retried_job_does_not_block_download_ahead(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "bm-graph:1"})
+    run(cfg, only=["SRR0000001"])
+    assert state(cfg, "SRR0000001")["status"] == "failed"
+    jobs = build_jobs(cfg)
+    r = Runner(cfg, select_jobs(jobs, cfg, only=["SRR0000001", "SRR0000004"]), all_jobs=jobs,
+               retry_failed=True)
+    r._prepare()
+    assert r._waiting_reads() == 0
+
+
+def test_done_job_scratch_left_by_a_stop_is_removed(tmp):
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    leftover = cfg.work / "SRR0000001" / "bin"
+    leftover.mkdir(parents=True)
+    run(cfg, only=["SRR0000001"])
+    assert not (cfg.work / "SRR0000001").exists()
 
 
 def test_split_spot_probe_counts_spots(tmp):
@@ -186,7 +230,8 @@ def test_default_probe_is_per_spot():
 
 
 def test_interrupted_step_is_redone(tmp):
-    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:1"})
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:1"},
+               run__keep_failed_work=True)
     run(cfg, only=["SRR0000001"])
     store = StateStore(cfg.state_dir)
     # simulate a power cut in the middle of binning: step marked running, half-written output
@@ -203,7 +248,8 @@ def test_interrupted_step_is_redone(tmp):
 
 
 def test_missing_scratch_is_rebuilt(tmp):
-    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:1"})
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:1"},
+               run__keep_failed_work=True)
     run(cfg, only=["SRR0000001"])
     assert state(cfg, "SRR0000001")["stages"]["bin"]["status"] == "failed"
     assert not (cfg.work / "SRR0000001" / "fetch").exists(), "FASTQ deleted once the graph exists"
