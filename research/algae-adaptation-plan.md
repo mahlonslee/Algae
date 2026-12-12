@@ -4,12 +4,15 @@ Written 2026-12-11. Companion to [ryan-xu-pipeline-dossier.md](ryan-xu-pipeline-
 
 ## Short answer
 
-Yes, it is feasible, with two honest limits.
+Yes, it is feasible on the existing PC, running Windows with WSL2, with no upgrades. Revised 2026-12-11 on that basis.
 
-1. Only about half of what Xu ran is public. The assembler, solver, pre-filter and tool speed-ups are in the repo under MIT (three speed-ups are GPL-3.0 and one BSD). The cloud fleet, the queue ranker, the pre-assembly filters, the Tiara/compleasm wrapper and the host-DNA veto are not in the repo and have to be rebuilt from the descriptions in his reports.
-2. Short-read metagenomes will give good genomes for small algae (roughly up to 100 Mb) and fragmentary ones for large algae. Lifting the size cap is a code change; getting enough sequencing depth on a 500 Mb dinoflagellate or seaweed genome is not. For macroalgae, the realistic product from metagenomes is plastid and mitochondrial genomes plus marker-gene detections, not nuclear genomes.
+The fixed hardware changes the strategy more than the tools. Xu won on volume: 62,000 samples, cheap per sample, accepting that 60% yielded nothing. On one 64 GB workstation the budget is roughly 40 to 80 samples, so the plan is built to get the most out of each sample instead. Section 4 lists what that changes, section 5 gives the phases, and section 6 the machine setup.
 
-A pilot costs a few hundred dollars of cloud compute, or nothing but electricity on the workstation described in section 7, which is now the pilot plan. A full campaign is probably $5,000 to $15,000 in the cloud. These figures are my estimates, explained in section 5.
+Three limits to keep in view:
+
+1. Only about half of what Xu ran is public. The assembler, solver and pre-filter are in the repo. His fleet, sample ranker and eukaryote confirmation step are not. At this scale most of the missing pieces are not needed anyway.
+2. With 64 GB of RAM, reads are capped at about 10 Gbp per sample, so only samples dominated by an alga are worth running, and realistic targets are genomes up to about 100 Mb. Seaweeds and other large algae yield organelle genomes, not nuclear ones.
+3. The realistic outcome is tens of well-checked algal genomes and a validated method, not a catalog of thousands.
 
 ## 1. What can be forked and what must be rebuilt
 
@@ -92,125 +95,109 @@ Things to leave alone at first: `bm-graph`, the depth-noise floor, the embedding
 
 The CheckM2 and GUNC accelerators, the giant-virus track, and the wild-gut search machinery. None helps with algae.
 
-## 4. Phased plan
+## 4. What changes when the sample count is small
 
-| Phase | Work | Output | Cloud cost (estimate) |
-|---|---|---|---|
-| 0. Reproduce | Build the repo. Run `bm-graph` + solver on one public metagenome and on the CAMI Marine benchmark to confirm it works as described | Working fork, known baseline | Under $20 |
-| 1. Algal benchmark | Build a truth set: simulated communities from 20 to 30 reference algae across lineages and sizes, with their organelles, bacteria and a host. Add 3 to 5 real samples with known algae. Freeze a scorer | The "cheaply verifiable reward" that made Xu's agent loop work | Under $50 |
-| 2. Tool changes | Section 3.1 to 3.3, one change at a time, scored on the benchmark. Start with the size cap, positive eukaryote evidence, and organelle track | Algae-tuned fork with ablation numbers | $50 to $200 |
-| 3. Ranking | STAT query over the environmental pool, coverage gate, BioProject grouping, exploration slice | Ranked target list with expected coverage | Under $50 |
-| 4. Pilot | On the workstation (section 7): 100 to 150 runs capped at 10 Gbp, chosen for high algal read share, across 6 to 8 habitats. Measure algal genomes per run-hour per habitat | Yield table for algae, failure forensics | Electricity only, roughly $20 to $40. Cloud equivalent of the original 300 to 500 run pilot: $300 to $1,000 |
-| 5. Campaign | Scale the best habitats with co-assembly, adaptive reranking, novelty screening | Catalog of algal nuclear and organelle genomes | $5,000 to $15,000 |
-| 6. Validation | Taxonomy, contamination audit, comparison to existing catalogs, and review by a phycologist before any claim of new species | Defensible result | Small |
+Xu's design choices were driven by cost per sample across tens of thousands of runs. With tens of runs the trade-offs reverse.
 
-Phases 0 to 3 need no fleet and can run on one large cloud VM or a strong workstation. Xu's whole project took about two weeks with agents; phases 0 to 4 are a comparable amount of work.
-
-## 5. Where the cost estimate comes from
-
-- Xu's phase 2 read about 254 Tbp for $4,727, so roughly $0.019 per Gbp read, all in, on Spot VMs.
-- Algae need deeper runs. A pilot of 500 runs averaging 30 Gbp is 15 Tbp, about $280 at his rate.
-- I multiply by 2 to 3 for larger graphs and memory per sample, co-assembly, and eukaryote QC (compleasm and protein searches are slower per bin than his pre-filtered CheckM2). That gives the $300 to $1,000 pilot range.
-- A campaign of 5,000 to 10,000 deep runs is 150 to 300 Tbp, $2,800 to $5,700 at his rate, hence $5,000 to $15,000 after the same multiplier.
-- Not included: model usage for the agents. Xu's was sponsored and he gives no figure.
-
-Expect far fewer genomes per dollar than his bacteria. His own run produced 997 eukaryotes against 235,000 prokaryotes, with eukaryotes weighted 4x in the queue. A targeted run should do much better than that ratio, but hundreds to low thousands of algal genomes is the realistic scale, not hundreds of thousands.
-
-## 6. Main risks
-
-1. **His numbers are unreviewed.** The reports are AI-written. Phase 0 exists to check the code does what they say before building on it.
-2. **Fragmentation.** His assemblies already have lower contiguity than MEGAHIT, and repeat-rich algal genomes will be worse. Gene-space completeness may be good while contiguity is poor.
-3. **Contamination calls for eukaryotes are weaker than for bacteria.** There is no mature equivalent of CheckM2 plus GUNC, so the audit in phase 6 matters more.
-4. **Novelty is harder to prove.** Algal reference coverage is sparse, so "no match" can mean new or can mean a known species never sequenced. Marker genes (18S, rbcL) with large reference databases help separate these.
-5. **Green algae versus land plant confusion** in host filtering, noted above.
-
-## 7. Running the pilot on the workstation
-
-Hardware as given: AMD Threadripper 2970WX (24 cores, 48 threads), 64 GB RAM, Samsung 970 PRO 512 GB NVMe (Windows system disk, 477 GB formatted), WD Red 4 TB hard disk (D:), GTX 1650 4 GB, Intel AC-3168 Wi-Fi, Windows.
-
-### 7.1 Verdict
-
-Phases 0 to 4 fit on this machine. The binding limit is the 64 GB of RAM, not the CPU. It rules out Xu's deep-sample tiers and large co-assemblies, so the pilot is reshaped around samples where algae dominate the reads rather than deep, diverse samples. The full campaign (phase 5) does not fit in a reasonable time and stays a cloud job, or a much smaller local one.
-
-Every number in this section that is not a hardware fact is an estimate until phase 0 measures it on this machine. Xu's repo gives no absolute run times.
-
-### 7.2 What the hardware allows
-
-| Resource | Limit | Consequence |
+| Xu's choice at scale | Why he made it | Our choice at 40 to 80 samples |
 |---|---|---|
-| RAM 64 GB | Xu gave 28 GB per job for inputs of 0.65 to 9.5 Gbp, 92 to 95 GB for 9.5 to 18 Gbp, and 185 GB above that | One assembly at a time, input capped at about 10 Gbp with `bm-graph --max-bases` and `--max-ram-gb 44`. His two deeper tiers exceed this machine |
-| CPU 24 cores | Older Zen+ cores, and on the 2970WX half the cores have no memory channels of their own, so memory-heavy jobs stop scaling well before 48 threads | Start assembly at 24 threads on the memory-attached cores and run QC on the rest (see 7.3a) |
-| NVMe 477 GB | Shared with Windows; free space not yet known | Needs about 150 GB free: Linux environment and tools 30 GB, reference databases 40 GB, scratch 60 GB, headroom. Check free space first |
-| Hard disk 3.6 TB | About 150 MB/s sequential, slow for random access | Good for downloaded read archives, finished bins and logs. Never use it as assembly scratch or for databases |
-| Wi-Fi AC-3168 | Single-antenna 802.11ac, realistically 10 to 30 MB/s | A typical 3 to 5 GB read archive takes 2 to 8 minutes. The whole pilot is about 400 to 600 GB of downloads, under a day of transfer in total. Check for an internet data cap |
-| GTX 1650 | Not used | Xu's only GPU path is Apple Metal. Everything runs on CPU |
+| Statistical ranker, hourly reranking, 60% of runs wasted | Selection had to be automatic and cheap | Hand-built shortlist. Every candidate is pre-screened before it is run (4.1), so almost no run is wasted |
+| 4-k fast assembly mode | Quality mode cost 42 to 56% more CPU for a small gain | 6-k quality mode (`--klist 21,31,49,73,95,119`, no `--fast`). CPU time is not our constraint |
+| His pipeline only | It recovered 2.5 to 12 times more genomes per CPU-hour | Run his pipeline and a standard one (MEGAHIT plus a binner) on every sample and keep the better bin for each genome. His own tests show the standard route recovers slightly more per sample in some single-sample cases |
+| Kept sub-1 kb pieces in output bins | Recovers low-coverage sequence | Drop them at output (`--min-contig-len 1000`). His forensics show this removes most chimera failures at no cost |
+| `bm-qc` pre-filter and known-species pre-strip | Saved QC compute on 6.6 million bins | Skip both. Run the real checks on every eukaryotic bin. This also removes the need to retrain his unpublished model weights |
+| Tool speed-ups (11 rewrites) | Iteration time and fleet cost | Skip all of them except `megahit_99` as the baseline assembler |
+| Single-sample mode only | Simpler fleet | Small co-assemblies where a study has several samples of the same community (total input still about 10 Gbp) |
+| Bulk automated novelty by ANI | 285,000 genomes to screen | Each genome checked individually: marker genes, protein identity, and a tree |
+| No organelle handling | Not his target | Dedicated organelle assembly per sample |
 
-### 7.3 Setup on Windows
+The consequence for effort: section 3's tool work shrinks. The solver changes in 3.1 stay (size ceiling, positive eukaryote evidence, organelle handling, multi-sample). Section 3.2 (rebuilding `bm-qc`) is dropped. Section 3.3 and 3.4 stay but run per genome with existing tools rather than as a custom high-throughput stage.
 
-Option A, recommended to start: WSL2 with Ubuntu 24.04.
+### 4.1 Sample selection becomes the main lever
 
-1. `wsl --install -d Ubuntu-24.04`.
-2. Create `%UserProfile%\.wslconfig` so WSL can use most of the machine (by default it takes only about half the RAM):
+1. **Shortlist by metadata and taxonomy.** Query the NCBI STAT taxonomy table (hosted in BigQuery, free tier or a few dollars; the only cloud step) for runs with a high algal read share, then filter by habitat from section 2.2 and by the studies in the dossier. Aim for about 300 candidates.
+2. **Pre-screen each candidate for a few minutes.** `fastq-dump -X 500000` fetches only the first half-million reads over the network. Classify them against a small algal and host protein set to measure the real algal share and which lineage dominates. This costs about 150 MB of download per candidate and replaces Xu's Logan and ranker machinery.
+3. **Apply the coverage rule.** Estimated coverage = 10 Gbp × algal share ÷ expected genome size. Keep runs at 20x or more. A 30% share of a 50 Mb alga gives 60x.
+4. **Balance the final list by hand** across lineages and habitats (green algae, diatoms, haptophytes, red algae, symbionts, extreme habitats), about 60 runs plus reserves, with two or three small co-assembly sets.
+
+### 4.2 Per-sample workflow
+
+1. Download the `.sra` to the hard disk, then pipe locally into `bm-graph` with `--max-bases` at 10 Gbp and `--max-ram-gb 44`.
+2. Solver with the algae changes; emit bins with pieces under 1 kb dropped.
+3. In parallel on spare threads: `megahit_99` plus a standard binner on the same reads.
+4. Organelles: Tiara labels plastid and mitochondrial contigs; assemble them separately with an organelle assembler such as GetOrganelle (to be confirmed as the best current choice) and pair them to nuclear bins.
+5. Every eukaryotic bin from both routes: compleasm with the best-fitting lineage set, taxon votes per contig against the reduced protein database, host and contaminant removal, 18S and rbcL extraction.
+6. Pick the better bin per genome, record why, and write a one-page record per genome.
+
+## 5. Phases
+
+| Phase | Work | Output | Wall time (estimate) |
+|---|---|---|---|
+| 0. Setup and reproduce | WSL2 setup (section 6). Build the repo. Run one public sample end to end at 16, 24 and 48 threads to measure time and peak memory | Working fork; measured hours and GB per sample, which resets every estimate below | 2 to 3 days |
+| 1. Algal benchmark | Simulated communities from 20 to 30 reference algae with organelles, bacteria and a host, sized to fit 10 Gbp. A frozen scorer | The test that tells us whether a change helps | 2 to 3 days |
+| 2. Solver changes | Section 3.1 only, one change at a time against the benchmark | Algae-tuned solver with before and after numbers | 1 to 2 weeks, mostly engineering |
+| 3. Selection | Section 4.1 | About 60 chosen runs with measured algal share | 2 to 3 days |
+| 4a. First batch | 5 samples through the full per-sample workflow. Fix what breaks | Proven workflow | 2 to 3 days |
+| 4b. Second batch | 20 samples. Review yield per habitat and lineage, adjust the remaining list | First yield table | About a week |
+| 4c. Main batch | Remaining 35 to 55 samples, plus the co-assembly sets | Candidate algal genomes | 1 to 2 weeks |
+| 5. Validation | Per-genome novelty and contamination review, tree placement, and a phycologist's read before any claim of a new species | Defensible result | 1 week |
+
+Cost is electricity, roughly $2 a day under load, plus model usage for the agents.
+
+Timing: I estimate 4 to 6 hours per sample with quality-mode assembly, the second pipeline and organelle work, so 4 to 6 samples a day. That is derived from Xu's costs and an assumed cloud price, not measured; phase 0 replaces it with a real number. If the machine is twice as slow, cut the main batch rather than extend it.
+
+Realistic expectation: if two thirds of pre-screened samples yield a medium-quality or better algal genome, that is 30 to 50 genomes, of which the novel ones will be a minority. Organelle genomes should be more numerous than nuclear ones.
+
+## 6. Machine setup: Windows with WSL2, as is
+
+Hardware: Threadripper 2970WX (24 cores, 48 threads), 64 GB RAM, 512 GB NVMe system disk, 4 TB hard disk (D:), GTX 1650, Wi-Fi.
+
+### 6.1 Setup
+
+1. `wsl --install -d Ubuntu-24.04`. Virtualization is already enabled.
+2. Create `%UserProfile%\.wslconfig`:
    ```
    [wsl2]
    memory=54GB
    processors=48
    swap=32GB
    ```
-   This leaves about 10 GB for Windows. Close heavy Windows applications during runs; the screenshot showed 15.7 GB already in use.
-3. Keep code, databases and scratch inside the Linux filesystem (`~/`), which lives on the NVMe. Reach the hard disk at `/mnt/d` only for sequential copies of archives and results, because WSL access to Windows drives is slow.
-4. Install: `build-essential`, `libdeflate-dev`, `zlib1g-dev`, Rust via rustup, Python 3.12 with `uv`, `sra-tools`, `awscli`, and a conda-style environment (micromamba) for compleasm, Tiara, DIAMOND or MMseqs2, and skani. Then build Xu's repo as its README describes. Its Makefiles already have an x86-64 path.
-5. Turn off sleep and pause Windows updates for the duration of a batch.
+   By default WSL takes only about half the RAM. This leaves about 10 GB for Windows, so close heavy Windows applications during runs.
+3. Keep code, databases and scratch inside the Linux filesystem (`~/`), which sits on the NVMe. Use the hard disk at `/mnt/d` only for sequential copies of downloaded archives and finished results, because WSL access to Windows drives is slow.
+4. Install `build-essential`, `libdeflate-dev`, `zlib1g-dev`, Rust via rustup, Python 3.12 with `uv`, `sra-tools`, `awscli`, and a micromamba environment for compleasm, Tiara, DIAMOND or MMseqs2, MEGAHIT and a binner. Build Xu's repo per its README; the Makefiles have an x86-64 path.
+5. Turn off sleep and pause Windows updates during a batch.
 
-Option B, better for multi-week runs: install Ubuntu natively as a dual boot. It gives all 64 GB to the job, handles this CPU's unusual memory layout better than Windows, and avoids WSL disk overhead. It needs disk space carved out for it, which is tight on a 477 GB drive.
+### 6.2 Limits and how the plan respects them
 
-### 7.3a Thread placement on the 2970WX
-
-Task Manager shows virtualization enabled, so WSL2 will run without a firmware change.
-
-This CPU is four 6-core dies in one package, and only two of them are wired to the memory slots. The other two reach RAM through their neighbours, so anything that streams through tens of GB (k-mer counting, graph building) runs noticeably slower on those 12 cores, while steps that fit in cache (HMM marker searches, compleasm alignment) are barely affected.
-
-- **Memory-bound steps** (`bm-graph` assembly and read counting, the solver's graph load): confine them to the two memory-attached dies, which is 12 cores and 24 threads. Expect little or no gain from the other 24 threads, and possibly a loss.
-- **Cache-bound steps** (`bm-scg-m4` and `bm-qc` marker scans, Tiara, compleasm, DIAMOND or MMseqs2 searches against the small database): run these on the two compute-only dies at the same time. This is why 7.4 pairs one assembly with QC of the previous sample.
-- **On native Linux** this is one command per job. Run `numactl --hardware` first; the two nodes that list memory are the attached ones (normally 0 and 2). Then use `numactl --cpunodebind=0,2 --membind=0,2` for assembly and `numactl --cpunodebind=1,3` for QC.
-- **Under WSL2** the virtual machine normally hides this layout from Linux, so `numactl` cannot place jobs correctly and Windows decides where threads land. Check with `numactl --hardware` inside WSL; if it shows a single node, the practical setting is simply fewer assembly threads (start at 24, compare with 16 and 48). This is the strongest technical reason to prefer the native Linux option for the pilot proper.
-- Phase 0 should time one sample each way (24 pinned threads if possible, 24 unpinned, 48 unpinned) and fix the setting from the result. The split above is the expected outcome, not a measured one.
-
-### 7.4 Pilot design changed to fit
-
-1. **Pick samples by algal read share, not depth.** Expected coverage is roughly reads kept × algal share ÷ genome size. With a 10 Gbp cap, a run that is 30% one alga with a 50 Mb genome gives about 60x, which is plenty. A run that is 2% algae gives 4x, which is useless. So the ranking step (phase 3) keeps only runs with a dominant alga at an estimated 15x or more within the first 10 Gbp. This favours blooms, snow and ice algae, lichens, photobioreactors and raceway ponds, hot-spring and acid mats, hypersaline ponds, non-axenic algal cultures, and symbiont-rich host libraries. It drops open-ocean and soil samples from the local pilot.
-2. **Genome size target: up to about 100 Mb.** Set the solver ceiling to 150 Mb for the pilot. Larger algae are out of reach at this depth regardless of the cap.
-3. **Download, then process; do not stream.** Xu streamed reads straight into the assembler. Over Wi-Fi a dropped connection would kill a run, so fetch each `.sra` to the hard disk with a resumable client (`aws s3 cp --no-sign-request` from the `sra-pub-run-odp` bucket, or `prefetch`), then pipe it locally with `fasterq-dump --stdout` into `bm-graph`. Run downloads as a background queue a few samples ahead of the assembler, and delete or keep archives as disk allows (3.6 TB holds the whole pilot).
-4. **One assembly at a time, QC alongside.** Assembly gets about 24 threads and 44 GB. The eukaryote checks for the previous sample (Tiara, compleasm, taxon votes) run concurrently on about 16 threads and under 8 GB.
-5. **Co-assembly only in miniature.** Total input across samples must stay near the same 10 Gbp, for example four samples from one bloom time series at 2.5 Gbp each. That is still enough to test whether multi-sample mode helps, which is one of the main open questions.
-6. **Small reference databases.** Use BUSCO lineage sets (a few GB), Tiara (tiny), and a reduced protein database for taxon votes: EukProt plus RefSeq protists, algae, a few plants, animals, fungi and bacteria, about 10 to 30 GB. The full NCBI nr database is too large for this disk and is not needed.
-7. **Ranking query.** The NCBI taxonomy table for all runs is hosted in BigQuery and Athena. That one query is the only cloud step; it should fall within free-tier limits or cost a few dollars.
-
-### 7.5 Size and duration
-
-My estimate, derived from Xu's cost per run and an assumed Spot price for his VMs, is roughly 18 virtual-CPU hours per 10 Gbp sample on his hardware. On this workstation that is about 1.5 to 3 hours per sample including eukaryote QC, so 8 to 16 samples a day.
-
-- Phase 0 (reproduce and time one sample at three thread counts): 1 to 2 days.
-- Phases 1 and 2 (benchmark and tool changes): the simulated benchmark is small, so each test cycle is minutes to an hour. Wall time here is set by the engineering, not the machine.
-- Phase 4 pilot: 100 to 150 runs in about two weeks of continuous running. Power draw near 350 W under load is about 8 kWh a day.
-
-If phase 0 shows the machine is twice as slow as estimated, halve the pilot rather than extend it. Sixty well-chosen runs still give a usable yield table.
-
-### 7.6 What exceeds this machine, and the fallback
-
-| Item | Why it does not fit | Fallback |
+| Resource | Limit | How it is handled |
 |---|---|---|
-| Samples deeper than about 10 Gbp | Xu needed 92 GB or more | Cap reads at 10 Gbp. For the few samples worth reading deeper, rent one cloud VM; at his rates that is well under $1 per sample |
-| Large co-assemblies | Memory grows with total input | Subsampled mini co-assemblies as above |
-| metaSPAdes as a comparison baseline | Memory hungry on metagenomes | Use MEGAHIT or Xu's `megahit_99` (9 to 12 GB) as the baseline |
-| GTDB-Tk, full skani GTDB index (46.6 GB), CheckM2, GUNC | Prokaryote tools, large databases | Not needed for algae. If bacterial bins are wanted later, Xu's `skani_turbo` uses a 224 MB index |
-| Full nr protein database | Disk | Reduced database in 7.4 |
-| Full campaign of thousands of runs | Months of wall time | Cloud, or accept a smaller local campaign |
+| RAM 64 GB (54 GB to WSL) | Xu used 28 GB per job up to 9.5 Gbp and 92 GB or more beyond | One assembly at a time, 10 Gbp cap, `--max-ram-gb 44`. Second pipeline and QC share the remaining ~10 GB, so MEGAHIT runs after the main assembly if memory is tight |
+| CPU | Only two of the four dies connect directly to memory. WSL2 normally hides this layout, so jobs cannot be pinned to the right cores | Do not assume 48 threads is fastest for assembly. Phase 0 times 16, 24 and 48 and fixes the setting. Marker searches and alignments are less sensitive and can use whatever is left |
+| NVMe 477 GB | Shared with Windows | Needs about 150 GB free: tools 30, databases 40, scratch 60, headroom. Check before starting; if short, move the WSL disk image's bulk data rather than the scratch |
+| Hard disk | Slow for random access | Archives and results only. 60 samples is about 250 GB of downloads |
+| Wi-Fi | 10 to 30 MB/s realistic | Download first, then process. A background queue stays a few samples ahead. Check for an internet data cap |
+| GPU | Not usable | Xu's GPU path is Apple-only |
 
-### 7.7 Optional upgrades, in order of value
+### 6.3 What does not fit, and what we do instead
 
-1. A wired Ethernet cable to the router. Usually free, and it removes the Wi-Fi risk and speeds downloads several-fold.
-2. RAM to 128 GB. This is the one upgrade that changes what is possible: it opens Xu's 9.5 to 18 Gbp tier and real co-assemblies. Check the motherboard's supported configurations first.
-3. A second NVMe drive of 1 to 2 TB for the Linux environment, databases and scratch, which also makes the native Linux option comfortable.
+| Item | Instead |
+|---|---|
+| Samples that need more than 10 Gbp | Not selected. The pre-screen and coverage rule exclude them |
+| Large co-assemblies | Subsampled sets totalling about 10 Gbp |
+| metaSPAdes | MEGAHIT or `megahit_99` (9 to 12 GB) |
+| Full nr protein database | Reduced set: EukProt plus RefSeq algae, protists, and representative plants, animals, fungi and bacteria, 10 to 30 GB |
+| GTDB-Tk, CheckM2, GUNC, large skani indexes | Prokaryote tools, not used |
+| Thousands of samples | Out of scope |
 
-None of these is needed to run the pilot as written.
+## 7. Main risks
+
+1. **Xu's numbers are unreviewed and his reports are AI-written.** Phase 0 checks the code before anything is built on it. Running a standard pipeline alongside also means the project does not depend on his solver working well for algae.
+2. **Memory is the unknown.** His 28 GB figure is for prokaryote-dominated samples in fast mode. Quality mode on a eukaryote-rich sample may need more. If phase 0 shows 10 Gbp does not fit, lower the cap to 6 to 8 Gbp and tighten the coverage rule.
+3. **Fragmentation.** Repeat-rich algal genomes will assemble in small pieces from short reads. Gene-space completeness can be good while contiguity is poor.
+4. **Eukaryote contamination checks are weaker than bacterial ones.** With few genomes, each can be audited individually, which is the advantage of the small scale.
+5. **Novelty is harder to prove** because algal references are sparse. Marker genes with large databases (18S, rbcL) separate "new" from "known but never genome-sequenced".
+6. **Green algae versus land-plant confusion** in host filtering.
+
+## Appendix: cloud reference
+
+If the method works and a larger run is ever wanted: Xu's measured rate was about $0.019 per Gbp read on Spot VMs. Allowing two to three times that for deeper runs and eukaryote checks, 500 runs at 30 Gbp would cost roughly $300 to $1,000 and 5,000 to 10,000 runs roughly $5,000 to $15,000. Both are estimates.
