@@ -18,6 +18,8 @@ keep_sra = true           # keep downloaded .sra files on D: (small runs only; b
 keep_fastq = false
 keep_graph = false        # true copies each assembly graph to D: (large)
 skip_single_end = true    # one shortlist run is single-end; bm-graph's single-end input is untested
+stop_after_same_failures = 3  # stop the batch when this many jobs in a row fail at the same step
+keep_failed_work = false  # true: never delete a failed job's graph and bins, even when the NVMe is short
 include_slices = []       # e.g. ["E", "A"] for the positive controls and coverage-ready runs
 
 [network]

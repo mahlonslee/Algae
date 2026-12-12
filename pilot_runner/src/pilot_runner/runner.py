@@ -246,9 +246,14 @@ class Runner:
                         with self.cond:
                             self.claims.pop(job.name, None)
                             self.cond.notify_all()
-                    with self.cond:
-                        if self.store.load(job.name)["stages"]["fetch"]["status"] == "pending":
-                            self.cond.wait(timeout=30)   # deferred: wait a little, then look again
+                    if self.store.load(job.name)["stages"]["fetch"]["status"] == "pending":
+                        # Deferred for lack of room: try again only once the main thread has
+                        # moved on (space may have been freed) or takes this job over itself.
+                        seen = self.current_main
+                        with self.cond:
+                            while self.current_main == seen and self.claims.get(job.name) != "main" \
+                                    and not (self.stop_now.is_set() or self.stop_after.is_set()):
+                                self.cond.wait(timeout=10)
         except Stopped:
             pass
         except Exception:  # pragma: no cover - logged; the main thread fetches inline instead
@@ -261,10 +266,8 @@ class Runner:
     def _room_to_fetch_ahead(self, job: Job) -> bool:
         r = self.cfg.run
         need = fetch_estimate_gb(self.cfg, job) + float(r["min_free_work_gb"]) + float(r["assembly_scratch_gb"])
-        while free_gb(self.cfg.work) < need:
-            if not self.reclaim_scratch():
-                return False
-        return True
+        # No reclaiming here: downloading early is optional and not worth a failed job's graph.
+        return free_gb(self.cfg.work) >= need
 
     # ------------------------------------------------------------------ main loop
     def _wait_for_fetch(self, job: Job) -> None:
