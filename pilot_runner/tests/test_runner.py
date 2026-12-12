@@ -1,0 +1,335 @@
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import base_config, calls, write_toml
+from pilot_runner import stages
+from pilot_runner.config import ConfigError, config_from_dict
+from pilot_runner.jobs import build_jobs, select_jobs
+from pilot_runner.runner import Runner
+from pilot_runner.state import StateStore
+from pilot_runner.system import RunnerLock
+
+SRC = str(Path(__file__).resolve().parents[1] / "src")
+
+
+def make(tmp, **over):
+    raw = base_config(tmp)
+    for key, val in over.items():
+        sec, _, name = key.partition("__")
+        if name:
+            raw.setdefault(sec, {})[name] = val
+        else:
+            raw[sec] = val
+    return config_from_dict(raw)
+
+
+def run(cfg, only=None, **kw):
+    jobs = build_jobs(cfg)
+    sel = select_jobs(jobs, cfg, only=only)
+    return Runner(cfg, sel, all_jobs=jobs, **kw).run()
+
+
+def state(cfg, job):
+    return StateStore(cfg.state_dir).load(job)
+
+
+def count(tmp, tool):
+    return sum(1 for c in calls(tmp) if c["tool"] == tool)
+
+
+@pytest.fixture(autouse=True)
+def network_ok(monkeypatch):
+    monkeypatch.setattr(stages, "network_up", lambda hosts: True)
+
+
+# --------------------------------------------------------------------------- happy path
+
+def test_full_run(tmp):
+    cfg = make(tmp, coassembly=[{"name": "pond set", "runs": ["SRR0000001", "SRR0000004", "SRR0000099"]}])
+    assert run(cfg) == 0
+    for job in ("SRR0000001", "SRR0000002", "SRR0000004", "co_pond_set"):
+        st = state(cfg, job)
+        assert st["status"] == "done", (job, st)
+        res = cfg.results_dir / job
+        assert (res / "bins" / "kept_bins" / "bin.1.fa").is_file()
+        assert (res / "qc" / "euk_qc" / "summary.tsv").is_file()
+        assert (res / "placement" / "bins.tsv").is_file()
+        assert not (cfg.work / job).exists(), "scratch is cleaned after archiving"
+        assert not list(cfg.results_dir.glob("*.partial"))
+    assert state(cfg, "SRR0000003")["status"] == "skipped"
+
+    # small run prefetched, big run streamed with the spot cap from the probe
+    f1 = state(cfg, "SRR0000001")["stages"]["fetch"]["facts"]["runs"][0]
+    f2 = state(cfg, "SRR0000002")["stages"]["fetch"]["facts"]["runs"][0]
+    assert f1["mode"] == "prefetch" and f2["mode"] == "stream"
+    assert f2["max_spots"] == math.ceil(10e9 / 300)
+    stream = [c for c in calls(tmp) if c["tool"] == "fastq-dump" and "-Z" not in c["args"]
+              and c["args"][-1] == "SRR0000002"]
+    assert stream[0]["args"][1] == str(math.ceil(10e9 / 300))
+
+    # in a co-assembly each run gets a third of the cap, so runs above 3.3 Gbp and the
+    # unknown-size extra are streamed, each cut to its share
+    co = state(cfg, "co_pond_set")["stages"]["fetch"]["facts"]["runs"]
+    assert [r["mode"] for r in co] == ["stream", "stream", "stream"]
+    assert all(r["max_spots"] == math.ceil(10e9 / 3 / 300) for r in co)
+    bm = [c for c in calls(tmp) if c["tool"] == "bm-graph"]
+    co_call = [c for c in bm if "SRR0000099" in c["args"][c["args"].index("--pairs") + 1]][0]
+    assert co_call["args"][co_call["args"].index("--pairs") + 1].count(";") == 2
+    assert co_call["args"][co_call["args"].index("--max-bases") + 1] == str(int(10e9))
+
+    assert count(tmp, "prefetch") == 2
+
+    # QC: bins >= 3 kb are checked; the organelle circle skips QC but is placed
+    qc = state(cfg, "SRR0000001")["stages"]["qc"]["facts"]
+    assert qc["candidates"] == 2 and qc["tiers"] == {"HQ": 1, "rejected": 1} and qc["pass"] == ["bin.1"]
+    placed = (cfg.results_dir / "SRR0000001" / "placement" / "bins.tsv").read_text()
+    assert "bin.1" in placed and "ns1circ0001" in placed and "bin.2" not in placed
+
+    summary = (cfg.data / "pilot_summary.tsv").read_text().splitlines()
+    assert len(summary) == 1 + 5
+    assert "\tdone\t" in summary[1]
+
+
+def test_fetch_runs_ahead_of_assembly(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_SLEEP": "bm-graph:1.5"})
+    assert run(cfg, only=["SRR0000001", "SRR0000004"]) == 0
+    seq = [(c["tool"], c["args"]) for c in calls(tmp)]
+    second_fetch = next(i for i, (t, a) in enumerate(seq) if t == "prefetch" and a[0] == "SRR0000004")
+    first_solver = next(i for i, (t, a) in enumerate(seq) if t == "solver")
+    assert second_fetch < first_solver, "the next job is downloaded while the current one assembles"
+
+
+# --------------------------------------------------------------------------- failure and resume
+
+def test_failed_step_then_retry(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "bm-graph:1"})
+    assert run(cfg, only=["SRR0000001", "SRR0000004"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "failed" and st["stages"]["assemble"]["status"] == "failed"
+    assert "injected failure" in st["error"]
+    assert state(cfg, "SRR0000004")["status"] == "done", "one failure does not stop the batch"
+
+    assert run(cfg, only=["SRR0000001"]) == 0                    # failed jobs are left alone
+    assert state(cfg, "SRR0000001")["status"] == "failed"
+    assert run(cfg, only=["SRR0000001"], retry_failed=True) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done"
+    assert st["stages"]["fetch"]["attempts"] == 1, "reads were kept, not downloaded again"
+    assert st["stages"]["assemble"]["attempts"] == 2
+
+
+def test_interrupted_step_is_redone(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:1"})
+    run(cfg, only=["SRR0000001"])
+    store = StateStore(cfg.state_dir)
+    # simulate a power cut in the middle of binning: step marked running, half-written output
+    store.update("SRR0000001", lambda st: (st["stages"]["bin"].update(status="running"),
+                                           st.update(status="running", error="")))
+    junk = cfg.work / "SRR0000001" / "bin.partial"
+    junk.mkdir(parents=True, exist_ok=True)
+    (junk / "half.fa").write_text(">x\nAC")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done"
+    assert any("interrupted" in h for h in st["history"])
+    assert count(tmp, "bm-graph") == 1, "finished steps are not repeated"
+
+
+def test_missing_scratch_is_rebuilt(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "solver:1"})
+    run(cfg, only=["SRR0000001"])
+    assert state(cfg, "SRR0000001")["stages"]["bin"]["status"] == "failed"
+    assert not (cfg.work / "SRR0000001" / "fetch").exists(), "FASTQ deleted once the graph exists"
+    import shutil
+    shutil.rmtree(cfg.work / "SRR0000001" / "assemble")             # e.g. scratch wiped
+    assert run(cfg, only=["SRR0000001"], retry_failed=True) == 0
+    assert state(cfg, "SRR0000001")["status"] == "done"
+    assert count(tmp, "bm-graph") == 2 and count(tmp, "fasterq-dump") == 2
+    assert count(tmp, "prefetch") == 1, "the .sra on the data disk is reused"
+
+
+def test_network_outage_is_waited_out(tmp, monkeypatch):
+    seq = iter([False, False, True, True, True, True])
+    monkeypatch.setattr(stages, "network_up", lambda hosts: next(seq, True))
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "prefetch:3"},
+               network__retries=1)
+    # 3 prefetch failures: the first while offline (not counted), then 2 online, of which 1 is allowed...
+    assert run(cfg, only=["SRR0000001"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "failed" and "fetch" in st["error"]
+    # ...but with one more retry allowed it gets through
+    cfg2 = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state2"), "FAKE_FAIL": "prefetch:3"},
+                network__retries=2)
+    seq2 = iter([False, True, True, True])
+    monkeypatch.setattr(stages, "network_up", lambda hosts: next(seq2, True))
+    assert run(cfg2, only=["SRR0000001"], retry_failed=True) == 0
+    assert state(cfg2, "SRR0000001")["status"] == "done"
+
+
+def test_long_outage_fails_job(tmp, monkeypatch):
+    monkeypatch.setattr(stages, "network_up", lambda hosts: False)
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_FAIL": "prefetch:99"},
+               network__offline_wait_hours=0.0001)
+    run(cfg, only=["SRR0000001"])
+    assert "network down" in state(cfg, "SRR0000001")["error"]
+
+
+def test_timeout(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_SLEEP": "bm-graph:20"},
+               timeouts_hours={"assemble": 0.0005})
+    t0 = time.monotonic()
+    run(cfg, only=["SRR0000001"])
+    assert time.monotonic() - t0 < 15
+    assert "timed out" in state(cfg, "SRR0000001")["error"]
+
+
+def test_not_enough_disk(tmp, monkeypatch):
+    monkeypatch.setattr(stages, "free_gb", lambda p: 5.0)
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "failed" and "not enough space" in st["error"]
+    assert count(tmp, "prefetch") == 0
+
+
+def test_second_runner_refused(tmp):
+    cfg = make(tmp)
+    cfg.data.mkdir(parents=True)
+    lock = RunnerLock(cfg.data / "runner.lock")
+    assert lock.acquire()
+    try:
+        assert run(cfg) == 3
+    finally:
+        lock.release()
+
+
+def test_stop_file_stops_after_current_step(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_SLEEP": "bm-graph:2"})
+
+    def drop_stop():
+        while count(tmp, "bm-graph") == 0:
+            time.sleep(0.05)
+        cfg.stop_file.write_text("")
+    threading.Thread(target=drop_stop, daemon=True).start()
+    assert run(cfg, only=["SRR0000001", "SRR0000004"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["stages"]["assemble"]["status"] == "done"
+    assert st["stages"]["bin"]["status"] == "pending"
+    assert run(cfg, only=["SRR0000001", "SRR0000004"]) == 0      # STOP from last time is cleared
+    assert state(cfg, "SRR0000001")["status"] == "done"
+    assert state(cfg, "SRR0000004")["status"] == "done"
+
+
+# --------------------------------------------------------------------------- real process kill
+
+def _cli(tmp, cfg_raw, extra_env=None):
+    path = tmp / "pilot.toml"
+    write_toml(path, cfg_raw)
+    env = dict(os.environ, PYTHONPATH=SRC + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    env.update(extra_env or {})
+    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    return subprocess.Popen([sys.executable, "-m", "pilot_runner", "run", "--config", str(path),
+                             "--only", "SRR0000001"], env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, **kw)
+
+
+def _wait_for(pred, timeout=30):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("how", ["hard", "ctrl_c"])
+def test_killed_runner_resumes(tmp, how):
+    raw = base_config(tmp)
+    raw["env"]["FAKE_SLEEP"] = "bm-graph:60"
+    raw["network"]["check_hosts"] = ["127.0.0.1"]
+    cfg = config_from_dict(raw)
+    p = _cli(tmp, raw)
+    assert _wait_for(lambda: count(tmp, "bm-graph") == 1), p.stdout.read() if p.poll() is not None else ""
+    time.sleep(0.5)
+    if how == "hard":   # like a power cut or a forced restart: runner and tools die at once
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        else:
+            os.killpg(p.pid, signal.SIGKILL)
+    else:
+        p.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+    p.wait(timeout=30)
+    out = p.stdout.read()
+    if how == "ctrl_c":
+        assert p.returncode == 130, out
+        assert state(cfg, "SRR0000001")["stages"]["assemble"]["status"] == "pending", out
+    else:
+        assert state(cfg, "SRR0000001")["stages"]["assemble"]["status"] == "running"
+    assert state(cfg, "SRR0000001")["stages"]["fetch"]["status"] == "done"
+
+    raw["env"]["FAKE_SLEEP"] = ""
+    p2 = _cli(tmp, raw)
+    out2, _ = p2.communicate(timeout=120)
+    assert p2.returncode == 0, out2
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done", out2
+    assert st["stages"]["fetch"]["attempts"] == 1
+    assert st["stages"]["assemble"]["attempts"] == 2
+
+
+# --------------------------------------------------------------------------- config and jobs
+
+def test_config_errors(tmp):
+    raw = base_config(tmp)
+    raw["run"]["cap_gbpp"] = 3
+    with pytest.raises(ConfigError, match="cap_gbpp"):
+        config_from_dict(raw)
+    raw = base_config(tmp)
+    raw["commands"]["bin"] = ["{python}", "{nope}"]
+    cfg = config_from_dict(raw)
+    with pytest.raises(ConfigError, match="nope"):
+        cfg.command("bin")
+    raw = base_config(tmp)
+    raw["commands"]["bin"] = "python -m x"
+    with pytest.raises(ConfigError, match="list of strings"):
+        config_from_dict(raw)
+
+
+def test_job_selection(tmp):
+    cfg = make(tmp, coassembly=[{"name": "x", "runs": ["SRR0000001", "SRR0000002"]}])
+    jobs = build_jobs(cfg)
+    assert [j.name for j in jobs] == ["SRR0000001", "SRR0000002", "SRR0000003", "SRR0000004", "co_x"]
+    assert [j.name for j in select_jobs(jobs, cfg, slices=["A"])] == ["SRR0000002", "SRR0000004"]
+    assert [j.name for j in select_jobs(jobs, cfg, limit=2)] == ["SRR0000001", "SRR0000002"]
+    assert [r.cap_gbp for r in jobs[-1].runs] == [5.0, 5.0]
+    with pytest.raises(ConfigError):
+        select_jobs(jobs, cfg, only=["SRR9"])
+
+
+def test_cli_plan_status_reset(tmp):
+    raw = base_config(tmp)
+    path = tmp / "pilot.toml"
+    write_toml(path, raw)
+    env = dict(os.environ, PYTHONPATH=SRC)
+    out = subprocess.run([sys.executable, "-m", "pilot_runner", "plan", "--config", str(path)],
+                         env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "SRR0000002:stream" in out.stdout and "SRR0000001:prefetch" in out.stdout
+    out = subprocess.run([sys.executable, "-m", "pilot_runner", "reset", "--config", str(path),
+                          "SRR0000002", "--skip"], env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    out = subprocess.run([sys.executable, "-m", "pilot_runner", "status", "--config", str(path)],
+                         env=env, capture_output=True, text=True)
+    assert "SRR0000002\tskipped" in out.stdout
+    out = subprocess.run([sys.executable, "-m", "pilot_runner", "autostart", "--config", str(path)],
+                         env=env, capture_output=True, text=True)
+    assert "schtasks /Create" in out.stdout
