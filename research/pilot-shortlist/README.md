@@ -1,6 +1,6 @@
 # Algae pilot sample shortlist
 
-Built 2026-12-12 for phase 3 (selection) of [algae-adaptation-plan.md](../algae-adaptation-plan.md). The ranked list is [algae_pilot_shortlist.csv](algae_pilot_shortlist.csv): **109 runs from 79 BioProjects**, about 970 Gbp in total with every run capped at 10 Gbp. Only metadata was downloaded. No reads.
+Built 2026-12-12 for phase 3 (selection) of [algae-adaptation-plan.md](../algae-adaptation-plan.md). The ranked list is [algae_pilot_shortlist.csv](algae_pilot_shortlist.csv): **109 runs from 76 BioProjects**, about 970 Gbp in total with every run capped at 10 Gbp. Only metadata was downloaded. No reads.
 
 ## What this is and is not
 
@@ -40,7 +40,7 @@ Each row's `why` column gives the reason in one line.
 
 ## Co-assembly sets (several runs of one community, subsampled to about 10 Gbp in total)
 
-- `PRJNA1233604` hot spring, Cyanidiales: SRR32674778, SRR32674777, SRR32674780.
+- `PRJNA1233604` hot spring, Cyanidiales: SRR32674778, SRR32674777, SRR32674780 (the last is a co-assembly extra, not in the CSV).
 - `PRJNA530373` river, *Thalassiosira*: SRR31615982, SRR31615984, SRR31615985, SRR31615986.
 - `PRJNA1403615` hypersaline lake, *Nannochloropsis*: SRR37523376, SRR37523348, SRR37523393.
 
@@ -48,7 +48,7 @@ Reserves if any fail: `PRJNA1096632` freshwater *Chlamydomonas* (4 runs) and `PR
 
 ## Caveats
 
-1. **STAT only names what has a reference.** A genus name here means "the nearest referenced relative", not the species present. This is why the list leans to Mamiellophyceae (41 of 109), which are well referenced and small, and why lichens, snow algae and dinoflagellates score low. Slices C and F exist to correct for this, and the pre-screen will measure the real share.
+1. **STAT only names what has a reference.** A genus name here means "the nearest referenced relative", not the species present. This is why the list leans to Mamiellophyceae (36 of 109), which are well referenced and small, and why lichens, snow algae and dinoflagellates score low. Slices C and F exist to correct for this, and the pre-screen will measure the real share.
 2. **Coverage estimates are rough.** They assume STAT counts reflect true abundance and use a genus-level genome size. Read them as an order, not a promise.
 3. **Novelty is not checked.** The ranker cannot tell a new species from a known one. Many slice A and B dominants (*Ostreococcus*, *Micromonas*, *Bathycoccus*, *Cyanidioschyzon*, *Thalassiosira*, *Nannochloropsis*) have reference genomes, so their value is new strains and a test of the method. Slices C, D and F carry most of the chance of something new.
 4. **Some runs are well above 10 Gbp** (up to 130 Gbp). They are subsampled to 10 Gbp, which the coverage estimate already assumes.
