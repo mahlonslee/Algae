@@ -65,6 +65,26 @@ Rulings:
 3. Many-exon genes (13 of the 14 *Chlamydomonas* misses, 3 to 22 exons, never reported) stay a known limitation. Do not lower the cutoff to recover them. Reopen the parked fixes only if an intron-rich alga later shows low lineage-set detection.
 4. One consequence for package 3: on intron-rich algae the in-loop set under-detects by about 12%, so the count of markers shared by two such algae is lower by roughly a fifth. The penalty still has a wide margin (about 80 shared markers at 4 nats each), so no parameter changes.
 
+## Revision 6 (2026-12-12): package 3 first results and amendments
+
+Results with the switch on (completeness / purity, %):
+
+| Tier | Before package 3 | Package 3, bacteria-blind marker list |
+|---|---|---|
+| T3 at 1:1 depth, two *Ostreococcus* | Neither recovered | 97.8 / 99.5 and 96.8 / 98.3 |
+| T3 at 1:2 depth | 98.7 / 100 and 98.7 / 99.9 | Unchanged |
+| T1 | 98.8 / 98.3 | 97.7 / 98.3, which misses the 0.5 point limit |
+| T2, T4, T5, T6 | | Unchanged within limits; T4 peak memory 12 GB |
+
+The bacteria-blind filter keeps 71 of 125 universal markers (68 in the loop), 1,007 of 1,437 green-algae and 692 of 925 stramenopile markers. Use the filtered lists: the unfiltered list cost 10 points on one alga in the 1:2 mix.
+
+Amendments to the package 3 design:
+
+1. **Point 3 is withdrawn in part.** The exemption from the bacterial duplicate penalty goes back to Xu's sparse rule alone. Extending it to small eukaryote-positive polymers changed early merges and split the T1 piece in two. The eukaryote-positive class is used only by the new penalty, the soup trigger and the ceiling. With `euk_gamma = 0`, results must then equal package 2's exactly.
+2. **Point 7, soup trigger, is redefined.** Two whole algae in one bin put most markers at two copies, which the ploidy rule reads as one diploid, so the trigger never fired. The trigger now counts distinct places, not copies: for each eukaryote marker, sum the weights of the bin's unitigs that carry it, counting a copy-2 unitig once; duplication is the sum over markers of the excess above `1 + scg_slack`. A diploid's copy-2 stems count once; two species count twice. Fire at `max(6, 0.10 * present)`. Refuse the split when the two children are haplotypes of each other: more than 5% of the smaller child's bp on bubble arms whose partner arm is in the other child. Test: T3 at 1:1 with `euk_gamma = 0`, so that the bin does merge, must be split back into the two algae by this trigger; T7 (diploid diatom) and T3s (strains) must not be split.
+3. **Paralog cap for eukaryote markers.** The cohort cap of median plus 4 copies is far too loose when one alga dominates. For eukaryote columns use `max(1.5 * median, median + 0.6)`, on their own median.
+4. The merge penalty of point 5, with the ploidy base of point 4, stays as built.
+
 ## How the solver treats eukaryotes today
 
 Background for whoever carries this out.
