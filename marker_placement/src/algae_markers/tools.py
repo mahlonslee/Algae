@@ -105,5 +105,7 @@ def makeblastdb(tools: Toolbox, fasta: Path, db_path: Path, dbtype: str) -> None
     # looks sequences up by accession or taxid, and the LMDB step fails with
     # "Database memory map file error" on some hosts (seen on GitHub's
     # Ubuntu runners with BLAST 2.12).
+    # An explicit -title: without one, BLAST 2.16 builds have been reported
+    # to fail with "Database memory map file error".
     run([tools.find("makeblastdb"), "-in", fasta.name, "-dbtype", dbtype, "-blastdb_version", "4",
-         "-out", name], cwd=cwd)
+         "-title", name, "-out", name], cwd=cwd)
