@@ -1,6 +1,6 @@
 # Solver changes for algae: implementation plan
 
-Written 2026-12-11 and approved by Dan the same day. **Revision 1 (2026-12-11, after package 0):** package 2 was rewritten because the baseline forensics showed the *Ostreococcus* piece split off through GC bias in read depth, not through composition. Changed parts: the fourth bullet under "How the solver treats eukaryotes today", tier T6, all of package 2, and the last section. Companion to [algae-adaptation-plan.md](algae-adaptation-plan.md) and [marker-and-tool-review.md](marker-and-tool-review.md).
+Written 2026-12-11 and approved by Dan the same day. **Revision 1 (2026-12-11, after package 0):** package 2 was rewritten because the baseline forensics showed the *Ostreococcus* piece split off through GC bias in read depth, not through composition. Changed parts: the fourth bullet under "How the solver treats eukaryotes today", tier T6, all of package 2, and the last section. **Revision 2 (2026-12-11, after the first package 2 tests):** package 2 rewritten again. The sample-wide GC correction is demoted to an experiment, and the rejoin pass now leads with physical link evidence and fits the GC effect per genome. Revision 1's numbers are kept in the package 2 section as the record of what failed. Companion to [algae-adaptation-plan.md](algae-adaptation-plan.md) and [marker-and-tool-review.md](marker-and-tool-review.md).
 
 Code references are to Xu's repo `ry-xu/mag-research` at commit `e03c9bf`, which I read directly. I did not read the Windows port (`C:\LLM Projects\Algae_ID`, local branch `windows-port`), so line numbers there may differ by a few lines. Search for the quoted text, not the line number.
 
@@ -12,7 +12,7 @@ The plan has five work packages, done in this order. Each one ends with a test t
 |---|---|---|---|---|
 | 0 | Test kit and baselines | Gives every later change a pass or fail answer | Scripts only | 1 day |
 | 1 | Scanner detection | The 71% problem. Must come first, because packages 2 and 3 are only as good as the markers | `bm-scg-m4` (Rust), small Python wrapper | 2 to 4 days |
-| 2 | Reattach split-off pieces | The 0.7 Mb *Ostreococcus* piece | 2A: depth correction for GC bias, Python only. 2B: a rejoin pass after the solver, Python only | 2 to 3 days |
+| 2 | Reattach split-off pieces | The 0.7 Mb *Ostreococcus* piece | A rejoin pass after the solver, Python only. A sample-wide depth correction stays in the code, switched off | 2 to 3 days |
 | 3 | Stop different algae merging | Two algae at similar depth ending up in one bin | Python and Rust solver core | 3 to 5 days |
 | 4 | Raise the 45 Mb ceiling | Algae up to about 150 Mb | Parameters plus tests | 1 to 2 days |
 
@@ -20,8 +20,8 @@ Three findings from reading the code shaped this order:
 
 1. **The 71% has a probable, specific cause.** The scanner scores a gene from the well-conserved blocks only and throws away the stretches between them, then compares that partial score with a BUSCO cutoff that was calibrated on whole proteins. It also cannot join two blocks that are less than 30 bp apart, which is what a small insertion or deletion inside an exon looks like. Before the cutoff fix, 96% of markers had at least a weak match, so the genes are being found and then under-scored. Package 1 starts by proving or disproving this before changing anything.
 2. **Real HMMER runs on native Windows.** `pyhmmer` (the HMMER library packaged for Python) publishes Windows builds; I checked PyPI today (version 0.12.3). The earlier plan assumed HMMER was Unix-only. This gives us an exact reference score for every marker, which makes package 1 measurable and gives a fallback if the scanner cannot be fixed.
-3. **Xu's code already contains a pattern for reattaching pieces.** His diploid guard has a "sibling join" that runs after the solver and rejoins halves of one genome. Package 2B copies that pattern for algae with BUSCO evidence, so it needs no change to the solver core and can be tested on the *Ostreococcus* output already on the PC.
-4. **(Revision 1) The piece split off because of GC bias.** In this library, read depth falls from about 108x to 11x as GC content drops, so the low-GC part of the genome looked like a different organism at 15x beside the main bin at 93x. The solver measures this bias but only uses it to widen its tolerance, and caps it far below what this sample needs. Package 2A corrects depth for GC before the solver runs, which fixes the cause; 2B remains as the safety net.
+3. **Xu's code already contains a pattern for reattaching pieces.** His diploid guard has a "sibling join" that runs after the solver and rejoins halves of one genome. Package 2 copies that pattern for algae with BUSCO evidence, so it needs no change to the solver core and can be tested on the *Ostreococcus* output already on the PC.
+4. **(Revision 1) The piece split off because of GC bias.** In this library, read depth falls from about 108x to 11x as GC content drops, so the low-GC part of the genome looked like a different organism at 15x beside the main bin at 93x. The solver measures this bias but only uses it to widen its tolerance, and caps it far below what this sample needs. Revision 1 tried to correct depth for GC across the whole sample before the solver runs. That recovered only part of the piece and wrongly adjusted the pond sample, so revision 2 handles it per genome in the rejoin pass instead, led by the 2,176 direct graph links between the piece and the main bin.
 
 One risk to know about before approving: package 3 changes the solver's inner logic in both its Python and Rust versions, which Xu keeps bit-identical with a parity test. It is the only package that can affect bacterial binning, and it is where a Fable review of the finished diff is worth the allowance. Packages 0, 1, 2 and 4 are routine work for Opus 5.5.
 
@@ -129,42 +129,53 @@ Exit test: detection against pyhmmer truth is at least 95% on *O. tauri* and at 
 
 Fallback if detection stalls below 85% on the intron-rich genomes after fixes 1 to 6: stop and report. The alternative is to build `miniprot` (the protein-to-genome aligner that compleasm uses) as a native Windows program with the MinGW-w64 compiler and pair it with `pyhmmer`. I have not verified that `miniprot` compiles that way; treat it as a half-day trial, not a certainty. It would also restore a near-standard completeness score, which the adaptation plan lists as a loss from staying on Windows.
 
-## Package 2: reattach split-off pieces (revision 1)
+## Package 2: reattach split-off pieces (revision 2)
 
 Goal: on T1 the low-GC 0.7 Mb piece ends up in the main bin, and nothing foreign is attached on T2, T3, T5 or T6.
 
-What package 0 showed: the piece was refused on depth (93x against 15x, 229 nats), caused by GC bias in the library, with 130 direct graph links to the main bin and none from the largest bacterial bin. So the package now has two parts. 2A removes the cause before the solver runs. 2B is a rejoin pass after the solver for whatever 2A leaves behind, with a depth test that understands GC bias.
+### What the tests have shown so far
 
-### 2A: correct read depth for GC bias before the solver
+| Finding | Number | Consequence |
+|---|---|---|
+| The piece was refused on depth, not composition | Main bin 93x, piece 15x; depth term 229 nats, composition 20 | Revision 1 |
+| Sample-wide GC correction (revision 1, part 2A) helps only partly | T1 recovery 94.0% off, 95.5% on, 97.7% with the slope forced to 14; target 98% | A straight line under-fits; the solver's own fit gives 8.3 where raw reads give about 14 |
+| The same correction touched the pond sample wrongly | Fitted slope -3.8, though the pond's bacteria show almost no GC effect | One correction per sample is unsafe for mixed samples |
+| Revision 1's depth tests all fail on the true piece | D1 1.69 (limit 0.30), D2 junction 1.43 (limit 0.40), D3 0.83 (limit 0.60) | Depth changes sharply right at the junctions, and a line fitted on the main bin alone under-predicts the drop |
+| Revision 1's bacterial-marker limit fails on the true piece | 6.1 per Mb (limit 3) | On 0.7 Mb that is about 4 markers. A density limit is noise at this size, and algal nuclear genes of organelle origin hit bacterial profiles |
+| Physical linkage is overwhelming | 2,176 links to the main bin, 5 to the next-best bin | This is the evidence to lead with |
 
-**Design.** The solver models the reads on unitig `u` in sample `s` as depth times an exposure `E[u, s]`. Multiply the exposure by the expected GC effect, `E[u, s] *= exp(slope[s] * (gc[u] - gc_ref[s]))`, where `gc_ref[s]` is the exposure-weighted mean GC of the sample. Every depth term in both backends then sees GC-corrected depth, and no Rust code changes, because exposure is an input. A log-linear correction is a first-order model; real bias curves bend, which is why 2B still exists.
+### Design principles for revision 2
 
-New parameters, all defaulting to today's behaviour:
+1. **Links lead, depth only has to be explained.** A piece that is wired to one bin 400 times more than to any other is physically part of that genome's graph neighbourhood. Depth disagreement then needs an explanation, not agreement.
+2. **Links alone are not enough.** The other thing that produces a low-depth piece densely linked to a high-depth bin is a second, rarer strain of the same alga: its divergent regions hang off the shared core everywhere. Joining that would put two versions of the same regions in one bin. A true GC-bias piece is *complementary* to the host (different genes, not bubble partners). A strain piece is *alternative* (the same genes again, and bubble partners of host sequence). The rule tests for this directly.
+3. **The GC effect is fitted per genome, inside the join pass.** No sample-wide correction is applied to the solver. This is what the pond result asks for.
+4. **Marker-count rules replace per-Mb density on small pieces.**
 
-| Parameter | Default | Algae setting | Meaning |
-|---|---|---|---|
-| `gc_slope_cap` | 3.0 | 20.0 | Replaces the literal clip at `engine.py` line 625 |
-| `gc_exposure_correct` | `False` | `True` | Apply the correction to exposure |
-| `gc_correct_min_slope` | 3.0 | 3.0 | Only correct samples whose fitted slope exceeds this in size. Below it, the existing variance bar is enough, and the sample is left byte-identical |
+### Sample-wide correction (revision 1's 2A): keep the code, leave it off
 
-**Steps.**
+Keep `gc_slope_cap`, `gc_exposure_correct` and `gc_correct_min_slope` as built, all at their defaults, and leave them out of the `--algae` profile. Keep logging the fitted slope for every sample. Do not spend more time improving the sample-wide fit unless the per-genome route below fails.
 
-1. In `_calibrate_depth_uncert`, replace the literal 3.0 with `P.gc_slope_cap` and also record the unclipped slope and the number of unitig pairs it was fitted on in `info`.
-2. Check the fit on T1 before using it: the slope should come out near 14, matching the forensics from raw reads. If it is far off (below 8 or above 20), stop and report. The fit uses neighbouring unitig pairs whose GC differs by at least 0.03, and it has never been asked to measure a slope this steep.
-3. In `engine.prepare`, after the calibration call (line 646), apply the exposure correction when `gc_exposure_correct` is on and the slope's size is at least `gc_correct_min_slope`. When the correction is applied, set the slope passed on as the variance bar to zero for that sample, so the same effect is not allowed for twice. Make sure the corrected exposure is what reaches the Rust solver (`rust_bridge.py`, where `E` is handed over).
-4. Check every other reader of `nd.E` and `ctx.E` (`replicon_filter.py` depth features, `diploid_signature`, the readout's reported depths) and decide for each whether it should see corrected or raw exposure. Rule: anything that compares depths between unitigs uses corrected; the depth written to the output manifest reports both.
-5. Unit test: a synthetic two-sample graph where depth follows `exp(12 * gc)`; with the switch on, two polymers of one genome at different GC get a depth cost near zero, and with it off the cost is large.
-6. Run T1, T2, T3, T5, T6.
+### Forensics first (on the existing T1 output, before building anything)
 
-**Exit test for 2A.** T1: the main bin holds at least 98% of the reference, purity no lower than baseline, and chloroplast and mitochondrion still separate. T2 and T3: no algal bin loses more than 0.5 points of purity or completeness. T6: byte-identical with the switch off; with it on, either the sample's slope is under 3 (so nothing changes) or no bin over 500 kb changes membership by more than 1%.
+Run these four measurements on the pair (main bin A, piece B) and report them. They decide which form of the GC test is built.
 
-**Review** if 2A helps T1 but harms T2 or T6. The likely reason would be a slope fitted mostly on one abundant organism and applied to all. The fallback is to keep 2A off and rely on 2B.
+| # | Measurement | How |
+|---|---|---|
+| F1 | Depth by GC, separately for A and B | Unitigs of at least 500 bp, grouped in 2% GC bins; length-weighted median log depth per bin, with the bp in each bin. Do it twice: with each unitig's own GC, and with neighbourhood GC (the GC of the unitig together with its direct graph neighbours, length-weighted). Fragments of 300 to 500 bp set the bias, so neighbourhood GC may track depth better than a short unitig's own GC |
+| F2 | Does the GC trend inside each bin predict the gap between them? | Details under test G2 below. Report the predicted and the observed log ratio |
+| F3 | Allelic share of B | The share of B's bp that sits on a bubble arm (`g.bub_v1`, `g.bub_v2`) whose partner arm is in A |
+| F4 | Markers | On the lineage half-set: `k`, `c` and `BF` for B against A. On the bacterial and archaeal in-loop set: which markers B carries by name, how many of them A also carries, and A's own count per Mb |
 
-### 2B: rejoin pass after the solver
+### GC explanation tests
 
-A new pass in `replicon_filter.py`, placed next to `diploid_join` (called at line 1492) and built the same way: it works on the candidate bins after the solver, joins a piece to a host when the evidence passes, re-walks the union with the readout tracer, and logs every decision in the manifest. No solver or Rust code changes. Build it even if 2A passes T1 on its own.
+B's lower (or higher) depth counts as explained by GC when G1 or G2 passes. Use whichever GC measure, own or neighbourhood, gave the tighter curves in F1, and use that one everywhere.
 
-#### Marker evidence
+- **G1, same GC, same depth.** Take the GC bins in which A and B each have at least 10 kb. They must cover at least 15% of B's bp, and the bp-weighted median absolute difference in log depth between A and B across those bins must be at most 0.45. If two different organisms sit at different depths, they disagree at equal GC; one genome under GC bias agrees.
+- **G2, the trends inside each bin predict the gap.** Fit a piecewise-linear curve of log depth against GC, with a knot every 2% of GC, by robust least squares on depth differences between linked unbranched unitig pairs (the same pairs `_calibrate_depth_uncert` uses, lines 606 to 607), using only pairs with both ends in A or both ends in B. Pairs that cross between A and B are left out, so the gap itself is never fitted. Where A's and B's GC ranges do not meet, bridge the gap with the average of the two nearest fitted slopes. Read off the predicted difference in log depth between B's mean GC and A's mean GC. Pass when the prediction is within 0.50 of the observed log ratio and has the same sign. This asks: does depth already fall with GC inside the piece and inside the host, at a rate that adds up to the drop between them?
+
+If F1 and F2 show that neither G1 nor G2 holds for the true T1 piece, stop and report (see Review below). That would mean the graph data cannot show the GC effect, and the join would rest on links and markers alone, which is a decision for Dan.
+
+### Marker evidence
 
 1. Scan the candidate bins' contigs with the lineage BUSCO set, not the small universal set. A 0.7 Mb piece of a 13 Mb genome holds about 5% of the markers: roughly 6 from the universal set but 70 or more from a green-algae set. The scan runs on bins only, so the larger set costs seconds.
 2. Choosing the lineage set: scan each bin over 3 Mb with the universal `eukaryota` set first; for bins with at least 20 universal markers, scan with each algal lineage set on disk and keep the one with the most hits.
@@ -175,51 +186,60 @@ A new pass in `replicon_filter.py`, placed next to `diploid_join` (called at lin
 
    With `pd = 0.7`, each non-colliding marker contributes about -1.15 and each collision about +2.64. A true piece with 70 markers and 3 collisions scores about -69. A different alga with 70 markers and 49 collisions scores about +105.
 
-#### Depth evidence that allows for GC bias
+### Join rule (new `EukJoinParams`, default `join = False`)
 
-Plain depth agreement is no longer required. B's depth is consistent with A when any one of these holds, per sample, and it must hold in every sample:
+Host A must have at least 3 Mb and at least 20 lineage markers. Piece B must have at least 50 kb, be no larger than A, and not be a closed circle. B joins A through one of two routes.
 
-| Test | Passes when | Notes |
+**Conditions for both routes**
+
+| Condition | Value | Why |
 |---|---|---|
-| D1. Plain | Absolute log ratio of mean depths is at most 0.30 | The ordinary case. Use GC-corrected depths when 2A is on |
-| D2. Junction continuity | Over direct graph links between a unitig of A and a unitig of B, both at least 300 bp with at least 5 reads, there are at least 10 such links and the median absolute log depth ratio across them is at most 0.40 | Neighbouring sequence has similar GC, so depth is continuous across a real junction whatever the bias. Model-free |
-| D3. GC trend | Fit log depth against GC inside A alone (unitigs of at least 2 kb, grouped in 1% GC bins holding at least 50 kb, at least 5 bins spanning at least 0.04 of GC; slope by the median of pairwise bin slopes). Extend the line to B's GC bins. The length-weighted median absolute residual of B is at most 0.60 | Asks whether A's own trend predicts B. Looser tolerance because it extrapolates |
-
-D2 and D3 are logged even when D1 passes. If A's GC range is too narrow for D3, use the sample-wide slope from 2A step 1 in its place.
-
-#### Join rule (new `EukJoinParams`, default `join = False`)
-
-Host A must have at least 3 Mb and at least 20 lineage markers. Piece B must have at least 50 kb, be no larger than A, and not be a closed circle. B joins A when all of these hold:
-
-| Condition | Starting value | Why |
-|---|---|---|
-| Depth evidence | D1, or D2, or D3 as above. When only D3 passes, D2 must not have failed with 10 or more links | Same genome, same copy number, allowing for GC bias |
-| Link count | At least 20 graph, paired-end or bridge links to A (`_cross_links`). T1 has 130 | Physical evidence. Now required for every join, because depth alone can no longer be trusted in biased libraries |
-| Link specificity | Links to A are at least 5 times the links from B to any other bin over 100 kb | A piece wired equally to two bins is a repeat or a chimera |
-| Marker evidence, when B has 3 or more markers | `BF` at most -3 | Complementary markers |
-| Marker-poor pieces, fewer than 3 markers | D2 must be the passing depth test, with at least 30 links | Chromosome 19 carries few conserved genes |
-| B is not bacterial | At most 3 bacterial or archaeal in-loop markers per Mb | Xu measured 6 or more per Mb for any prokaryote fragment (`DiploidParams.max_mk_per_mb`) |
-| A's marker duplication does not rise | Increase at most 0.02 | |
+| Lineage markers complementary | `BF` at most -3 when B has 3 or more markers | Same genome, different genes |
+| Bacterial and archaeal in-loop markers complementary | At most 1 of B's markers is also present in A | A same-genome piece adds new markers; a second copy of the genome repeats them. Replaces the per-Mb density limit for pieces under 2 Mb |
+| Prokaryote density, pieces of 2 Mb or more only | At most 6 bacterial or archaeal markers per Mb | Xu's measured line for prokaryote fragments (`DiploidParams.max_mk_per_mb`), valid at that size |
+| A's lineage-marker duplication does not rise | Increase at most 0.02 | |
 | Combined size | Under the eukaryote ceiling in force | |
 
-Composition is not a condition. Record it in the log.
+**Route P, depth agrees**
+
+| Condition | Value |
+|---|---|
+| Plain depth, every sample | Absolute log ratio at most 0.30 |
+| Links to A | At least 20 |
+| Link specificity | At least 5 times the links to any other bin over 100 kb |
+| Marker-poor pieces (fewer than 3 lineage markers) | At least 30 links |
+
+**Route L, depth disagrees but links are overwhelming**
+
+| Condition | Value | T1 piece |
+|---|---|---|
+| Links to A | At least 200, and at least 50 per 100 kb of B | 2,176, about 310 per 100 kb |
+| Link specificity | At least 50 times the links to any other bin over 100 kb | About 435 times |
+| Lineage markers | B has at least 5, and `BF` at most -5 | From F4 |
+| Not allelic | F3 share at most 5% | From F3 |
+| GC explanation | G1 or G2 passes in every sample | From F1, F2 |
+| Mean GC of A and B | Differ by at least 0.02 | A depth gap with no GC gap cannot be GC bias |
+
+A marker-poor piece cannot use route L. It is logged as "linked, unexplained" and left as its own bin, with its host named in the manifest so a person can decide.
 
 If B passes for two hosts, do not join; log it as ambiguous. Process hosts largest first, and re-evaluate after each join.
 
-The case this rule must refuse is a low-GC bacterium at low depth sitting beside a high-GC alga at high depth, which D3 alone could accept. The link count, link specificity, marker collision and bacterial-density conditions are what stop it. T2 and T6 are the tests.
+How far links outweigh depth, stated plainly: links never override depth by themselves. They open route L, and then complementary markers, non-allelic structure and a GC explanation each have to hold.
 
-#### Steps
+### Steps
 
-1. Add `EukJoinParams` and `euk_join()` beside `DiploidParams` and `diploid_join()`. Reuse `_cross_links` and the re-walk code path of `diploid_join`.
-2. Add the three depth tests as separate functions that each return a pass flag and the numbers behind it.
-3. Add the bin-level marker scan and the hash split in a small module of their own, so package 3 can share them.
-4. Write the manifest record `euk_joins`: host, piece, sizes, D1 to D3 results, links to A and to the next-best bin, `k`, `c`, `BF`, composition distance, joined or the first failed condition.
-5. Unit tests with synthetic inputs: complementary linked piece joins on D1; GC-biased linked piece joins on D2; colliding piece is refused; unlinked piece is refused whatever its depth; bacterial-density piece is refused; ambiguous piece is refused; marker-poor piece passing only D3 is refused.
-6. Run 2B alone on the baseline T1 output (2A off) to confirm it rejoins the piece by itself, then run T1, T2, T3, T5, T6 with 2A and 2B both on.
+1. Run forensics F1 to F4 and report them.
+2. Add `EukJoinParams` and `euk_join()` beside `DiploidParams` and `diploid_join()`. Reuse `_cross_links` and the re-walk code path of `diploid_join`.
+3. Add G1 and G2 as separate functions that each return a pass flag and the numbers behind it. Add the allelic-share function.
+4. Add the bin-level marker scan and the hash split in a small module of their own, so package 3 can share them.
+5. Write the manifest record `euk_joins`: host, piece, sizes, route, plain depth ratio, G1 and G2 numbers, links to A and to the next-best bin, allelic share, `k`, `c`, `BF`, prokaryote marker collisions, composition distance, joined or the first failed condition.
+6. Unit tests with synthetic inputs: route P joins a complementary linked piece; route L joins a GC-biased piece whose internal trend predicts the gap; route L refuses a low-depth piece with no internal GC trend; refuses an allelic piece (bubble partners in the host); refuses a piece whose markers repeat the host's; refuses a piece with 50 links; refuses a marker-poor piece; ambiguous piece is refused.
+7. **Strain test, new tier T3b.** Simulate *O. tauri* at 60x plus a copy of the same genome with 2% random substitutions at 10x. Whatever low-depth pieces the solver produces must not be joined to the main bin by route L.
+8. Run T1, T2, T3, T3b, T5, T6.
 
-**Exit test for 2B.** With 2A off and 2B on, T1's main bin holds at least 98% of the reference, purity no lower than baseline, organelles still separate. On T2, T3 and T5 no join attaches sequence from a different reference (purity of every algal bin within 0.5 points of baseline). On T6 no join happens at all. With the switches off, T6 is byte-identical.
+**Exit test.** T1's main bin holds at least 98% of the reference, purity no lower than baseline, chloroplast and mitochondrion still separate. On T2, T3, T3b and T5 no join attaches sequence from a different reference or strain (purity of every algal bin within 0.5 points of baseline). On T6 no join happens at all. With the switch off, every tier is byte-identical to baseline.
 
-**Review** if the T1 piece fails a condition by a small margin: report the numbers and let the thresholds be reconsidered, instead of loosening them until T1 passes.
+**Review** in two cases. First, if the forensics show that neither G1 nor G2 holds for the T1 piece: report F1 to F4 and stop. Second, if the piece fails any other condition by a small margin: report the numbers, and do not loosen a limit to make T1 pass.
 
 ## Package 3: stop different algae merging inside the solver
 
@@ -236,7 +256,7 @@ Package 2 can only add pieces. Preventing a wrong merge has to happen where merg
 5. **Eukaryote duplicate penalty, in coarse merges only.** For a candidate merge of A and B where the union is eukaryote-positive: `allow = max(base(A), base(B)) + scg_slack`; `new_dup` is the sum over eukaryote columns of `max(MA + MB - allow, 0) - max(MA - allow, 0) - max(MB - allow, 0)`; `free = max(1, euk_free_frac * min(presentA, presentB))`; and the cost is `cs_euk = euk_gamma * max(new_dup - free, 0)`. Start with `euk_gamma = 4.0` nats and `euk_free_frac = 0.05`. Two complete algae share about 60 detected markers, which gives roughly 220 nats against the merge. A true piece adds zero to two duplicates and costs nothing. `cs_euk` is added where `cs` is added today.
 6. **Not in the fine sweep.** The per-unitig cost (`_scg_cost`, Rust `scg_cost_fast_sub`) keeps its current behaviour apart from the class rule in point 3. At that level polymers are tiny and the eukaryote signal is too thin to help, and leaving the hot loop alone removes most of the risk.
 7. **Split bins that are already merged.** In `split_soup_round`, add a eukaryote trigger: eukaryote duplication (above `allow`) of at least `max(6, 0.10 * present)`. Seed the two-way split from a pair of unitigs carrying the same duplicated eukaryote marker, as the bacterial path does. Accept the split only if it removes at least half of the duplication.
-8. **All of it behind `Params.euk_markers` (default `False`)**, plus a `--algae` option in `run.py` that turns on `euk_markers` and the package 2 join, and turns off `use_uemb`.
+8. **All of it behind `Params.euk_markers` (default `False`)**, plus a `--algae` option in `run.py` that turns on `euk_markers` and the package 2 join (not the sample-wide GC correction), and turns off `use_uemb`.
 
 ### Steps
 
@@ -285,7 +305,7 @@ A practical limit to state plainly: with reads capped at 10 Gbp, a 150 Mb genome
 Package 0 (test kit) --> Package 1 (scanner) --> Package 2 (reattach) --> Package 3 (anti-merge) --> Package 4 (ceiling)
 ```
 
-- Package 2A does not depend on the scanner at all and can run in parallel with package 1. Package 2B can be built in parallel using the current scanner; confirm its marker thresholds after package 1.
+- Package 2 can be built in parallel with package 1 using the current scanner; confirm its marker thresholds after package 1.
 - Package 4's code is small, but its condition depends on the eukaryote-positive class from package 3.
 - Review points: package 1 step 4 (diagnosis tables), package 2 exit (threshold margins), package 3 exit (core diff). The first two can be judged by Dan from a short summary. The third is the one to spend Fable on.
 
@@ -295,6 +315,7 @@ Package 0 (test kit) --> Package 1 (scanner) --> Package 2 (reattach) --> Packag
 - **BUSCO set names and sizes.** The plan assumes a universal `eukaryota` set of roughly 130 profiles (Xu's "euk255" name comes from the older release, which had 255) and at least one green-algae lineage set of over a thousand. The sets are already in `D:\Algae_Data`; read the counts from each set's `dataset.cfg`.
 - **`miniprot` on native Windows.** Unverified, and only needed if the package 1 fallback is triggered.
 - **Why the 0.7 Mb piece split.** Resolved in revision 1: the package 0 forensics showed it was depth under GC bias, not composition as I first read it.
-- **How well the log-linear GC correction fits.** The bias curve in the *O. tauri* library has only been summarised to me as 108x falling to 11x. If it bends sharply, 2A will under-correct at the extremes and 2B's junction test carries the load.
+- **How well the log-linear GC correction fits.** The bias curve in the *O. tauri* library has only been summarised to me as 108x falling to 11x. Revision 1 showed a straight line under-fits it, which is why revision 2 fits a piecewise curve per genome.
+- **Whether the graph data can show the GC effect at all.** Tests G1 and G2 are designed from the code, not from this sample's numbers. Forensics F1 and F2 settle it before anything is built.
 - **How common such biased libraries are.** One sample is not a rate. Log the fitted slope for every sample from now on.
 - **Runtime and memory of the larger tiers.** T4 has not been run in any form. Its numbers are the first real measurement of a 100 Mb genome on this machine.
