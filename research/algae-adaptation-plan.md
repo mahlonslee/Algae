@@ -139,7 +139,7 @@ Every number in this section that is not a hardware fact is an estimate until ph
 | Resource | Limit | Consequence |
 |---|---|---|
 | RAM 64 GB | Xu gave 28 GB per job for inputs of 0.65 to 9.5 Gbp, 92 to 95 GB for 9.5 to 18 Gbp, and 185 GB above that | One assembly at a time, input capped at about 10 Gbp with `bm-graph --max-bases` and `--max-ram-gb 44`. His two deeper tiers exceed this machine |
-| CPU 24 cores | Older Zen+ cores, and on the 2970WX half the cores have no memory channels of their own, so memory-heavy jobs stop scaling well before 48 threads | Start assembly at 24 threads and test 16, 24 and 48 in phase 0. Use leftover threads for QC of the previous sample |
+| CPU 24 cores | Older Zen+ cores, and on the 2970WX half the cores have no memory channels of their own, so memory-heavy jobs stop scaling well before 48 threads | Start assembly at 24 threads on the memory-attached cores and run QC on the rest (see 7.3a) |
 | NVMe 477 GB | Shared with Windows; free space not yet known | Needs about 150 GB free: Linux environment and tools 30 GB, reference databases 40 GB, scratch 60 GB, headroom. Check free space first |
 | Hard disk 3.6 TB | About 150 MB/s sequential, slow for random access | Good for downloaded read archives, finished bins and logs. Never use it as assembly scratch or for databases |
 | Wi-Fi AC-3168 | Single-antenna 802.11ac, realistically 10 to 30 MB/s | A typical 3 to 5 GB read archive takes 2 to 8 minutes. The whole pilot is about 400 to 600 GB of downloads, under a day of transfer in total. Check for an internet data cap |
@@ -163,6 +163,18 @@ Option A, recommended to start: WSL2 with Ubuntu 24.04.
 5. Turn off sleep and pause Windows updates for the duration of a batch.
 
 Option B, better for multi-week runs: install Ubuntu natively as a dual boot. It gives all 64 GB to the job, handles this CPU's unusual memory layout better than Windows, and avoids WSL disk overhead. It needs disk space carved out for it, which is tight on a 477 GB drive.
+
+### 7.3a Thread placement on the 2970WX
+
+Task Manager shows virtualization enabled, so WSL2 will run without a firmware change.
+
+This CPU is four 6-core dies in one package, and only two of them are wired to the memory slots. The other two reach RAM through their neighbours, so anything that streams through tens of GB (k-mer counting, graph building) runs noticeably slower on those 12 cores, while steps that fit in cache (HMM marker searches, compleasm alignment) are barely affected.
+
+- **Memory-bound steps** (`bm-graph` assembly and read counting, the solver's graph load): confine them to the two memory-attached dies, which is 12 cores and 24 threads. Expect little or no gain from the other 24 threads, and possibly a loss.
+- **Cache-bound steps** (`bm-scg-m4` and `bm-qc` marker scans, Tiara, compleasm, DIAMOND or MMseqs2 searches against the small database): run these on the two compute-only dies at the same time. This is why 7.4 pairs one assembly with QC of the previous sample.
+- **On native Linux** this is one command per job. Run `numactl --hardware` first; the two nodes that list memory are the attached ones (normally 0 and 2). Then use `numactl --cpunodebind=0,2 --membind=0,2` for assembly and `numactl --cpunodebind=1,3` for QC.
+- **Under WSL2** the virtual machine normally hides this layout from Linux, so `numactl` cannot place jobs correctly and Windows decides where threads land. Check with `numactl --hardware` inside WSL; if it shows a single node, the practical setting is simply fewer assembly threads (start at 24, compare with 16 and 48). This is the strongest technical reason to prefer the native Linux option for the pilot proper.
+- Phase 0 should time one sample each way (24 pinned threads if possible, 24 unpinned, 48 unpinned) and fix the setting from the result. The split above is the expected outcome, not a measured one.
 
 ### 7.4 Pilot design changed to fit
 
