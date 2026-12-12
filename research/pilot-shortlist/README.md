@@ -1,6 +1,6 @@
 # Algae pilot sample shortlist
 
-Built 2026-12-12 for phase 3 (selection) of [algae-adaptation-plan.md](../algae-adaptation-plan.md). The ranked list is [algae_pilot_shortlist.csv](algae_pilot_shortlist.csv): **109 runs from 76 BioProjects**, about 970 Gbp in total with every run capped at 10 Gbp. Only metadata was downloaded. No reads.
+Built 2026-12-12 for phase 3 (selection) of [algae-adaptation-plan.md](../algae-adaptation-plan.md). The ranked list is [algae_pilot_shortlist.csv](algae_pilot_shortlist.csv): **111 runs from 80 BioProjects**, about 980 Gbp in total with every run capped at 10 Gbp. Only metadata was downloaded. No reads.
 
 ## What this is and is not
 
@@ -18,7 +18,7 @@ It is a ranked list of candidates for the pre-screen in plan section 4.1 step 2 
 | Slice | Runs | What it is | How chosen |
 |---|---|---|---|
 | A. Coverage-ready | 38 | Runs where STAT already predicts 20x or more of one alga at 10 Gbp | Highest score (coverage, habitat priority, dominance), at most 2 per BioProject and 8 per genus |
-| B. Lineage balance | 20 | Lineages other than the Mamiellophyceae that STAT over-represents: Pelagophyceae (*Aureococcus*), Eustigmatophyceae, diatoms, Chlorophyceae, *Emiliania*, *Chlorella* symbionts | 3x or more, genome 300 Mb or less, at most 6 per class |
+| B. Lineage balance | 22 | Lineages other than the Mamiellophyceae that STAT over-represents: Pelagophyceae (*Aureococcus*), Eustigmatophyceae, diatoms, Chlorophyceae, *Emiliania*, *Chlorella* symbionts | 3x or more, genome 300 Mb or less, at most 6 per class |
 | C. Priority habitats | 26 | Snow and sea ice, lichens, biocrusts, acid hot springs, hypersaline lakes, blooms, ponds and wastewater, polar seas | Best 5 per habitat by algal reads × depth, at most 2 per BioProject |
 | D. Symbiont hosts | 14 | *Paramecium bursaria*, coral-reef water, *Cassiopea* jellyfish, sponges, *Peltigera* lichens | Algal reads × depth. Dinoflagellate symbionts are organelle targets only, since their nuclear genomes are about 1 Gb |
 | E. Positive controls | 4 | Cultures of known algae with reference genomes (*Phaeodactylum*, *Nannochloropsis*, *Chlamydomonas*, *Chlorella*) | For batch 4a: the workflow should recover these, and the result can be checked against the reference |
@@ -48,7 +48,7 @@ Reserves if any fail: `PRJNA1096632` freshwater *Chlamydomonas* (4 runs) and `PR
 
 ## Caveats
 
-1. **STAT only names what has a reference.** A genus name here means "the nearest referenced relative", not the species present. This is why the list leans to Mamiellophyceae (36 of 109), which are well referenced and small, and why lichens, snow algae and dinoflagellates score low. Slices C and F exist to correct for this, and the pre-screen will measure the real share.
+1. **STAT only names what has a reference.** A genus name here means "the nearest referenced relative", not the species present. This is why the list leans to Mamiellophyceae (36 of 111), which are well referenced and small, and why lichens, snow algae and dinoflagellates score low. Slices C and F exist to correct for this, and the pre-screen will measure the real share.
 2. **Coverage estimates are rough.** They assume STAT counts reflect true abundance and use a genus-level genome size. Read them as an order, not a promise.
 3. **Novelty is not checked.** The ranker cannot tell a new species from a known one. Many slice A and B dominants (*Ostreococcus*, *Micromonas*, *Bathycoccus*, *Cyanidioschyzon*, *Thalassiosira*, *Nannochloropsis*) have reference genomes, so their value is new strains and a test of the method. Slices C, D and F carry most of the chance of something new.
 4. **Some runs are well above 10 Gbp** (up to 130 Gbp). They are subsampled to 10 Gbp, which the coverage estimate already assumes.
@@ -58,3 +58,11 @@ Reserves if any fail: `PRJNA1096632` freshwater *Chlamydomonas* (4 runs) and `PR
 ## Reproducing
 
 The scripts in `scripts/` run in order: `meta.py` (metadata pool), `tax.py` (STAT scan, about 230 GB streamed, 30 minutes on 4 cores, keeps about 70 MB), `score.py`, `rank1.py`, `hab.py`, `select.py`, `final.py`. They need `pyarrow`, `pandas` and `requests`, and write to `/tmp/work`. No AWS or Google account is needed.
+
+## Changes
+
+**2026-12-12, revision 2** (from review of the first version):
+
+- The lab-culture flag matched any text containing "culture", so "uncultured" and "aquaculture" also counted. It now matches "culture" only as a whole word, plus "aquaculture" on purpose (fish-farm tanks fed with cultured *Nannochloropsis* are culture controls, not discovery samples). Organism labels such as "uncultured bacterium" now count as environmental samples. In practice none of the 315 runs labelled "uncultured" ranks high enough to enter the list (best estimate 0.5x), so the list itself did not change from this fix.
+- Four runs labelled "Paramecium bursaria Chlorella virus 1" (ERR8049592, ERR8049609, ERR8049610, ERR8049616) are virus stocks grown on lab *Chlorella* cultures, not field *Paramecium* hosts. Runs whose organism is a virus or phage are now marked as lab cultures and left out of the host and lineage slices. They were replaced by DRR345594 (*Paramecium bursaria* host), SRR10571397 (*Acropora millepora* host), and SRR30785880, SRR36721154, ERR17020203 and ERR17020206 (*Chlorella* and *Auxenochlorella* in soil, lake and compost).
+- The other 105 runs, the suggested first batch and the co-assembly sets are unchanged. The file format is unchanged.
