@@ -25,6 +25,33 @@ Three findings from reading the code shaped this order:
 
 One risk to know about before approving: package 3 changes the solver's inner logic in both its Python and Rust versions, which Xu keeps bit-identical with a parity test. It is the only package that can affect bacterial binning, and it is where a Fable review of the finished diff is worth the allowance. Packages 0, 1, 2 and 4 are routine work for Opus 5.5.
 
+## Revision 4 (2026-12-11): results so far and amended steps
+
+Results reported from the PC:
+
+| Item | Result |
+|---|---|
+| Package 2, rejoin pass, off / on | T1 94.0% / 98.8%; T5 94.0% / 98.5%; T2 76.8% / 77.0%; T3 and the real T6 unchanged; purity within 0.1 point everywhere; all strain pieces in T3s refused, including extra 5% and 10% diverged strains; byte-identical with the switch off. Passes its exit test |
+| Package 1, whole-gene path always on | Detection 97.4% (*O. tauri*), 96.5% (*Chlamydomonas*), 96.5% (diatom). Passes |
+| Package 1, false hits against HMMER | Lineage sets 1.04% and 1.08% on three bacteria (limit 1%). Eukaryota set 8.0% on bacteria and 4.0% on reversed sequence. Fails for the eukaryota set |
+| Package 1, extra duplicates | +1.7 points (*O. tauri*), +3.3 points (diatom), limit +1. Fails |
+| Marker sets and bacteria | HMMER itself finds 183 of 1,437 green-algae markers in three bacteria. BUSCO sets are not bacteria-free, which my false-hit test wrongly assumed |
+| T4 baseline | *Chlamydomonas* 45.9% in its best bin under the 45 Mb cap; 90.6% at purity 100% with the cap at 200 Mb |
+| T3 baseline | Two *Ostreococcus* at 30x and 30x merge into one 25 Mb bin that the quality filter then discards. This is package 3's target |
+
+Amendments:
+
+1. **Package 1 false-hit limit.** A false hit is a scanner hit that HMMER does not make. The limit for lineage sets becomes 1.5%. Package 1 merges now for use with lineage sets.
+2. **New package 1b, required before package 3.**
+   1. *Bacteria-blind marker lists.* With `pyhmmer`, search each marker set against the proteins of about 25 diverse bacteria and archaea (include cyanobacteria and alphaproteobacteria, the ancestors of plastids and mitochondria) and against algal plastid and mitochondrial proteins. Drop every profile that passes its cutoff in any of them. Store the kept list beside each set and pass it as the scanner's accession list. Apply the hash split after this filter.
+   2. *One gene, one hit.* Hits of the same profile on the same strand within 20 kb whose profile coordinates do not overlap are merged into one hit. This is the likely source of the extra duplicates, from the two search paths each reporting part of one gene.
+   3. *Rescore the eukaryota set with real HMMER* if, after the two steps above, it still gives more than 2% scanner-only hits on bacteria or on reversed sequence (parked fix 3 of step 5).
+   4. Exit: scanner-only hits at most 2% for the eukaryota set and 1.5% for lineage sets; extra duplicates at most +1 point on all three reference genomes; detection still at least 95%, 90%, 90%.
+3. **Package 2 host rule.** A host must also be non-prokaryotic: at most 6 bacterial or archaeal in-loop markers per Mb. A bacterium in T6 qualified as a host on eukaryota-set hits; its pieces were refused, but it should not qualify at all. With this added, package 2 merges.
+4. **Package 2 marker-free joins.** A piece with no lineage markers may still join through route P, as planned, but link specificity rises to 10 times and at least 20 links per 100 kb of the piece, and the join is marked "attached, marker-free" in the manifest. Check the 58 kb pond piece against the *N. oceanica* reference and record whether it was a true join.
+5. **Ceiling, brought forward.** Because pre-screened samples are dominated by one alga and T4 is clean at 200 Mb, raise the cap in the `--algae` profile to 150 Mb now as a parameter change only, provided T2, T5 and T6 show no bin over 45 Mb that mixes references and no change to bacterial bins. The evidence-gated ceiling of package 4 remains as later hardening and is built together with package 3, since it needs the same marker columns.
+6. **Package 3 eukaryote-positive class.** Use the bacteria-blind eukaryota list, and raise the threshold from 6 to 10 present markers.
+
 ## How the solver treats eukaryotes today
 
 Background for whoever carries this out.
@@ -247,7 +274,7 @@ If B passes for two hosts, do not join; log it as ambiguous. Process hosts large
 
 **Revision 3: forensics result and the open decision.** On the true piece: allelic share 0.08%, lineage markers `k = 38`, `c = 2`, `BF = -82.8` (a bacterial bin scored +73.7 against the same host), prokaryote collisions 1 of 4. Every condition passes except the GC explanation. Raw reads show why: DNA of 48 to 52% GC reads 24x on other chromosomes but 13x on chromosomes 2 and 19, so about half the gap is not GC at all. Chromosomes 2 and 19 are the two known "outlier" chromosomes of *O. tauri*; a real difference in copy number in the culture (for example part of the cell population having lost or rearranged them) is a plausible cause, but that is my inference and is not established here. Eukaryote chromosomes can differ in dose for ordinary biological reasons, so an unexplained depth gap is not by itself evidence of a different organism.
 
-Build route L with a parameter `require_depth_explained`. Its value is Dan's decision. With it off, a piece joined through route L is marked in the manifest and in its contig names as "attached, depth-discordant", with both depths recorded, so the join stays visible and reversible downstream.
+Build route L with a parameter `require_depth_explained`. Dan decided on 2026-12-11 that it is off in the `--algae` profile: pieces rejoin and are flagged. With it off, a piece joined through route L is marked in the manifest and in its contig names as "attached, depth-discordant", with both depths recorded, so the join stays visible and reversible downstream.
 
 How far links outweigh depth, stated plainly: links never override depth by themselves. They open route L, and then complementary markers, non-allelic structure and a GC explanation each have to hold.
 
