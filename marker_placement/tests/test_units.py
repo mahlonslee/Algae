@@ -328,3 +328,18 @@ def test_tree_support_scale_follows_tree_program(scale, raw, expected):
     tree_placement(newick, {"R1": "r1", "R2": "r2", "R3": "r3"}, SimpleNamespace(taxonomy=tax), pl,
                    support_scale=scale)
     assert pl.tree_support == expected
+
+
+def test_scratch_refuses_spaces(tmp_path: Path, monkeypatch):
+    from algae_markers import tools as t
+
+    spaced = tmp_path / "has space"
+    spaced.mkdir()
+    monkeypatch.setattr(t, "_SCRATCH", None)
+    monkeypatch.setenv("ALGAE_MARKERS_SCRATCH", str(spaced))
+    with pytest.raises(t.ToolError, match="ALGAE_MARKERS_SCRATCH"):
+        t.scratch_root()
+    plain = tmp_path / "nospace"
+    plain.mkdir()
+    monkeypatch.setenv("ALGAE_MARKERS_SCRATCH", str(plain))
+    assert t.scratch_root().parent == plain.resolve()

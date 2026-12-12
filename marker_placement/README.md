@@ -19,7 +19,7 @@ It is a standalone Python package with no Python dependencies, and it runs on na
 | FastTree | `FastTree.exe` from microbesonline.org/fasttree | `apt install fasttree` |
 | IQ-TREE 2 or 3 (optional, slower and better support values) | Windows zip from iqtree.github.io | `apt install iqtree` |
 
-Put the programs in one folder **whose path has no spaces**, for example `C:\bio\bin`, then either add it to PATH or pass `--tool-dir C:\bio\bin`. MAFFT's `.bat` launcher in particular breaks under paths with spaces. Data and output folders can have spaces (BLAST normally cannot handle those, but this package works around it).
+Put the programs in one folder **whose path has no spaces**, for example `C:\bio\bin`, then either add it to PATH or pass `--tool-dir C:\bio\bin`. MAFFT's `.bat` launcher in particular breaks under paths with spaces. Data and output folders can have spaces. BLAST cannot handle those, so the package runs every BLAST step in a scratch folder without spaces: the system temp folder, or `ALGAE_MARKERS_SCRATCH` if your Windows user name contains a space.
 
 ```
 cd marker_placement

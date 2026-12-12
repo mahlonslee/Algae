@@ -28,7 +28,7 @@ from importlib import resources
 from pathlib import Path
 
 from .fasta import read_fasta, revcomp, translate, write_fasta
-from .tools import Toolbox, blast_db_args, makeblastdb, run
+from .tools import Toolbox, makeblastdb, run_blast
 
 BLAST_FIELDS = "qseqid sseqid pident length qstart qend sstart send evalue bitscore qlen slen"
 
@@ -402,15 +402,13 @@ def extract_bin(
             return []
         write_fasta(work_dir / "bin.fasta", recs)
         makeblastdb(tools, work_dir / "bin.fasta", work_dir / "bindb", "nucl")
-        cwd, db = blast_db_args(work_dir / "bindb")
-        common = ["-db", db, "-outfmt", f"6 {BLAST_FIELDS}", "-evalue", str(p.evalue),
+        common = ["-outfmt", f"6 {BLAST_FIELDS}", "-evalue", str(p.evalue),
                   "-num_threads", str(p.threads), "-max_target_seqs", "5000"]
         rrna_out = work_dir / "rrna_hits.tsv"
-        run([tools.find("blastn"), "-task", "blastn", "-query", str(Path(rrna_seeds).resolve()),
-             "-out", str(rrna_out.resolve()), *common], cwd=cwd)
+        run_blast(tools, "blastn", work_dir / "bindb", Path(rrna_seeds), rrna_out, ["-task", "blastn", *common])
         prot_out = work_dir / "rbcl_hits.tsv"
-        run([tools.find("tblastn"), "-query", str(Path(rbcl_seeds).resolve()), "-db_gencode", "11",
-             "-seg", "no", "-out", str(prot_out.resolve()), *common], cwd=cwd)
+        run_blast(tools, "tblastn", work_dir / "bindb", Path(rbcl_seeds), prot_out,
+                  ["-db_gencode", "11", "-seg", "no", *common])
         hsps_nt = parse_blast_tab(rrna_out.read_text(encoding="utf-8"), unit=1)
         hsps_aa = parse_blast_tab(prot_out.read_text(encoding="utf-8"), unit=3)
         loci = loci_from_hsps(bin_name, hsps_nt, contigs, names, p)

@@ -42,7 +42,7 @@ from .taxonomy import (
     lca,
     lineage_to_str,
 )
-from .tools import Toolbox, blast_db_args, run
+from .tools import Toolbox, run, run_blast
 
 
 @dataclass
@@ -102,16 +102,11 @@ def blast_queries(
     qfile = work / f"{ref.marker}_queries.fasta"
     write_fasta(qfile, queries.items())
     out = work / f"{ref.marker}_hits.tsv"
-    cwd, db = blast_db_args(ref.db)
-    run(
-        [
-            tools.find("blastn"), "-task", p.blast_task, "-query", str(qfile.resolve()), "-db", db,
-            "-outfmt", "6 qseqid sseqid pident length qstart qend bitscore qlen",
-            "-max_target_seqs", str(p.max_target_seqs), "-max_hsps", "1",
-            "-evalue", "1e-20", "-num_threads", str(p.threads), "-out", str(out.resolve()),
-        ],
-        cwd=cwd,
-    )
+    run_blast(tools, "blastn", ref.db, qfile, out, [
+        "-task", p.blast_task, "-outfmt", "6 qseqid sseqid pident length qstart qend bitscore qlen",
+        "-max_target_seqs", str(p.max_target_seqs), "-max_hsps", "1",
+        "-evalue", "1e-20", "-num_threads", str(p.threads),
+    ])
     hits: dict[str, list[Hit]] = {q: [] for q in queries}
     for line in out.read_text(encoding="utf-8").splitlines():
         f = line.split("\t")
