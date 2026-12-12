@@ -120,7 +120,7 @@ def test_fetch_ahead_is_one_job(tmp):
 def test_disk_shortage_is_waited_out(tmp, monkeypatch):
     free = iter([0.0, 0.0] + [1e6] * 1000)
     monkeypatch.setattr(stages, "free_gb", lambda p: next(free))
-    cfg = make(tmp, run__fetch_ahead=0, run__min_free_work_gb=1)
+    cfg = make(tmp, run__fetch_ahead=0, run__min_free_work_gb=1, run__disk_wait_hours=1)
     monkeypatch.setattr(stages.Context, "sleep", lambda self, s: None)
     assert run(cfg, only=["SRR0000001"]) == 0
     assert state(cfg, "SRR0000001")["status"] == "done"
@@ -298,7 +298,7 @@ def test_timeout(tmp):
 
 def test_not_enough_disk(tmp, monkeypatch):
     monkeypatch.setattr(stages, "free_gb", lambda p: 5.0)
-    cfg = make(tmp, run__min_free_work_gb=20, run__disk_wait_hours=0.0003)
+    cfg = make(tmp, run__min_free_work_gb=20, run__disk_wait_hours=0.0003, run__fastq_gb_per_gbp=2.4)
     run(cfg, only=["SRR0000001"])
     st = state(cfg, "SRR0000001")
     assert st["status"] == "failed" and "not enough space" in st["error"]

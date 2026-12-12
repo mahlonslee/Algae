@@ -36,7 +36,9 @@ def base_config(tmp: Path) -> dict:
         "paths": {"shortlist": str(sl), "work": str(tmp / "nvme scratch"), "data": str(tmp / "D data"),
                   "euk_qc_src": PKGS, "markers_src": PKGS},
         "run": {"cap_gbp": 10, "threads": 2, "max_ram_gb": 0, "fetch_ahead": 1, "assembly_scratch_gb": 0,
-                "min_free_work_gb": 0, "min_free_data_gb": 0, "prevent_sleep": False, "ram_wait_minutes": 0},
+                "min_free_work_gb": 0, "min_free_data_gb": 0, "prevent_sleep": False, "ram_wait_minutes": 0,
+                # tiny synthetic reads: size estimates must not depend on the test machine's free disk
+                "fastq_gb_per_gbp": 0.001, "sra_gb_per_gbp": 0.001, "disk_wait_hours": 0.001},
         "network": {"check_hosts": ["127.0.0.1"], "retries": 1, "backoff_s": 0, "poll_s": 0.01,
                     "offline_wait_hours": 0.001},
         "env": {"FAKE_STATE": str(tmp / "fake_state")},
