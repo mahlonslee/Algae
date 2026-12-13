@@ -4,7 +4,7 @@ This project builds on other people's work. Nothing here is affiliated with or e
 
 ## Ryan Xu's mag-research (MIT)
 
-The pipeline design, and the code in [`mag-research-algae/`](mag-research-algae/), come from [ry-xu/mag-research](https://github.com/ry-xu/mag-research): "code written by AI agents, steered by Ryan Xu". That folder keeps the upstream licence and copyright notice ([`mag-research-algae/LICENSE`](mag-research-algae/LICENSE), "Copyright (c) 2026 Better-MAGs Authors") and the upstream third-party notices, including NumPy (BSD-3-Clause) for the routines ported in `bm-onephase` ([`mag-research-algae/THIRD_PARTY_NOTICES.md`](mag-research-algae/THIRD_PARTY_NOTICES.md)). The patches in [`pc_runbook/patches/`](pc_runbook/patches/) and [`research/package4/`](research/package4/) modify that same MIT code.
+The pipeline design, and the code in [`mag-research-algae/`](mag-research-algae/), come from [ry-xu/mag-research](https://github.com/ry-xu/mag-research), whose code and reports were written by AI agents steered by Ryan Xu. That folder keeps the upstream licence and copyright notice ([`mag-research-algae/LICENSE`](mag-research-algae/LICENSE), "Copyright (c) 2026 Better-MAGs Authors") and the upstream third-party notices, including NumPy (BSD-3-Clause) for the routines ported in `bm-onephase` ([`mag-research-algae/THIRD_PARTY_NOTICES.md`](mag-research-algae/THIRD_PARTY_NOTICES.md)). The patches and diffs in [`pc_runbook/patches/`](pc_runbook/patches/), [`research/package4/`](research/package4/) and [`research/review/`](research/review/) modify that same MIT code and contain excerpts of it, which stay under the upstream notice.
 
 The packages `euk_qc`, `host_filter`, `genome_ani`, `marker_placement`, `pilot_runner`, `mag_submit`, `cloud` and `cross_os` were written for this project. Several follow steps that Xu's repository describes but does not publish (for example the eukaryote check and the 95% ANI / 25% AF novelty rule), and say so in their READMEs.
 
@@ -12,7 +12,7 @@ Upstream code that this project did **not** copy: Xu's GPL-3.0 parts (`tools/spe
 
 ## PR2 (MIT)
 
-The 18S, plastid 16S, mitochondrial 16S and bacterial 16S seed sequences in `marker_placement/src/algae_markers/data/rrna_seeds.fasta`, the test extract `marker_placement/tests/data/pr2_mini.fasta.gz` and the calibration results are taken from or measured on the [PR2 database](https://github.com/pr2database/pr2database) (version 5.1.0).
+The 18S, plastid 16S, mitochondrial 16S and bacterial 16S seed sequences in `marker_placement/src/algae_markers/data/rrna_seeds.fasta`, the test files `marker_placement/tests/data/pr2_mini.fasta.gz` and `query_markers.fasta`, and the calibration tables in `marker_placement/calibration/` are taken from or measured on the [PR2 database](https://github.com/pr2database/pr2database) (version 5.1.0).
 
 ```
 MIT License
@@ -38,9 +38,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+PR2 asks users to cite Guillou et al. (2013), *The Protist Ribosomal Reference database (PR2)*, Nucleic Acids Research 41:D597–D604.
+
 ## UniProt / Swiss-Prot (CC BY 4.0)
 
-The RbcL protein seeds in `marker_placement/src/algae_markers/data/rbcl_seeds.faa` and `marker_placement/tests/data/rbcl_swissprot_lineage.fasta.gz` are UniProtKB/Swiss-Prot entries, used under the [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/) licence. Source: [UniProt](https://www.uniprot.org/), the UniProt Consortium. Records are cited by accession in the FASTA headers.
+The RbcL protein seeds in `marker_placement/src/algae_markers/data/rbcl_seeds.faa` and `marker_placement/tests/data/rbcl_swissprot_lineage.fasta.gz` are UniProtKB/Swiss-Prot entries, used under the [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/) licence. Source: [UniProt](https://www.uniprot.org/), the UniProt Consortium. Records are cited by accession in the FASTA headers. Also `marker_placement/tests/data/rbcl_query.faa` (entry Q0P3J3). `marker_placement/tests/data/rbcl_swissprot_lineage.fasta.gz` is modified: the proteins were back-translated to DNA with one codon per amino acid and given lineages from PR2.
 
 ## Public sequencing data (INSDC)
 
@@ -48,4 +50,4 @@ The pilot works on public reads from NCBI SRA / ENA / DDBJ. Following Xu's own p
 
 ## Tools used but not redistributed
 
-The pipeline calls external programs and databases that are installed separately and are not included here, each under its own licence: DIAMOND, BLAST+, MAFFT, FastTree, Tiara, compleasm and BUSCO lineage sets, sra-tools, barrnap, skani (for comparison runs), NCBI Taxonomy and the host reference genomes listed in `host_filter/hosts/`.
+The pipeline calls external programs, libraries, services and databases that are installed or reached separately and are not included here, each under its own terms. They include, among others: DIAMOND, BLAST+, MAFFT, FastTree, Tiara, compleasm and BUSCO lineage sets, sra-tools, barrnap, skani (for comparison runs), IQ-TREE (optional), HMMER via pyhmmer, the Pfam and TIGRFAM marker HMMs, numpy, scipy, pandas and numba, the AWS CLI, NCBI E-utilities and Datasets, GenBank rbcL records, NCBI Taxonomy, and the host reference genomes listed in `host_filter/hosts/`.

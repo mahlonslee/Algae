@@ -4,15 +4,15 @@
 > **Experimental and in development. Not for research conclusions or production use.**
 >
 > - Nothing here is validated or peer reviewed. The pilot has not finished, and its results, thresholds and genome calls may be wrong.
-> - Do not use the code, data or results to support scientific claims, database submissions, or decisions of any kind.
+> - The code, data and results should not be relied on for scientific claims, database submissions or other decisions until they are validated.
 > - There is no support, and no warranty (see [LICENSE](LICENSE)). Interfaces and outputs change without notice.
 > - Outside readers are welcome to look at, run and evaluate the code.
 >
-> **Before you publish anything based on this project** (a paper, preprint, dataset, genome deposit or public claim), please contact the owner first by [opening a GitHub issue](https://github.com/mahlonslee/Algae/issues). This is a request, not a licence condition: the code is MIT-licensed. It helps avoid reporting results that are already known to be wrong.
+> **Before you publish anything based on this project** (a paper, preprint, dataset, genome deposit or public claim), please contact the owner first by [opening a GitHub issue](https://github.com/mahlonslee/Algae/issues). These are requests, not licence conditions: the code is MIT-licensed. It helps avoid reporting results that are already known to be wrong.
 
 ## What this is
 
-An independent, AI-assisted learning project that extends Ryan Xu's genome-discovery pipeline ([ry-xu/mag-research](https://github.com/ry-xu/mag-research)) from bacteria to eukaryotic microalgae. Xu's agents rewrote metagenome assembly and binning to run fast on ordinary CPUs and mined about 62,000 public metagenomes. This project adapts that approach to algae: eukaryote-aware binning, host-DNA removal for samples from corals, sponges, lichens and aquatic plants, eukaryotic quality checks, and placement on the tree with 18S, plastid 16S and rbcL. Most of the code and the reports were written by AI agents (Claude), directed by the owner.
+An independent, AI-assisted learning project that extends Ryan Xu's genome-discovery pipeline ([ry-xu/mag-research](https://github.com/ry-xu/mag-research)) from prokaryotes (bacteria and archaea) to eukaryotic microalgae. Xu's agents rewrote metagenome assembly and binning to run fast on ordinary CPUs and mined about 62,000 public metagenomes. This project adapts that approach to algae: eukaryote-aware binning, host-DNA removal for samples from corals, sponges, lichens and aquatic plants, eukaryotic quality checks, and placement on the tree with 18S, plastid 16S and rbcL. Most of the code and the reports were written by AI agents (Claude), directed by the owner.
 
 It is not affiliated with or endorsed by Ryan Xu or any upstream tool's authors.
 
@@ -31,9 +31,9 @@ It is not affiliated with or endorsed by Ryan Xu or any upstream tool's authors.
 | [`cross_os/`](cross_os/) | Checks that Windows and Linux builds give the same answer |
 | [`pc_runbook/`](pc_runbook/) | The Windows PC runbook and patches |
 | [`research/`](research/) | Plans, reviews, shortlists, cost and scale estimates. Start with [`ryan-xu-pipeline-dossier.md`](research/ryan-xu-pipeline-dossier.md) and [`algae-adaptation-plan.md`](research/algae-adaptation-plan.md) |
-| [`.github/workflows/`](.github/workflows/) | Tests for each package on Linux and Windows |
+| [`.github/workflows/`](.github/workflows/) | CI: package tests on Linux and Windows, the cross-OS build check and the pilot dry run |
 
-Each folder's README explains how to install, run and test it.
+Each package folder's README explains how to install, run and test it.
 
 ## Licence and credit
 

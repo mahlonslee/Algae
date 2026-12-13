@@ -27,7 +27,10 @@ Exceptions (third-party and derived components):
    It stays under its own upstream MIT licence and copyright notice
    ("Copyright (c) 2026 Better-MAGs Authors"), in mag-research-algae/LICENSE,
    with the upstream attributions in mag-research-algae/THIRD_PARTY_NOTICES.md.
-   Changes made in this repository are offered under the same MIT terms.
+   The patches and diffs in pc_runbook/patches/, research/package4/ and
+   research/review/ contain excerpts of that code; those excerpts remain
+   under the upstream notice in mag-research-algae/LICENSE. Changes made in
+   this repository are offered under the same MIT terms.
 
 2. No GPL-3.0 code is included at present. The GPL-3.0 parts of
    ry-xu/mag-research (tools/speedups/megahit_exact, checkm2_cascade99 and
@@ -38,5 +41,6 @@ Exceptions (third-party and derived components):
    BSD-3-Clause-LBNL): derived code keeps its upstream licence.
 
 3. Third-party reference data bundled for tests and marker seeds (PR2 and
-   UniProt/Swiss-Prot extracts) stays under its own terms. See
+   UniProt/Swiss-Prot extracts, including test data and calibration
+   tables) stays under its own terms. See
    THIRD_PARTY_NOTICES.md.
