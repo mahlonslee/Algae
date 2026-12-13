@@ -233,11 +233,12 @@ def cut(values):
 
 
 def write_refs(refs: Path, **over):
-    """meta.json of each reference set, as build-ref writes it."""
+    """meta.json of each reference set, as build-ref writes it. All are marked as
+    built from a thresholds file, so the expected calls below hold whatever the
+    package defaults are (folders built with the defaults follow the current
+    defaults, which the calibration changed)."""
     for m, v in PROVISIONAL.items():
-        meta = {"marker": m, "thresholds": cut(over.get(m, v))}
-        if m in over:
-            meta["thresholds_source"] = "file"
+        meta = {"marker": m, "thresholds": cut(over.get(m, v)), "thresholds_source": "file"}
         (refs / m).mkdir(parents=True, exist_ok=True)
         (refs / m / "meta.json").write_text(json.dumps(meta))
 
