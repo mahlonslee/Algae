@@ -105,6 +105,39 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--purge-foreign", action="store_true", help="move other-phylum eukaryote contigs out of failing bins")
     r.add_argument("--no-fasta", action="store_true", help="do not write cleaned FASTA files")
 
+    o = sub.add_parser("organelles", help="type the small bins and circles left outside the nuclear "
+                                          "bins as plastid or mitochondrion, and pair them with a nuclear bin")
+    o.add_argument("--seqs", nargs="+", required=True,
+                   help="FASTA files or folders of them: the solver's circles and its bins too small "
+                        "for `run` (one file per bin)")
+    o.add_argument("--out", required=True, help="output folder")
+    o.add_argument("--bins-summary", help="summary.tsv of `run` on the same sample's nuclear bins "
+                                          "(their lineage, tier and depth are used for pairing)")
+    o.add_argument("--circular-glob", default="",
+                   help="file names matching this pattern are closed circles (e.g. 'ns1circ*')")
+    o.add_argument("--tiara", nargs="*", default=[], help="Tiara out.txt file(s)")
+    o.add_argument("--diamond", nargs="*", default=[], help="DIAMOND tabular output(s)")
+    o.add_argument("--diamond-columns", default=" ".join(DEFAULT_COLUMNS))
+    o.add_argument("--taxdump", help="folder holding NCBI nodes.dmp and names.dmp")
+    o.add_argument("--lineages", help="TSV: taxid or subject id <tab> lineage")
+    o.add_argument("--organelle-subjects", help="TSV: subject id <tab> plastid|mitochondrion")
+    o.add_argument("--depth", nargs="*", default=[], help="contig<tab>depth TSV(s); else read from headers")
+    o.add_argument("--circular", nargs="*", default=[], help="file(s) listing circular contig ids")
+    o.add_argument("--config", help="JSON file overriding parameters (see params.py)")
+    o.add_argument("--host-screen", nargs="*", default=[], help="host_filter screen TSV(s)")
+    o.add_argument("--host-kmer-min-containment", type=float)
+    o.add_argument("--host-kmer-min-hits", type=int)
+    o.add_argument("--host-clades", nargs="*")
+    o.add_argument("--no-fasta", action="store_true", help="do not write organelle FASTA files")
+
+    s = sub.add_parser("organelle-subjects",
+                       help="write the --organelle-subjects TSV from organelle protein FASTA files "
+                            "(for example RefSeq plastid.*.protein.faa.gz and mitochondrion.*.protein.faa.gz; "
+                            "the same proteins must be in the DIAMOND database)")
+    s.add_argument("--plastid", nargs="*", default=[], help="plastid-encoded protein FASTA(s)")
+    s.add_argument("--mitochondrion", nargs="*", default=[], help="mitochondrion-encoded protein FASTA(s)")
+    s.add_argument("--out", required=True, help="TSV to write")
+
     c = sub.add_parser("commands", help="print the tool commands that make this check's inputs")
     c.add_argument("--bin", default="bin.fa")
     c.add_argument("--diamond-db", default="algae_ref.dmnd")
@@ -291,10 +324,101 @@ def write_summary(path: Path, rows) -> None:
             fh.write("\t".join("" if vals[k] is None else str(vals[k]) for k in SUMMARY_COLUMNS) + "\n")
 
 
+def _params(args) -> Params:
+    params = Params.from_json(args.config) if args.config else Params()
+    if args.host_clades is not None:
+        params.host_clades = list(args.host_clades)
+    if args.host_kmer_min_containment is not None:
+        params.host_kmer_min_containment = args.host_kmer_min_containment
+    if args.host_kmer_min_hits is not None:
+        params.host_kmer_min_hits = args.host_kmer_min_hits
+    return params
+
+
+def cmd_organelles(args) -> int:
+    from .organelles import evaluate_sample, read_bin_summary, write_outputs
+    params = _params(args)
+    out = Path(args.out)
+    paths = find_bins(args.seqs)
+    files: dict = {}
+    seen: dict[str, str] = {}
+    for p in paths:
+        name = _bin_name(p)
+        if name in files:
+            print(f"file name {name} occurs more than once", file=sys.stderr)
+            return 2
+        files[name] = list(read_fasta(p))
+        for c in files[name]:
+            if c.id in seen:
+                print(f"contig id {c.id} occurs in both {seen[c.id]} and {name}", file=sys.stderr)
+                return 2
+            seen[c.id] = name
+    bins = []
+    if args.bins_summary:
+        if Path(args.bins_summary).is_file():
+            bins = read_bin_summary(args.bins_summary)
+        else:
+            print(f"warning: {args.bins_summary} not found; nothing to pair with", file=sys.stderr)
+    tiara = _merge(read_tiara, args.tiara)
+    depths = _merge(read_depth_table, args.depth)
+    try:
+        host_screen = _merge(read_host_screen, args.host_screen)
+    except (ValueError, OSError) as exc:
+        print(f"--host-screen: {exc}", file=sys.stderr)
+        return 2
+    circular = set()
+    for f in args.circular:
+        circular |= read_id_list(f)
+    votes = {}
+    if args.diamond:
+        if args.taxdump:
+            td = Path(args.taxdump)
+            taxonomy = Taxonomy.from_ncbi_taxdump(td / "nodes.dmp", td / "names.dmp")
+        elif args.lineages:
+            taxonomy = Taxonomy.from_lineage_tsv(args.lineages)
+        else:
+            print("--diamond needs --taxdump or --lineages", file=sys.stderr)
+            return 2
+        subjects = read_organelle_subjects(args.organelle_subjects) if args.organelle_subjects else {}
+        raw = {}
+        for f in args.diamond:
+            for contig, queries in read_diamond(f, set(seen), args.diamond_columns.split()).items():
+                for q, hits in queries.items():
+                    raw.setdefault(contig, {}).setdefault(q, []).extend(hits)
+        votes = build_votes(raw, taxonomy, params, subjects)
+    result = evaluate_sample(files, bins, tiara=tiara, votes=votes, depths=depths, host_screen=host_screen,
+                             circular_ids=circular, circular_glob=args.circular_glob, params=params)
+    write_outputs(out, result, bins, not args.no_fasta, write_fasta)
+    run_info = {"version": __version__, "params": params.to_dict(), "argv": sys.argv[1:]}
+    (out / "params.json").write_text(json.dumps(run_info, indent=2), encoding="utf-8")
+    for f in result:
+        print(f"{f.name}\t{f.category}\t{f.bp}\t{f.paired_bin or '-'}\t{f.pair_basis}")
+    return 0
+
+
+def cmd_organelle_subjects(args) -> int:
+    n = 0
+    with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
+        for kind, paths in (("plastid", args.plastid), ("mitochondrion", args.mitochondrion)):
+            for p in paths:
+                for c in read_fasta(p):
+                    fh.write(f"{c.id}\t{kind}\n")
+                    n += 1
+    if not n:
+        print("no proteins read; give --plastid and/or --mitochondrion FASTA files", file=sys.stderr)
+        return 2
+    print(f"{n} organelle-encoded proteins written to {args.out}")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "commands":
         return cmd_commands(args)
+    if args.cmd == "organelles":
+        return cmd_organelles(args)
+    if args.cmd == "organelle-subjects":
+        return cmd_organelle_subjects(args)
     return cmd_run(args)
 
 

@@ -60,10 +60,12 @@ bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{ou
 # markers = [ ...the ported bm-qc / bm-scg-m4 eukaryote scanner, writing marker<TAB>contig<TAB>start<TAB>end to {out}... ]
 
 [qc]
-min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)
+min_bin_mb = 2.0          # smaller bins skip the eukaryote check; they and the circles go to the organelle track
+organelles = true         # type circles and small bins as plastid / mitochondrion and pair them with a nuclear bin
+organelle_min_kb = 5      # smaller non-circular bins are ignored
 diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'           # ADJUST
 taxdump = 'D:\Algae_Data\db\taxdump'                     # ADJUST: holds nodes.dmp and names.dmp
-organelle_subjects = ''
+organelle_subjects = ''   # strongly recommended: python -m euk_qc organelle-subjects (see euk_qc/README.md)
 marker_list = ''          # all marker ids of the set, when [commands] markers is used
 euk_qc_config = ''        # optional params.json for euk_qc thresholds
 place_tiers = ["HQ", "MQ", "LQ", "unscored"]

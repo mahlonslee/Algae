@@ -56,6 +56,32 @@ def real_writers():
 QC_COLS, QC_WRITE, MK_WRITE, BinSummary, Placement, Locus = real_writers()
 
 
+def _organelle_columns():
+    sys.path[:0] = [str(EUK_QC_SRC)]
+    try:
+        from euk_qc.organelles import FILE_COLUMNS, PAIRED_COLUMNS
+        return FILE_COLUMNS, PAIRED_COLUMNS
+    finally:
+        del sys.path[:1]
+        _purge()
+
+
+ORG_COLS, PAIRED_COLS = _organelle_columns()
+
+
+def write_organelles(root: Path, files, paired=()):
+    """qc/organelles/organelles.tsv and paired.tsv, with euk_qc's own column lists."""
+    d = root / "qc" / "organelles"
+    d.mkdir(parents=True, exist_ok=True)
+    for name, cols, rows in (("organelles.tsv", ORG_COLS, files), ("paired.tsv", PAIRED_COLS, paired)):
+        lines = ["\t".join(cols)]
+        for r in rows:
+            unknown = set(r) - set(cols)
+            assert not unknown, f"test writes columns euk_qc organelles does not have: {unknown}"
+            lines.append("\t".join(str(r.get(c, "")) for c in cols))
+        (d / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def write_qc(path: Path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     out = []

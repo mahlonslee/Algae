@@ -314,8 +314,8 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
     else:
         add("not a novelty candidate", "no", "no", PASS)
 
-    _organelle(add, "plastid", exp.get("plastid_kb"), _f(b.get("plastid_kb")), PLASTID_TOL, rows, genus)
-    _organelle(add, "mitochondrion", exp.get("mito_kb"), _f(b.get("mito_kb")), MITO_TOL, rows, genus)
+    _organelle(add, "plastid", exp.get("plastid_kb"), _f(b.get("plastid_kb")), PLASTID_TOL, rows, genus, b)
+    _organelle(add, "mitochondrion", exp.get("mito_kb"), _f(b.get("mito_kb")), MITO_TOL, rows, genus, b)
 
     others = [r for r in rows if r.get("novel_candidate") == "yes" and r is not b]
     if others:
@@ -325,27 +325,44 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
     return _summary(acc, organism, checks, b, sample), checks
 
 
-def _organelle(add, what, ref_kb, got_kb, tol, rows, genus):
+def _organelle(add, what, ref_kb, got_kb, tol, rows, genus, b=None):
+    """In the bin, plus what the organelle track paired with the bin; else (plastid only)
+    a closed circle named as the genus by its plastid marker."""
     if not ref_kb:
         return
+    b = b or {}
     lo, hi = ref_kb * (1 - tol), ref_kb * (1 + tol)
     exp = f"{lo:.0f}-{hi:.0f} kb (reference {ref_kb:g})"
-    if got_kb and lo <= got_kb <= hi:
-        add(f"{what} recovered", exp, f"{got_kb:g} kb in the bin", PASS)
+    paired_kb = _f(b.get("paired_plastid_kb" if what == "plastid" else "paired_mito_kb")) or 0.0
+    total = (got_kb or 0.0) + paired_kb
+    where = " + ".join(x for x in ((f"{got_kb:g} kb in the bin" if got_kb else ""),
+                                    (f"{paired_kb:g} kb paired" if paired_kb else "")) if x)
+    if total and lo <= total <= hi:
+        add(f"{what} recovered", exp, where, PASS,
+            "" if not paired_kb else "the organelle track paired a separate organelle bin with this bin")
         return
     circle = None
-    if what == "plastid":
-        circle = next((r for r in rows if r.get("kind") == "organelle_circle"
+    if what == "plastid" and not paired_kb:
+        circle = next((r for r in rows if r.get("kind") in ("organelle_circle", "organelle_fragment")
                        and names_genus(r.get("plastid_taxon", ""), genus)), None)
     if circle is not None:
-        add(f"{what} recovered", exp, f"closed circle {circle['bin']}", PASS,
-            "plastid came out as its own circle, named as the genus (its length is not measured)")
-    elif got_kb:
-        add(f"{what} recovered", exp, f"{got_kb:g} kb in the bin", WARN,
-            "partial or fragmented" if got_kb < lo else "longer than the reference: duplicates or a second organism")
+        ckb = _f(circle.get("organelle_kb"))
+        if ckb is None:
+            add(f"{what} recovered", exp, f"closed circle {circle['bin']}", PASS,
+                "plastid came out as its own circle, named as the genus (its length is not measured)")
+        elif lo <= ckb + (got_kb or 0.0) <= hi:
+            add(f"{what} recovered", exp, f"{circle['bin']}, {ckb:g} kb, named as the genus", PASS,
+                "plastid came out on its own and was not paired, but its marker names the genus")
+        else:
+            add(f"{what} recovered", exp, f"{circle['bin']}, {ckb:g} kb, named as the genus", WARN,
+                "partial or fragmented" if ckb < lo else "longer than the reference")
+    elif total:
+        add(f"{what} recovered", exp, where, WARN,
+            "partial or fragmented" if total < lo else "longer than the reference: duplicates or a second organism")
     else:
         add(f"{what} recovered", exp, "not found", WARN,
-            "not in the bin" + (" and no closed circle named as the genus" if what == "plastid" else ""))
+            "not in the bin and nothing paired with it"
+            + (" and no closed circle named as the genus" if what == "plastid" else ""))
 
 
 def _summary(acc, organism, checks, b, sample) -> dict:

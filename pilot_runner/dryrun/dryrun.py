@@ -437,6 +437,10 @@ def main() -> int:
         circ = json.dumps(by.get("ns1circ0001", {}))
         c.ok("Ostreococcus" in circ or "Mamiellophyceae" in circ or "Mamiellales" in circ,
              f"{job}: the plastid circle is named from its 16S", circ[:300])
+        org_tsv = res / "qc" / "organelles" / "organelles.tsv"
+        org = {r["file"]: r for r in tsv(org_tsv)} if org_tsv.exists() else {}
+        c.ok("ns1circ0001" in org and org["ns1circ0001"].get("kind") == "circle" and "bin.3" not in org,
+             f"{job}: the organelle track read the circle (and not the 3 kb fragment)", json.dumps(org)[:300])
         c.ok(not (work / job).exists(), f"{job}: scratch emptied after archiving")
         c.ok(not (res / "placement" / "work").exists(), f"{job}: algae_markers scratch (bin copies) not archived")
         n_pass = sum(int(row.get(k) or 0) for k in ("HQ", "MQ", "LQ", "unscored"))

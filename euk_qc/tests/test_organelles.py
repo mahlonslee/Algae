@@ -1,0 +1,203 @@
+"""The organelle track (`euk_qc organelles`): small bins and circles typed as
+plastid or mitochondrion and paired with the right nuclear bin."""
+
+from __future__ import annotations
+
+import csv
+import random
+from pathlib import Path
+
+from euk_qc.cli import main
+
+LINEAGES = {
+    "chlamy": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae;g__Chlamydomonas",
+    "chlamy_cp": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae;g__Chlamydomonas",
+    "chlamy_mt": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae;g__Chlamydomonas",
+    "ostreo": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae;g__Ostreococcus",
+    "ostreo_cp": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae;g__Ostreococcus",
+    "diatom_cp": "d__Eukaryota;Sar;Stramenopiles;p__Bacillariophyta;c__Bacillariophyceae;g__Phaeodactylum",
+    "synecho": "d__Bacteria;p__Cyanobacteriota;c__Cyanophyceae;g__Synechocystis",
+    "rickettsia": "d__Bacteria;p__Pseudomonadota;c__Alphaproteobacteria;g__Rickettsia",
+    "ecoli": "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;g__Escherichia",
+    "coral_mt": "d__Eukaryota;k__Metazoa;p__Cnidaria;c__Anthozoa;g__Acropora",
+}
+SUBJECTS = {"chlamy_cp": "plastid", "chlamy_mt": "mitochondrion", "ostreo_cp": "plastid",
+            "diatom_cp": "plastid", "coral_mt": "mitochondrion"}
+
+CHLAMY_BIN = "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae"
+OSTREO_BIN = "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae"
+DIATOM_BIN = "d__Eukaryota;p__Bacillariophyta;c__Bacillariophyceae"
+
+
+class Sample:
+    def __init__(self):
+        self.files: dict[str, list] = {}
+        self.hits: list = []
+        self.tiara: dict = {}
+        self.bins: list = []
+        self.rng = random.Random(3)
+
+    def seq(self, file, cid, length, depth, *, taxa=(), loci=4, circular=False, tiara=None):
+        self.files.setdefault(file, []).append((cid, length, depth, circular))
+        if tiara:
+            self.tiara[cid] = tiara
+        for i in range(loci):
+            for j, t in enumerate(taxa):
+                start = 1 + i * 1500
+                self.hits.append((cid, t, 80.0, 300, start, start + 899, 1e-30, 200.0 - 50 * j))
+        return self
+
+    def nuclear(self, name, lineage, depth, tier="MQ", alga="alga"):
+        self.bins.append({"bin": name, "tier": tier, "alga_call": alga, "lineage": lineage,
+                          "nuclear_depth": depth})
+        return self
+
+    def run(self, root: Path, *extra, subjects=True) -> dict:
+        seqs = root / "seqs"
+        seqs.mkdir(parents=True)
+        for name, rows in self.files.items():
+            with open(seqs / f"{name}.fa", "w") as fh:
+                for cid, length, depth, circ in rows:
+                    fh.write(f">{cid} depth={depth}{' circular=true' if circ else ''}\n")
+                    fh.write("".join(self.rng.choices("ACGT", k=length)) + "\n")
+        (root / "diamond.tsv").write_text("".join("\t".join(map(str, r)) + "\t\n" for r in self.hits))
+        (root / "lineages.tsv").write_text("".join(f"{k}\t{v}\n" for k, v in LINEAGES.items()))
+        (root / "organelle.tsv").write_text("".join(f"{k}\t{v}\n" for k, v in SUBJECTS.items()))
+        (root / "tiara.txt").write_text("sequence_id\tclass_fst_stage\tclass_snd_stage\n" + "".join(
+            f"{c}\t{a}\t{b}\n" for c, (a, b) in self.tiara.items()))
+        cols = ["bin", "tier", "alga_call", "lineage", "nuclear_depth"]
+        with open(root / "summary.tsv", "w") as fh:
+            fh.write("\t".join(cols) + "\n")
+            for b in self.bins:
+                fh.write("\t".join(str(b[c]) for c in cols) + "\n")
+        out = root / "out"
+        argv = ["organelles", "--seqs", str(seqs), "--out", str(out), "--bins-summary", str(root / "summary.tsv"),
+                "--diamond", str(root / "diamond.tsv"), "--lineages", str(root / "lineages.tsv"),
+                "--tiara", str(root / "tiara.txt"), *extra]
+        if subjects:
+            argv += ["--organelle-subjects", str(root / "organelle.tsv")]
+        assert main(argv) == 0
+        with open(out / "organelles.tsv", newline="") as fh:
+            files = {r["file"]: r for r in csv.DictReader(fh, delimiter="\t")}
+        with open(out / "paired.tsv", newline="") as fh:
+            paired = {r["bin"]: r for r in csv.DictReader(fh, delimiter="\t")}
+        return {"files": files, "paired": paired, "out": out}
+
+
+def test_two_algae_each_gets_its_own_organelles(tmp_path):
+    s = (Sample()
+         .nuclear("bin.1", CHLAMY_BIN, 30.0).nuclear("bin.2", OSTREO_BIN, 20.0)
+         .seq("ns1circ0001", "cp1", 205_000, 900.0, taxa=["chlamy_cp", "synecho"], circular=True)
+         .seq("ns1circ0002", "cp2", 72_000, 400.0, taxa=["ostreo_cp", "synecho"], circular=True)
+         .seq("bin.7", "mt1", 15_800, 300.0, taxa=["chlamy_mt", "rickettsia"]))
+    r = s.run(tmp_path, "--circular-glob", "ns1circ*")
+    f = r["files"]
+    assert f["ns1circ0001"]["category"] == "plastid" and f["ns1circ0001"]["paired_bin"] == "bin.1"
+    assert f["ns1circ0001"]["pair_basis"] == "lineage agrees to class"
+    assert f["ns1circ0002"]["category"] == "plastid" and f["ns1circ0002"]["paired_bin"] == "bin.2"
+    # a linear mitochondrion (as in Chlamydomonas), found by its genes, not by being a circle
+    assert f["bin.7"]["category"] == "mitochondrion" and f["bin.7"]["kind"] == "fragment"
+    assert f["bin.7"]["paired_bin"] == "bin.1"
+    p = r["paired"]
+    assert p["bin.1"]["paired_plastid_bp"] == "205000" and p["bin.1"]["paired_mitochondrion_bp"] == "15800"
+    assert p["bin.1"]["paired_plastid_circular"] == "True"
+    assert p["bin.2"]["paired_plastid_bp"] == "72000" and p["bin.2"]["paired_mitochondrion_bp"] == "0"
+    assert (r["out"] / "bin.1.paired_plastid.fa").is_file()
+    assert (r["out"] / "bin.1.paired_mitochondrion.fa").is_file()
+
+
+def test_same_class_tie_is_left_unpaired(tmp_path):
+    s = (Sample()
+         .nuclear("bin.1", CHLAMY_BIN, 30.0).nuclear("bin.2", CHLAMY_BIN, 25.0)
+         .seq("ns1circ0001", "cp1", 205_000, 900.0, taxa=["chlamy_cp"], circular=True))
+    r = s.run(tmp_path, "--circular-glob", "ns1circ*")
+    f = r["files"]["ns1circ0001"]
+    assert f["category"] == "plastid" and f["paired_bin"] == ""
+    assert f["pair_basis"].startswith("ambiguous: 2 bins")
+    assert (r["out"] / "unpaired.plastid.fa").is_file()
+
+
+def test_conflicting_lineage_never_pairs(tmp_path):
+    # a diatom plastid in a sample whose only nuclear bin is a green alga
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("ns1circ0001", "cp1", 117_000, 800.0, taxa=["diatom_cp"], circular=True))
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*")["files"]["ns1circ0001"]
+    assert f["category"] == "plastid" and f["paired_bin"] == ""
+    assert f["pair_basis"] == "lineage matches no nuclear bin"
+
+
+def test_rejected_bins_are_not_candidates(tmp_path):
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0, tier="rejected").nuclear("bin.2", OSTREO_BIN, 30.0)
+         .seq("ns1circ0001", "cp1", 205_000, 900.0, taxa=["chlamy_cp"], circular=True))
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*")["files"]["ns1circ0001"]
+    assert f["paired_bin"] == "" and f["pair_basis"] == "lineage matches no nuclear bin"
+
+
+def test_cyanobacteria_like_circle_without_lineage_pairs_only_with_lone_alga(tmp_path):
+    # no organelle protein list, no Tiara: typed by cyanobacteria-like votes on a circle;
+    # no eukaryote votes, so no lineage; the lone algal bin is shallower, so pair and flag
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0).nuclear("bin.2", OSTREO_BIN, 20.0, alga="not_algal")
+         .seq("ns1circ0001", "cp1", 150_000, 600.0, taxa=["synecho"], circular=True))
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*", subjects=False)["files"]["ns1circ0001"]
+    assert f["category"] == "plastid" and f["paired_bin"] == "bin.1"
+    assert f["pair_basis"].startswith("only algal bin in the sample")
+    assert "bacterial plasmid" in f["flags"]
+
+
+def test_lone_candidate_deeper_than_organelle_is_not_paired(tmp_path):
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 300.0)
+         .seq("ns1circ0001", "cp1", 150_000, 60.0, taxa=["synecho"], circular=True))
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*", subjects=False)["files"]["ns1circ0001"]
+    assert f["category"] == "plastid" and f["paired_bin"] == ""
+    assert "deeper than the organelle" in f["pair_basis"]
+
+
+def test_untyped_eukaryote_circle_pairs_by_lineage(tmp_path):
+    # no organelle list: the plastid's genes hit the alga itself (an NR-style database),
+    # so they vote eukaryote. A circle like that is an organelle of unknown type.
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0).nuclear("bin.2", OSTREO_BIN, 20.0)
+         .seq("ns1circ0001", "cp1", 205_000, 900.0, taxa=["chlamy_cp"], circular=True))
+    r = s.run(tmp_path, "--circular-glob", "ns1circ*", subjects=False)
+    f = r["files"]["ns1circ0001"]
+    assert f["category"] == "organelle_untyped" and f["paired_bin"] == "bin.1"
+    assert r["paired"]["bin.1"]["paired_untyped_bp"] == "205000"
+    assert (r["out"] / "bin.1.paired_untyped.fa").is_file()
+
+
+def test_deep_linear_eukaryote_fragment_is_untyped_organelle_but_shallow_one_is_not(tmp_path):
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("bin.8", "x1", 40_000, 400.0, taxa=["chlamy"])       # 13x the nucleus
+         .seq("bin.9", "x2", 40_000, 35.0, taxa=["chlamy"]))       # a nuclear fragment
+    f = s.run(tmp_path, subjects=False)["files"]
+    assert f["bin.8"]["category"] == "organelle_untyped" and f["bin.8"]["paired_bin"] == "bin.1"
+    assert f["bin.9"]["category"] == "eukaryote" and f["bin.9"]["paired_bin"] == ""
+
+
+def test_bacterial_small_bin_is_not_an_organelle(tmp_path):
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("bin.5", "b1", 300_000, 900.0, taxa=["ecoli"]))
+    f = s.run(tmp_path)["files"]["bin.5"]
+    assert f["category"] == "prokaryote" and f["paired_bin"] == ""
+
+
+def test_host_mitochondrion_is_not_paired_with_the_alga(tmp_path):
+    # a coral mitochondrion: organelle-encoded, but its lineage is Metazoa
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("ns1circ0001", "mt1", 18_000, 2000.0, taxa=["coral_mt"], circular=True))
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*")["files"]["ns1circ0001"]
+    assert f["category"] == "mitochondrion" and f["paired_bin"] == ""
+
+
+def test_no_nuclear_bins(tmp_path):
+    s = Sample().seq("ns1circ0001", "cp1", 205_000, 900.0, taxa=["chlamy_cp"], circular=True)
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*")["files"]["ns1circ0001"]
+    assert f["category"] == "plastid" and f["pair_basis"] == "no nuclear bin in the sample"
+
+
+def test_organelle_subjects_from_fasta(tmp_path):
+    (tmp_path / "cp.faa").write_text(">YP_1.1 rbcL [Chlamydomonas]\nMSPQ\n>YP_2.1 psbA\nMTA\n")
+    (tmp_path / "mt.faa").write_text(">YP_9.1 cox1\nMFI\n")
+    out = tmp_path / "subjects.tsv"
+    assert main(["organelle-subjects", "--plastid", str(tmp_path / "cp.faa"),
+                 "--mitochondrion", str(tmp_path / "mt.faa"), "--out", str(out)]) == 0
+    assert out.read_text().splitlines() == ["YP_1.1\tplastid", "YP_2.1\tplastid", "YP_9.1\tmitochondrion"]
