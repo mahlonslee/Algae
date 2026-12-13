@@ -1,4 +1,4 @@
-"""Command line: `euk-qc run ...` and `euk-qc commands ...`.
+"""Command line: `euk-qc run ...`, `euk-qc commands ...` and `euk-qc build-db ...`.
 
 Run `python -m euk_qc run --help` for the options. Works the same on Windows
 (PowerShell or cmd) and Linux; paths may use either separator.
@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, refdb
 from .core import NUCLEAR_KEEP, evaluate_bin
 from .params import Params
 from .readers import (read_busco_table, read_depth_table, read_fasta, read_generic_markers,
@@ -110,6 +110,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--diamond-db", default="algae_ref.dmnd")
     c.add_argument("--lineage", default="chlorophyta_odb12")
     c.add_argument("--threads", type=int, default=16)
+
+    refdb.add_parser(sub)
     return ap
 
 
@@ -295,6 +297,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "commands":
         return cmd_commands(args)
+    if args.cmd == "build-db":
+        return refdb.cmd_build_db(args)
     return cmd_run(args)
 
 

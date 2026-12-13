@@ -32,7 +32,7 @@ The next job's reads are downloaded while the current job assembles (`fetch_ahea
 
 ## Setup on the PC
 
-1. Copy `pilot.example.toml` to `pilot.toml` and fix the lines marked `ADJUST`: paths to sra-tools, `bm-graph.exe`, the solver's library and marker files, the DIAMOND database and taxonomy, and the marker references built with `python -m algae_markers build-ref`.
+1. Copy `pilot.example.toml` to `pilot.toml` and fix the lines marked `ADJUST`: paths to sra-tools, `bm-graph.exe`, the solver's library and marker files, the DIAMOND database, taxonomy and organelle list (all three built by `euk_qc\scripts\build_qc_db.ps1`, see `euk_qc/README.md`), and the marker references built with `python -m algae_markers build-ref`.
 2. Check the solver command in `[commands] bin` against the `windows-port` branch (`--algae` and `--no-uemb` are the flags from the solver plan).
 3. Optional but recommended for host-associated samples: sketch the host genomes once with `python -m host_filter build` (see `host_filter/README.md`) and list them under `[host]`. Every job is screened against `default` (for example human), plus the hosts listed for its habitat or for the job itself.
 4. Add Microsoft Defender exclusions for the scratch, data and database folders (plan section 6.4).

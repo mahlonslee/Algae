@@ -20,5 +20,23 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e "euk_qc[test]"
+      # official DIAMOND build, for the build-db end-to-end test (makedb with taxonomy, blastx, euk_qc)
+      - name: DIAMOND (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -sSL -o d.tgz https://github.com/bbuchfink/diamond/releases/download/v2.2.9/diamond-linux64.tar.gz
+          mkdir -p "$RUNNER_TEMP/diamond" && tar xzf d.tgz -C "$RUNNER_TEMP/diamond"
+          echo "DIAMOND=$RUNNER_TEMP/diamond/diamond" >> "$GITHUB_ENV"
+      - name: DIAMOND (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/bbuchfink/diamond/releases/download/v2.2.9/diamond-windows.zip -OutFile d.zip
+          Expand-Archive d.zip -DestinationPath "$env:RUNNER_TEMP\diamond"
+          "DIAMOND=$env:RUNNER_TEMP\diamond\diamond.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: python -m pytest -q
         working-directory: euk_qc
+      - name: build_qc_db.ps1 against the test mirror (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: python euk_qc/tests/fake_ncbi.py --ps-check
