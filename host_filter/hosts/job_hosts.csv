@@ -132,9 +132,9 @@ SRR10571413,host_wave2,Acropora millepora,symbiont_host,acropora_millepora,Acrop
 SRR10443735,host_wave2,Anthelia glauca,symbiont_host,,"soft coral Anthelia glauca (Xeniidae): no genome in the genus; nearest is Xenia, another genus, too far for the k-mer screen"
 DRR747072,host_wave2,Hanabira yukibana,symbiont_host,,soft coral Hanabira yukibana (Clavulariidae): no genome in the genus
 SRR26493818,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
-SRR33619930,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR33619930,host_wave2,coral reef metagenome,symbiont_host,,Gulf of Maine benthic reef biofilm (biosample) - no host tissue: human only
 SRR9182859,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
-SRR33619932,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR33619932,host_wave2,coral reef metagenome,symbiont_host,,Gulf of Maine benthic reef biofilm (biosample) - no host tissue: human only
 SRR22046647,host_wave2,Eurypon sp. 2 AS-2020,symbiont_host,,sponge Eurypon sp. (Raspailiidae): no genome in the family
 SRR15145661,host_wave2,sponge metagenome,symbiont_host,,"sponge metagenome of Haliclona oculata (biosample host): no genome of the species, and Haliclona is polyphyletic"
 ERR15764299,host_wave2,Hexadella sp. A-XEH1ECDDD,symbiont_host,hexadella_sp,sponge Hexadella sp. A-XEH1ECDDD: Tree of Life assembly of this specimen
