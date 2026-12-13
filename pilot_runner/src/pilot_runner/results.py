@@ -162,6 +162,9 @@ class NoveltyRules:
                 meta = json.loads(mp.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
                 continue
+            if not isinstance(meta, dict):
+                log.warning("report: %s is not a JSON object; keeping the recorded %s calls", mp, marker)
+                continue
             if newer and meta.get("thresholds_source", "package_default") == "package_default":
                 rules.default[marker] = tax.DEFAULT_THRESHOLDS[marker]
                 rules.by_group[marker] = dict(getattr(tax, "DEFAULT_GROUP_THRESHOLDS", {}).get(marker, {}))
@@ -391,8 +394,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     # A novelty claim needs a named 18S: a plastid-only call is often a reference gap.
     novel = call.startswith("new_") and tier in count_tiers and has_18s
     if call.startswith("new_") and not has_18s:
-        review.append("plastid_only_novelty")
-    plastid_seen = _i(summ.get("n_rbcL")) + _i(summ.get("n_16S_plastid")) > 0 or (_f(qc.get("plastid_bp")) or 0) > 0
+        review = sorted(review + ["plastid_only_novelty"])
+    # plastid contigs alone count only through euk_qc's own threshold (plastid_bearing_unplaced)
+    plastid_seen = _i(summ.get("n_rbcL")) + _i(summ.get("n_16S_plastid")) > 0
     group = None
     if rules.tax is not None and hasattr(rules.tax, "algal_group"):
         for lin in (summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", "")):
