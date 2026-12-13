@@ -1,0 +1,115 @@
+rank,job,slice,complexity,fetch_mode,gbp_assembled,est_distinct_19mers_M,assemble_h,assemble_h_low,assemble_h_high,bin_h,job_h,job_h_low,job_h_high,fetch_h,peak_ram_gb,fastq_gb,spill_gb,graph_gb,sra_kept_gb_low,sra_kept_gb_high,results_gb,download_gb,flag,note
+1,SRR29605924,A_coverage_ready,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Cyanidioschyzon
+2,SRR29605852,A_coverage_ready,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Cyanidioschyzon
+3,SRR29605939,A_coverage_ready,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Cyanidioschyzon
+4,SRR37523376,A_coverage_ready,low,prefetch,8.47,134,2.27,1.51,3.78,0.16,3.02,1.84,5.44,0.28,23.9,20.3,7.8,0.6,3.0,5.1,0.2,5.1,,Nannochloropsis
+5,SRR31784488,A_coverage_ready,low,prefetch,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.38,27.8,27.1,9.2,0.6,4.0,6.8,0.23,6.8,,Cyanidioschyzon
+6,SRR28595296,A_coverage_ready,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Chlamydomonas
+7,SRR28595300,A_coverage_ready,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Chlamydomonas
+8,SRR32280984,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Ostreococcus
+9,ERR519459,A_coverage_ready,medium,prefetch,9.2,377,2.93,1.96,4.89,0.44,3.97,2.43,7.12,0.31,32.8,22.1,8.4,1.6,3.2,5.5,0.57,5.5,,Ostreococcus
+10,SRR31273369,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Ostreococcus
+11,DRR671378,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Ostreococcus
+12,SRR36238595,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Ostreococcus
+13,SRR31273376,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Ostreococcus
+14,SRR37317517,A_coverage_ready,medium,prefetch,7.41,324,2.36,1.57,3.93,0.38,3.33,2.01,6.03,0.25,27.2,17.8,6.8,1.4,2.6,4.4,0.49,4.4,,Ostreococcus
+15,SRR18653131,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+16,ERR5037032,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Ostreococcus
+17,SRR12886061,A_coverage_ready,low,prefetch,4.39,84,1.09,0.73,1.82,0.1,1.79,1.03,3.37,0.15,13.1,10.5,4.0,0.4,1.5,2.6,0.13,2.6,,Coccomyxa
+18,SRR32674778,A_coverage_ready,low,prefetch,8.75,137,2.35,1.56,3.91,0.16,3.1,1.89,5.58,0.29,24.6,21.0,8.0,0.6,3.1,5.3,0.21,5.3,,Cyanidioschyzon
+19,SRR31615982,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Thalassiosira
+20,SRR9019639,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+21,SRR31615984,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Thalassiosira
+22,ERR9649135,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+23,SRR6978760,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+24,SRR39457552,A_coverage_ready,medium,prefetch,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.38,35.3,27.2,9.2,1.7,4.0,6.8,0.61,6.8,,Bathycoccus
+25,ERR16844424,A_coverage_ready,medium,prefetch,8.37,353,2.67,1.78,4.45,0.41,3.68,2.23,6.62,0.28,30.2,20.1,7.7,1.5,2.9,5.0,0.54,5.0,,Thalassiosira
+26,SRR34712903,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+27,SRR39457499,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+28,SRR5821676,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+29,SRR7149136,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+30,SRR25194341,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+31,SRR25194340,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+32,DRR1252888,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+33,ERR16864546,A_coverage_ready,medium,prefetch,7.51,327,2.39,1.59,3.99,0.38,3.37,2.03,6.1,0.25,27.5,18.0,6.9,1.4,2.6,4.5,0.5,4.5,,Thalassiosira
+34,DRR1252907,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+35,ERR14230693,A_coverage_ready,medium,prefetch,5.16,252,1.62,1.08,2.7,0.29,2.51,1.48,4.63,0.17,19.9,12.4,4.7,1.1,1.8,3.1,0.38,3.1,,Micromonas
+36,SRR35626486,A_coverage_ready,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Cyanidioschyzon
+37,SRR27215042,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+38,SRR34521152,A_coverage_ready,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+39,SRR40544579,B_lineage_balance,high,prefetch,4.25,385,1.64,1.09,2.74,0.45,2.69,1.57,4.98,0.14,21.8,10.2,3.9,1.6,1.5,2.6,0.58,2.6,,Chlorella
+40,SRR31615985,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Thalassiosira
+41,SRR28595301,B_lineage_balance,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Chlamydomonas
+42,SRR30872635,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Nannochloropsis
+43,SRR37523348,B_lineage_balance,medium,prefetch,9.01,372,2.88,1.92,4.79,0.43,3.91,2.38,7.01,0.3,32.2,21.6,8.3,1.6,3.2,5.4,0.57,5.4,,Nannochloropsis
+44,SRR31615986,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Thalassiosira
+45,SRR35829883,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Thalassiosira
+46,SRR30872636,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Nannochloropsis
+47,SRR30207564,B_lineage_balance,medium,prefetch,9.25,379,2.95,1.97,4.92,0.44,3.99,2.44,7.15,0.31,33.0,22.2,8.5,1.6,3.2,5.5,0.58,5.5,,Aureococcus
+48,SRR30207570,B_lineage_balance,medium,prefetch,6.96,310,2.21,1.47,3.69,0.36,3.17,1.9,5.76,0.23,25.7,16.7,6.4,1.3,2.4,4.2,0.47,4.2,,Aureococcus
+49,ERR4352672,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Emiliania
+50,ERR4352666,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Emiliania
+51,SRR32281493,B_lineage_balance,medium,prefetch,8.96,370,2.86,1.9,4.76,0.43,3.89,2.37,6.97,0.3,32.0,21.5,8.2,1.6,3.1,5.4,0.56,5.4,,Aureococcus
+52,SRR26937391,B_lineage_balance,medium,prefetch,4.33,222,1.34,0.9,2.24,0.26,2.2,1.28,4.11,0.14,17.1,10.4,4.0,1.0,1.5,2.6,0.34,2.6,,Monoraphidium
+53,SRR30785880,B_lineage_balance,high,prefetch,7.78,587,2.97,1.98,4.95,0.68,4.25,2.57,7.66,0.26,35.9,18.7,7.1,2.5,2.7,4.7,0.89,4.7,,Auxenochlorella
+54,SRR26937392,B_lineage_balance,medium,prefetch,7.02,312,2.23,1.49,3.72,0.36,3.2,1.92,5.8,0.23,25.9,16.9,6.4,1.3,2.5,4.2,0.47,4.2,,Monoraphidium
+55,ERR14025370,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Aureococcus
+56,SRR36721154,B_lineage_balance,medium,prefetch,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.37,35.3,26.9,9.2,1.7,3.9,6.7,0.61,6.7,,Chlorella
+57,SRR37523393,B_lineage_balance,medium,prefetch,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.37,35.3,26.6,9.2,1.7,3.9,6.6,0.61,6.6,,Nannochloropsis
+58,ERR17020206,B_lineage_balance,medium,prefetch,6.16,285,1.95,1.3,3.25,0.33,2.88,1.72,5.26,0.21,23.1,14.8,5.6,1.2,2.2,3.7,0.43,3.7,,Auxenochlorella
+59,ERR17020203,B_lineage_balance,medium,prefetch,4.37,224,1.36,0.91,2.26,0.26,2.22,1.29,4.13,0.15,17.3,10.5,4.0,1.0,1.5,2.6,0.34,2.6,,Auxenochlorella
+60,SRR8436650,B_lineage_balance,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Aureococcus
+61,SRR28961167,C_habitat_explore,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+62,SRR28961090,C_habitat_explore,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Micromonas
+63,SRR25779822,C_habitat_explore,medium,prefetch,1.57,109,0.39,0.26,0.66,0.13,1.12,0.58,2.26,0.05,7.5,3.8,1.4,0.5,0.5,0.9,0.17,0.9,,Chlamydomonas
+64,SRR27813638,C_habitat_explore,medium,prefetch,0.54,52,0.03,0.02,0.04,0.06,0.69,0.3,1.51,0.02,3.4,1.3,0.5,0.2,0.2,0.3,0.08,0.3,,Coccomyxa
+65,SRR11456919,C_habitat_explore,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Coccomyxa
+66,SRR11456920,C_habitat_explore,high,prefetch,7.33,563,2.8,1.87,4.67,0.65,4.06,2.45,7.33,0.24,34.1,17.6,6.7,2.4,2.6,4.4,0.86,4.4,,Coccomyxa
+67,SRR10948652,C_habitat_explore,high,prefetch,7.89,593,3.01,2.01,5.02,0.69,4.3,2.6,7.75,0.26,36.3,18.9,7.2,2.5,2.8,4.7,0.9,4.7,,Coccomyxa
+68,SRR10948661,C_habitat_explore,high,prefetch,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.38,44.3,27.3,9.2,3.0,4.0,6.8,1.06,6.8,near the cap: may spill to disk and run slower,Coccomyxa
+69,SRR31784489,C_habitat_explore,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Cyanidioschyzon
+70,SRR32674777,C_habitat_explore,low,prefetch,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.34,27.8,24.8,9.2,0.6,3.6,6.2,0.23,6.2,,Cyanidioschyzon
+71,SRR30872630,C_habitat_explore,medium,prefetch,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.35,35.3,25.5,9.2,1.7,3.7,6.4,0.61,6.4,,Micromonas
+72,SRR12693547,C_habitat_explore,medium,prefetch,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.37,35.3,26.8,9.2,1.7,3.9,6.7,0.61,6.7,,Micromonas
+73,SRR37523337,C_habitat_explore,medium,prefetch,6.27,289,1.99,1.33,3.31,0.34,2.92,1.74,5.33,0.21,23.5,15.1,5.8,1.2,2.2,3.8,0.44,3.8,,Nannochloropsis
+74,SRR37523336,C_habitat_explore,medium,prefetch,5.93,277,1.87,1.25,3.12,0.32,2.8,1.66,5.12,0.2,22.4,14.2,5.4,1.2,2.1,3.6,0.42,3.6,,Nannochloropsis
+75,SRR6207159,C_habitat_explore,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Cyanidioschyzon
+76,SRR40934175,C_habitat_explore,medium,prefetch,8.94,370,2.85,1.9,4.75,0.43,3.88,2.37,6.96,0.3,32.0,21.5,8.2,1.6,3.1,5.4,0.56,5.4,,Micromonas
+77,SRR12659121,C_habitat_explore,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Nannochloropsis
+78,SRR12659117,C_habitat_explore,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Nannochloropsis
+79,ERR15116696,C_habitat_explore,high,prefetch,4.31,388,1.66,1.11,2.77,0.45,2.72,1.59,5.03,0.14,22.0,10.3,4.0,1.7,1.5,2.6,0.59,2.6,,Ostreococcus
+80,SRR10346177,C_habitat_explore,high,prefetch,2.77,285,1.06,0.7,1.76,0.33,1.99,1.12,3.77,0.09,15.5,6.7,2.5,1.2,1.0,1.7,0.43,1.7,,Cyclotella
+81,SRR40146098,C_habitat_explore,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Guillardia
+82,SRR35089875,C_habitat_explore,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+83,SRR35089895,C_habitat_explore,medium,prefetch,8.16,347,2.6,1.73,4.33,0.4,3.6,2.18,6.49,0.27,29.5,19.6,7.5,1.5,2.9,4.9,0.53,4.9,,Emiliania
+84,ERR3589557,C_habitat_explore,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Bathycoccus
+85,ERR4691688,C_habitat_explore,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Emiliania
+86,ERR4691597,C_habitat_explore,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,Aureococcus
+87,SRR26907547,F_unassigned_eukaryote,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,
+88,SRR26907541,F_unassigned_eukaryote,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,
+89,SRR12659325,F_unassigned_eukaryote,high,prefetch,9.65,683,3.65,2.43,6.08,0.79,5.04,3.08,9.02,0.32,43.0,23.2,8.8,2.9,3.4,5.8,1.04,5.8,near the cap: may spill to disk and run slower,Phaeodactylum
+90,SRR12659328,F_unassigned_eukaryote,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Phaeodactylum
+91,SRR12659335,F_unassigned_eukaryote,high,prefetch,9.55,678,3.62,2.41,6.03,0.79,5.0,3.05,8.95,0.32,42.6,22.9,8.8,2.9,3.3,5.7,1.03,5.7,near the cap: may spill to disk and run slower,Phaeodactylum
+92,SRR12659326,F_unassigned_eukaryote,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Phaeodactylum
+93,SRR27010094,F_unassigned_eukaryote,low,prefetch,6.53,111,1.71,1.14,2.85,0.13,2.44,1.45,4.46,0.22,18.8,15.7,6.0,0.5,2.3,3.9,0.17,3.9,,Phaeodactylum
+94,SRR40544585,D_symbiont_host,high,prefetch,0.64,102,0.13,0.09,0.22,0.12,0.85,0.4,1.81,0.02,5.2,1.5,0.6,0.4,0.2,0.4,0.16,0.4,,Chlorella
+95,SRR40544580,D_symbiont_host,high,prefetch,1.8,211,0.65,0.44,1.09,0.24,1.5,0.81,2.93,0.06,11.0,4.3,1.6,0.9,0.6,1.1,0.32,1.1,,Chlorella
+96,SRR10694906,D_symbiont_host,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Micromonas
+97,SRR10694917,D_symbiont_host,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Micromonas
+98,DRR345594,D_symbiont_host,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Chlorella
+99,SRR28386224,D_symbiont_host,high,prefetch,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.34,44.3,24.8,9.2,3.0,3.6,6.2,1.06,6.2,near the cap: may spill to disk and run slower,Coccomyxa
+100,SRR5052276,D_symbiont_host,high,prefetch,3.72,350,1.43,0.96,2.39,0.41,2.44,1.41,4.55,0.12,19.6,8.9,3.4,1.5,1.3,2.2,0.53,2.2,,Micromonas
+101,SRR41519542,D_symbiont_host,high,prefetch,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.38,44.3,27.5,9.2,3.0,4.0,6.9,1.06,6.9,near the cap: may spill to disk and run slower,Emiliania
+102,SRR24739291,D_symbiont_host,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Micromonas
+103,ERR15610487,D_symbiont_host,high,stream,10.0,700,3.78,2.52,6.3,0.81,5.19,3.18,9.27,0.83,44.3,24.0,9.2,3.0,0.0,0.0,1.06,6.0,near the cap: may spill to disk and run slower,Emiliania
+104,SRR10386858,D_symbiont_host,very_high,stream,10.0,1000,4.37,2.91,7.28,1.16,6.13,3.74,10.95,0.83,53.2,24.0,9.2,4.3,0.0,0.0,1.52,6.0,over the cap: bm-graph must spill or page; likely very slow or fails,Symbiodinium
+105,SRR10386857,D_symbiont_host,very_high,stream,10.0,1000,4.37,2.91,7.28,1.16,6.13,3.74,10.95,0.83,53.2,24.0,9.2,4.3,0.0,0.0,1.52,6.0,over the cap: bm-graph must spill or page; likely very slow or fails,Symbiodinium
+106,SRR28386221,D_symbiont_host,high,prefetch,5.84,480,2.25,1.5,3.75,0.56,3.41,2.03,6.21,0.19,28.3,14.0,5.4,2.1,2.0,3.5,0.73,3.5,,Coccomyxa
+107,SRR10571397,D_symbiont_host,very_high,stream,10.0,1000,4.37,2.91,7.28,1.16,6.13,3.74,10.95,0.83,53.2,24.0,9.2,4.3,0.0,0.0,1.52,6.0,over the cap: bm-graph must spill or page; likely very slow or fails,Symbiodinium
+108,SRR37784535,E_positive_control,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Phaeodactylum
+109,ERR13834996,E_positive_control,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Nannochloropsis
+110,SRR7526649,E_positive_control,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Chlamydomonas
+111,ERR10493237,E_positive_control,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,skipped: single-end (runner skips until [commands] assemble_single is set),Chlorella
+100000,co_PRJNA1233604_hotspring,coassembly,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,"SRR32674778,SRR32674777,SRR32674780"
+100001,co_PRJNA530373_river,coassembly,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,"SRR31615982,SRR31615984,SRR31615985,SRR31615986"
+100002,co_PRJNA1403615_hypersaline,coassembly,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,"SRR37523376,SRR37523348,SRR37523393"
