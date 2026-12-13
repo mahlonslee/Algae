@@ -47,7 +47,7 @@ class Runs:
                     label = (r.get("change") or "").split(" ")[0]
                     dirty = (r.get("commit") or "").endswith("+dirty")
                     self.rows[(label, r.get("tier"))] = None if dirty else (r.get("result") or "")   # latest wins
-        self.sizes = {}
+        self.cache = {}
 
     def result(self, label, tier):
         if (label, tier) not in self.rows:
@@ -57,6 +57,11 @@ class Runs:
         return self.rows[(label, tier)]
 
     def score(self, label, tier):
+        if (label, tier) not in self.cache:
+            self.cache[(label, tier)] = self._score(label, tier)
+        return self.cache[(label, tier)]
+
+    def _score(self, label, tier):
         p = self.work / tier / label / "score.json"
         if not p.exists():
             raise Missing(f"{tier} {label}: {p} missing")
@@ -234,7 +239,7 @@ def check_all(runs, unit_base, unit_new, values=(150, 200), only_s=False):
             ok_t, note_t = unchanged(runs, lab, "wp4_base_algae", "T5e", refs=("tauri",))
             ce = ceiling_lines(runs.log(lab, "T5e"))
             if not sc["bins"]:
-                raise Missing(f"T5e {lab}: no bins")
+                return rep.add("P3", f"{v} Mb", False, "T5e produced no bins")
             ath = max(sc["bins"], key=lambda b: ref_sum(b["recovered"], "athal"))
             dup = ce.get(ath["bin"], {}).get("dup")
             rep.add("P3", f"{v} Mb", not both and ok_t,
@@ -286,9 +291,9 @@ def check_all(runs, unit_base, unit_new, values=(150, 200), only_s=False):
     gate200 = all(rep.passed(t, "200 Mb") for t in ("P1", "P2", "P4", "P5", "M1", "M2"))
     value = 200 if gate200 else 150
     fails200 = sorted({r[0] for r in rep.rows if r[1] == "200 Mb" and r[2] == "FAIL"})
-    # P2 must pass at every setting the plan names; 200 Mb counts only when 200 is the chosen value, so a P2
-    # failure at 200 alone falls back to 150 instead of failing the exit test.
-    p2_ok = all(rep.passed("P2", f"{v} Mb") for v in (45, 80, value))
+    # P2 must pass at every setting up to the chosen value; a P2 failure at 200 alone falls back to 150
+    # instead of failing the exit test.
+    p2_ok = all(rep.passed("P2", f"{v} Mb") for v in (45, 80) + tuple(x for x in values if x <= value))
     exit_ok = (all(rep.passed(t) for t in ("S1", "S2", "S3", "S4")) and p2_ok
                and all(rep.passed(t, f"{value} Mb") for t in ("P1", "P3", "P4", "P5", "M1", "M2")))
     return rep, {"value": value, "exit_pass": exit_ok, "failed_at_200": fails200}

@@ -185,7 +185,7 @@ function Use-Branch([string]$b) {
 
 function Test-Wp4Applied {
     # Is the package 4 patch anywhere on algae/wp4-ceiling (not only at its tip)?
-    $r = GitRun $MR @('log', '--format=%s', 'windows-port..algae/wp4-ceiling')
+    $r = GitRun $MR @('log', '--format=%s', 'algae/wp4-ceiling')
     return ($r.code -eq 0 -and ($r.out -split "`n" | Where-Object { $_ -like "$WP4_SUBJECT*" }))
 }
 
@@ -321,10 +321,12 @@ Add-Step 'merge-fix' 'solver' 'Merge algae/wp3-merge (package 3 with review item
 Add-Step 'wp4-branch' 'solver' 'Branch algae/wp4-ceiling; add test tiers T4d, T5e, T9; extract A. thaliana chromosome 1' {
     $log = Join-Path $LOGS 'wp4-branch.log'
     if (-not (Test-Wp3Merged)) { throw 'package 3 (algae/wp3-merge) is not in windows-port yet: run step merge-fix first' }
-    Assert-CleanTree $MR
     $have = GitRun $MR @('rev-parse', '--verify', '--quiet', 'refs/heads/algae/wp4-ceiling')
-    if ($have.code -eq 0) { Use-Branch 'algae/wp4-ceiling' }
-    else { $r = GitRun $MR @('checkout', '-b', 'algae/wp4-ceiling', 'windows-port'); if ($r.code) { throw "git checkout -b: $($r.out)" } }
+    if ($have.code -eq 0) { Use-Branch 'algae/wp4-ceiling' }     # a tiers.json left modified by a cut-off run here is fine
+    else {
+        Assert-CleanTree $MR
+        $r = GitRun $MR @('checkout', '-b', 'algae/wp4-ceiling', 'windows-port'); if ($r.code) { throw "git checkout -b: $($r.out)" }
+    }
     $chr1 = Join-Path $Data 'sim\athaliana_chr1.fna.gz'
     if (-not (Test-Path -LiteralPath $chr1)) {
         $src = Join-Path $Data 'refs\athaliana\GCF_000001735.4_TAIR10.1_genomic.fna.gz'
@@ -434,13 +436,13 @@ Add-Step 'wp4-finish' 'solver' 'Write the chosen value into --algae, commit the 
     $v = (Read-Choice).value
     $runpy = Join-Path $MR 'python\opus_onephase\run.py'
     $txt = [System.IO.File]::ReadAllText($runpy)
-    $old = 'P.max_genome_bp_euk, P.max_genome_bp_euk_pos = 45e6, 150e6'
-    if ($v -eq 200 -and $txt.Contains($old)) {
-        if (([regex]::Matches($txt, [regex]::Escape($old))).Count -ne 1) { throw "expected one '$old' in run.py" }
-        [System.IO.File]::WriteAllText($runpy, $txt.Replace($old, 'P.max_genome_bp_euk, P.max_genome_bp_euk_pos = 45e6, 200e6'))
-    }
-    $paths = @('results/wp4_results.md')
-    if ($v -eq 200) { $paths += 'python/opus_onephase/run.py' }   # also after a stop between the edit and the commit
+    # write the chosen value whatever is there now (a -Redo can turn an earlier 200 into 150)
+    $pat = 'P\.max_genome_bp_euk, P\.max_genome_bp_euk_pos = 45e6, (150|200)e6'
+    $n = ([regex]::Matches($txt, $pat)).Count
+    if ($n -ne 1) { throw "expected one '--algae' ceiling line in run.py, found $n" }
+    $new = [regex]::Replace($txt, $pat, "P.max_genome_bp_euk, P.max_genome_bp_euk_pos = 45e6, ${v}e6")
+    if ($new -ne $txt) { [System.IO.File]::WriteAllText($runpy, $new) }
+    $paths = @('results/wp4_results.md', 'python/opus_onephase/run.py')   # also after a stop between the edit and the commit
     $res = Join-Path $MR 'results\wp4_results.md'
     Copy-Item -LiteralPath (Join-Path $W 'wp4_results.md') -Destination $res -Force
     Add-Content -LiteralPath $res -Value ("`n" + (Get-Content -LiteralPath (Join-Path $W 'wp4_h1.md') -Raw)) -Encoding UTF8
@@ -555,12 +557,17 @@ Add-Step 'pydeps' 'prep' 'Install pytest and pyhmmer into the solver .venv (pyhm
 Add-Step 'qc-db' 'prep' 'Build the QC protein database: DIAMOND .dmnd, taxdump, organelle list (euk_qc\scripts\build_qc_db.ps1; a few hours, mostly download)' {
     $log = Join-Path $LOGS 'qc-db.log'
     $script = Join-Path $AL 'euk_qc\scripts\build_qc_db.ps1'
-    if (-not (Test-Path -LiteralPath $script)) { Gate "euk_qc\scripts\build_qc_db.ps1 is not in this repo yet (PR 19). Run again once it is merged; the driver pulls it in." }
+    if (-not (Test-Path -LiteralPath $script)) {
+        Say '  euk_qc\scripts\build_qc_db.ps1 is not in this repo yet (PR 19); skipped for now, the next run picks it up' 'Yellow'
+        return 'SKIP'
+    }
     $ps = (Get-Process -Id $PID).Path
-    $common = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script)
+    $common = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-DbDir', $DB, '-Diamond', "$BIOBIN\diamond.exe", '-Python', $PY)
     Must -Exe $ps -ArgList ($common + @('-PlanOnly')) -Log $log -Cwd $AL -What 'build_qc_db.ps1 -PlanOnly'
     With-LowPriority {
-        Must -Exe $ps -ArgList ($common + @('-DbDir', $DB, '-Diamond', "$BIOBIN\diamond.exe", '-Python', $PY, '-Threads', "$PrepThreads")) -Log $log -Cwd $AL -What 'build_qc_db.ps1'
+        $c = Invoke-Native -Exe $ps -ArgList ($common + @('-Threads', "$PrepThreads")) -Log $log -Cwd $AL
+        if ($c -eq 3) { throw "some RefSeq downloads failed after retries (build_qc_db.ps1 exit 3); run again to resume. See $log" }
+        if ($c -ne 0) { throw "build_qc_db.ps1 failed (exit code ${c}; 1 self-test failed, 2 DIAMOND or Python not found); see $log" }
     }
 }
 
@@ -614,7 +621,10 @@ Add-Step 'pilot-toml' 'prep' 'Write pilot_runner\pilot.toml from pc_runbook\pilo
 Add-Step 'host-sketches' 'prep' 'Download and sketch the host genomes and write the [host] tables into pilot.toml (host_filter\hosts\prepare_hosts.py)' {
     $log = Join-Path $LOGS 'host-sketches.log'
     $script = Join-Path $AL 'host_filter\hosts\prepare_hosts.py'
-    if (-not (Test-Path -LiteralPath $script)) { Gate "host_filter\hosts\prepare_hosts.py is not in this repo yet (PR 15). Run again once it is merged; the driver pulls it in." }
+    if (-not (Test-Path -LiteralPath $script)) {
+        Say '  host_filter\hosts\prepare_hosts.py is not in this repo yet (PR 15); skipped for now, the next run picks it up' 'Yellow'
+        return 'SKIP'
+    }
     if (-not (Test-Path -LiteralPath $PILOT_TOML)) { throw "no ${PILOT_TOML}: run step pilot-toml first" }
     New-Item -ItemType Directory -Force $HOSTDIR | Out-Null
     $env:PYTHONPATH = Join-Path $AL 'host_filter\src'; $env:PYTHONIOENCODING = 'utf-8'
@@ -633,7 +643,14 @@ Add-Step 'pilot-config' 'pilot' 'Check that every database, sketch and command p
     if (-not $PilotWithoutWp4) { $pre = @('wp4-merge') + $pre }
     $need = $pre | Where-Object { -not (Test-Done $_) }
     if ($need) { Gate "The pilot needs these steps first: $($need -join ', '). Run them (-Track prep, -Track solver), then this again." }
-    if ($PilotWithoutWp4) { Say '  -PilotWithoutWp4: the pilot runs on windows-port without package 4 (blunt 150 Mb cap)' 'Yellow' }
+    if ($PilotWithoutWp4) {
+        foreach ($n in ($Steps | Where-Object { $_.Track -eq 'solver' } | ForEach-Object { $_.Name })) {
+            $l = Use-Lock $n; $l.Dispose()          # throws if a solver window is busy: it would switch branches under the pilot
+        }
+        Use-Branch 'windows-port'
+        Build-Crates $log
+        Say '  -PilotWithoutWp4: the pilot runs on windows-port without package 4 (blunt 150 Mb cap)' 'Yellow'
+    }
     New-Item -ItemType Directory -Force 'C:\AlgaePilot\scratch', 'C:\AlgaePilot\solver_scratch', (Join-Path $Data 'pilot') | Out-Null
     $res = (& $PY (Join-Path $PSScriptRoot 'helpers\check_pilot_toml.py') $PILOT_TOML | Out-String).Trim()
     Add-Content -LiteralPath $log -Value $res -Encoding UTF8
@@ -750,6 +767,7 @@ try {
         try {
             $t0 = Get-Date
             $info = & $s.Run
+            if (@($info) -contains 'SKIP') { Say "$($s.Name): skipped for now (not marked done)" 'Yellow'; continue }
             if (-not $s.Always) {
                 $h = @{}; if ($info -is [hashtable]) { $h = $info }
                 $h.minutes = [math]::Round(((Get-Date) - $t0).TotalMinutes, 1)

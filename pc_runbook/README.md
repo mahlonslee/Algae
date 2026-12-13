@@ -19,13 +19,13 @@ The driver remembers each finished step in `C:\LLM Projects\Algae_ID\work\runboo
 | 9 | `wp4-merge` | solver | Merge `algae/wp4-ceiling` into `windows-port`, rebuild | minutes | Always, first time: send `wp4_review\` to an independent review session (Dan's rule), then rerun with `-Wp4ReviewPassed` |
 | 10 | `tools` | prep | sra-tools, DIAMOND, BLAST+, MAFFT, FastTree (official Windows builds, same sources as the CI dry run) into `C:\bio`, added to the user PATH | 10 min | |
 | 10a | `pydeps` | prep | pytest and pyhmmer into the solver's `.venv` (pyhmmer confirms the completeness scanner's hits) | 1 min | |
-| 10b | `qc-db` | prep | `euk_qc\scripts\build_qc_db.ps1 -PlanOnly`, then the build: `D:\Algae_Data\db\algae_ref.dmnd`, `taxdump\`, `organelle_subjects.tsv` (12 to 25 GB, about twice that at peak) | a few hours, mostly download | The script is not merged yet (PR 19) |
+| 10b | `qc-db` | prep | `euk_qc\scripts\build_qc_db.ps1 -PlanOnly`, then the build: `D:\Algae_Data\db\algae_ref.dmnd`, `taxdump\`, `organelle_subjects.tsv` (12 to 25 GB, about twice that at peak) | a few hours, mostly download | |
 | 11 | `pr2-refs` | prep | Download PR2 5.1.0, `algae_markers build-ref` into `D:\Algae_Data\db\marker_refs` | 5 min | |
 | 12 | `rbcl-build` | prep | `algae_markers build-rbcl-ncbi` | about 1 h, network-bound | No NCBI e-mail given: rerun with `-NcbiEmail` |
 | 13 | `rbcl-calibrate` | prep | `algae_markers calibrate --marker rbcL` (resumes with `--reuse-trials`) | a few hours | |
 | 14 | `rbcl-apply` | prep | Rebuild the rbcL reference from the downloaded records with the calibrated cut-offs | minutes | |
 | 14a | `pilot-toml` | prep | Copies [`pilot.pc.toml`](pilot.pc.toml) to `pilot_runner\pilot.toml`, only if there is none yet | seconds | |
-| 15 | `host-sketches` | prep | `host_filter\hosts\prepare_hosts.py run`: downloads (about 2.2 GB) and sketches the eight host genomes and writes the `[host]` tables into `pilot.toml` itself, with a backup | about 1 h | The script is not merged yet (PR 15) |
+| 15 | `host-sketches` | prep | `host_filter\hosts\prepare_hosts.py run`: downloads (about 2.2 GB) and sketches the eight host genomes and writes the `[host]` tables into `pilot.toml` itself, with a backup | about 1 h | |
 | 16 | `pilot-config` | pilot | Checks that every database, sketch, lineage folder and command `pilot.toml` names exists ([`helpers\check_pilot_toml.py`](helpers/check_pilot_toml.py)) | seconds | Something is missing |
 | 17 | `smoke` | pilot | CONTROLS.md section 1: runner tests, the dry run, `bm-graph --help` has the flags the runner passes, `pilot_runner check`, `plan --slice E` lists the four controls | 10 min | `bm-graph` flag names differ: fix `[commands] assemble` |
 | 18 | `batch-4a` | pilot | `pilot_runner run --slice E`: the positive controls | about 10.5 h | Three controls in a row fail at one step (runner exit code 4) |
@@ -81,7 +81,7 @@ powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -Track pilot
 | `-PilotWithoutWp4` | Dan's call only: let the pilot track start on `windows-port` without package 4 |
 | `-MergeFixApproved` | The package 3 review passed: allowed to merge `algae/wp3-merge` |
 | `-Wp4ReviewPassed` | The independent package 4 review passed: allowed to merge `algae/wp4-ceiling` |
-| `-NcbiEmail`, `-NcbiApiKey` | For the rbcL download (or set `NCBI_EMAIL`, `NCBI_API_KEY`). Masked as `***` in the logs |
+| `-NcbiEmail`, `-NcbiApiKey` | For the rbcL download. Masked as `***` in the step logs, but the session transcript records the command line, so pass the API key as the environment variable `NCBI_API_KEY` (`$env:NCBI_API_KEY = '...'` before starting) rather than as a parameter |
 | `-Threads` (24), `-PrepThreads` (8) | Threads for the solver tests and pilot, and for the side jobs |
 
 Logs: `work\runbook\logs\<step>.log` (every command with its full output) and a transcript of each session. Each solver run also appends its row to `mag-research\results\solver_changes_log.tsv` as before.
@@ -127,7 +127,7 @@ How `wp4_check.py` reads each check: bins are compared by the `bins_sha` that `r
 
 ## Pieces from other threads
 
-The driver calls these scripts. Until their pull requests are merged, it stops at the step with a note and picks them up after the next `git pull`.
+The driver calls these scripts. Until their pull requests are merged, `qc-db` and `host-sketches` are skipped with a warning (not marked done), so the rest of the prep track still runs; the next run picks them up after its `git pull`.
 
 | What | Step | Pull request |
 |---|---|---|
