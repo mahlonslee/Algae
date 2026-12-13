@@ -25,48 +25,60 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the Windows tools into C:\bio\bin
+      - name: Install sra-tools
         run: |
-          $ErrorActionPreference = "Stop"
-          $ProgressPreference = "SilentlyContinue"
-          $bin = "C:\bio\bin"
-          New-Item -ItemType Directory -Force $bin, C:\bio\dl | Out-Null
+          $ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"
+          New-Item -ItemType Directory -Force C:\bio\bin, C:\bio\dl | Out-Null
           Set-Location C:\bio\dl
+          curl.exe -fsSL -o sra.zip https://ftp-trace.ncbi.nlm.nih.gov/sra/sdk/current/sratoolkit.current-win64.zip
+          New-Item -ItemType Directory -Force sra | Out-Null
+          tar -xf sra.zip -C sra
+          $b = Get-ChildItem sra -Recurse -Filter prefetch.exe | Select-Object -First 1
+          Write-Host "sra-tools bin: $($b.DirectoryName)"
+          Copy-Item "$($b.DirectoryName)\*" C:\bio\bin -Recurse -Force
 
-          # sra-tools
-          Invoke-WebRequest https://ftp-trace.ncbi.nlm.nih.gov/sra/sdk/current/sratoolkit.current-win64.zip -OutFile sra.zip
-          Expand-Archive sra.zip -DestinationPath sra
-          Copy-Item (Get-ChildItem sra -Directory | Select-Object -First 1 | ForEach-Object { Join-Path $_.FullName "bin\*" }) $bin -Recurse
+      - name: Install DIAMOND
+        run: |
+          $ErrorActionPreference = "Stop"; Set-Location C:\bio\dl
+          curl.exe -fsSL -o diamond.zip https://github.com/bbuchfink/diamond/releases/latest/download/diamond-windows.zip
+          New-Item -ItemType Directory -Force diamond | Out-Null
+          tar -xf diamond.zip -C diamond
+          Copy-Item (Get-ChildItem diamond -Recurse -Filter diamond.exe | Select-Object -First 1).FullName C:\bio\bin
 
-          # DIAMOND
-          Invoke-WebRequest https://github.com/bbuchfink/diamond/releases/latest/download/diamond-windows.zip -OutFile diamond.zip
-          Expand-Archive diamond.zip -DestinationPath diamond
-          Copy-Item (Get-ChildItem diamond -Recurse -Filter diamond.exe | Select-Object -First 1).FullName $bin
-
-          # BLAST+
+      - name: Install BLAST+
+        run: |
+          $ErrorActionPreference = "Stop"; Set-Location C:\bio\dl
           $base = "https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/"
-          $name = [regex]::Match((Invoke-WebRequest $base -UseBasicParsing).Content, 'ncbi-blast-[0-9.]+\+-x64-win64\.tar\.gz').Value
-          Invoke-WebRequest ($base + $name) -OutFile blast.tar.gz
+          $name = [regex]::Match((curl.exe -fsSL $base | Out-String), 'ncbi-blast-[0-9.]+\+-x64-win64\.tar\.gz').Value
+          Write-Host "BLAST+: $name"
+          curl.exe -fsSL -o blast.tar.gz ($base + $name)
           tar -xzf blast.tar.gz
-          Copy-Item (Get-ChildItem -Directory -Filter "ncbi-blast-*" | Select-Object -First 1 | ForEach-Object { Join-Path $_.FullName "bin\*" }) $bin
+          $b = Get-ChildItem -Recurse -Filter blastn.exe | Select-Object -First 1
+          Copy-Item "$($b.DirectoryName)\*" C:\bio\bin -Force
 
-          # MAFFT (the all-in-one package keeps its own folder; mafft.bat goes on PATH)
-          $page = (Invoke-WebRequest https://mafft.cbrc.jp/alignment/software/windows.html -UseBasicParsing).Content
+      - name: Install MAFFT
+        run: |
+          $ErrorActionPreference = "Stop"; Set-Location C:\bio\dl
+          $page = curl.exe -fsSL https://mafft.cbrc.jp/alignment/software/windows.html | Out-String
           $zip = [regex]::Match($page, 'mafft-[0-9.]+-win64-signed\.zip').Value
-          Invoke-WebRequest ("https://mafft.cbrc.jp/alignment/software/" + $zip) -OutFile mafft.zip
-          Expand-Archive mafft.zip -DestinationPath C:\bio\mafft
-          $mafftDir = (Get-ChildItem C:\bio\mafft -Recurse -Filter mafft.bat | Select-Object -First 1).DirectoryName
-          Add-Content $env:GITHUB_PATH $mafftDir
+          Write-Host "MAFFT: $zip"
+          curl.exe -fsSL -o mafft.zip ("https://mafft.cbrc.jp/alignment/software/" + $zip)
+          New-Item -ItemType Directory -Force C:\bio\mafft | Out-Null
+          tar -xf mafft.zip -C C:\bio\mafft
+          $m = Get-ChildItem C:\bio\mafft -Recurse -Filter mafft.bat | Select-Object -First 1
+          Write-Host "mafft.bat: $($m.FullName)"
+          Add-Content $env:GITHUB_PATH $m.DirectoryName
 
-          # FastTree
+      - name: Install FastTree
+        run: |
           $ok = $false
           foreach ($u in @("https://morgannprice.github.io/fasttree/FastTree.exe",
                            "http://www.microbesonline.org/fasttree/FastTree.exe")) {
-            try { Invoke-WebRequest $u -OutFile "$bin\FastTree.exe"; $ok = $true; break } catch { Write-Host "FastTree: $u failed: $_" }
+            curl.exe -fsSL -o C:\bio\bin\FastTree.exe $u
+            if ($LASTEXITCODE -eq 0) { $ok = $true; Write-Host "FastTree from $u"; break }
           }
           if (-not $ok) { throw "could not download FastTree.exe" }
-
-          Get-ChildItem $bin -Filter *.exe | Select-Object -ExpandProperty Name
+          Get-ChildItem C:\bio\bin -Filter *.exe | Select-Object -ExpandProperty Name
 
       - name: Tool versions
         run: |
