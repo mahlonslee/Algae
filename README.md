@@ -35,6 +35,10 @@ It is not affiliated with or endorsed by Ryan Xu or any upstream tool's authors.
 
 Each package folder's README explains how to install, run and test it.
 
+## Working on this repo
+
+`main` is the base branch. Open every pull request against `main`; the old `claude/project-thread-7tac4o` branch is kept only for history. A pull request merges once the `ci-gate` check passes, which waits for every Windows and Linux test job the change started. Known-good points are tagged (`v0.1-pre-pilot` is the state before the pilot), and a bad change is undone with a revert, never a force-push.
+
 ## Licence and credit
 
 The project is under the [MIT licence](LICENSE), the same as Xu's original code. [`mag-research-algae/`](mag-research-algae/) keeps Xu's own MIT notice. No GPL-3.0 code is included. If any is added later (for example from Xu's GPL-3.0 tool patches), it will sit in its own folder under GPL-3.0. Upstream credits and the licences of bundled reference data (PR2, UniProt/Swiss-Prot) are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The people whose work, data and methods the project relies on are credited, with references, in [CREDITS.md](CREDITS.md), as completely as we know how.
