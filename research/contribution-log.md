@@ -4,7 +4,7 @@ What D. Slee put into the project each period, in Claude use and in compute, kep
 
 | Period | Contributor | Subscription | Share of app, desktop and web usage on this project | Included API credit used on this project | Compute provided (hours, by where it ran) |
 |---|---|---|---|---|---|
-| Dec 2026 | D. Slee | Claude Max 5x | To be filled in after the month ends. To 13 Dec: 600.6M tokens over 31 threads (estimate: about $300 at API list prices, a rough figure from the project chat); whole-account weekly limit for the week to 14 Dec: 60% all models, 43% Fable | $100 (to 13 Dec; not yet checked against API Console) | PC about 23 h to 13 Dec (estimate, likely low); cloud 0 h; other 0 h |
+| Dec 2026 | D. Slee | Claude Max 5x | To be filled in after the month ends. To 13 Dec: 600.6M tokens over 31 threads (estimate: about $300 at API list prices, a rough figure from the project chat); whole-account weekly limit for the week to 14 Dec: 60% all models, 43% Fable | $0 (the plan's monthly API credit is not claimed yet). Separately, a $100 promotional credit that expired on 13 Dec: about $72 was seen used, and the rest is assumed used | PC about 23 h to 13 Dec (estimate, likely low); cloud 0 h; other 0 h |
 
 **How to keep it:** add one row per period. Fill in the usage share once the period is over and a realistic figure can be given. Give compute as hours split by where it ran, for example `PC 42 h, cloud 10 h, other 0 h`, counting wall-clock hours the machine was busy on project work, from the run logs (on the PC: the runbook's `work\runbook\logs\` folder and the `total_h` column of `pilot_runner`'s `pilot_summary.tsv`; for cloud machines, the provider's usage report). Don't add the runbook and pilot figures for the same time span together. Rows are monthly for the first 6 months (to May 2027). After that they may become quarterly, and later yearly.
 
@@ -17,7 +17,7 @@ What D. Slee put into the project each period, in Claude use and in compute, kep
 | Weekly limit used | The plan usage panel, read before each Monday reset | Measured, but it covers all of the account's use, not only this project |
 | Share of app, desktop and web usage on this project | Weekly panel readings, judged against other use in the period | Estimate, made after the period ends |
 | Dollar value of usage | Tokens priced at API list prices | Estimate |
-| Included API credit used | API Console usage and balance | Measured |
+| Included API credit used, and any promotional credit | API Console usage and balance | Measured; the December promotional credit is reported (about $72 seen used before it expired) |
 | PC hours | Runbook and pilot logs (measured); file timestamps for development and test runs (estimate) | Both, as marked |
 | Cloud hours and cost | Provider's usage report and bill | Measured |
 
