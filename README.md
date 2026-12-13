@@ -29,6 +29,7 @@ It is not affiliated with or endorsed by Ryan Xu or any upstream tool's authors.
 | [`mag_submit/`](mag_submit/) | Prepares genomes for NCBI / ENA deposit. It never submits anything |
 | [`cloud/`](cloud/) | Assembling on a rented Linux machine, finishing on the PC |
 | [`api_jobs/`](api_jobs/) | Text jobs (code review, run sorting, sample metadata) prepared for the Claude API batch lane, run from the PC on included API credit |
+| [`control_xcheck/`](control_xcheck/) | Independent Linux check of the positive controls with compleasm, EukCC, Tiara and skani against the published genomes, on free GitHub runners |
 | [`cross_os/`](cross_os/) | Checks that Windows and Linux builds give the same answer |
 | [`pc_runbook/`](pc_runbook/) | The Windows PC runbook and patches |
 | [`research/`](research/) | Plans, reviews, shortlists, cost and scale estimates. Start with [`ryan-xu-pipeline-dossier.md`](research/ryan-xu-pipeline-dossier.md) and [`algae-adaptation-plan.md`](research/algae-adaptation-plan.md) |

@@ -1,0 +1,128 @@
+name: control cross-check (Linux, independent tools)
+
+# Scores the positive controls' bins with compleasm, EukCC 2, Tiara and skani on free GitHub Linux
+# runners and compares them with euk_qc and the published genomes (control_xcheck/README.md).
+#   - pull requests touching control_xcheck: unit tests, then the self-test on the published genomes
+#   - a push that adds or changes control_xcheck/requests/*.json: the bins named in that request
+#   - Actions tab > this workflow > Run workflow: a bins URL typed in (empty = self-test)
+
+on:
+  pull_request:
+    paths: ["control_xcheck/**", ".github/workflows/control-xcheck.yml"]
+  push:
+    paths: ["control_xcheck/requests/*.json"]
+  workflow_dispatch:
+    inputs:
+      bins_url:
+        description: "https URL of a .tar.gz written by `control_xcheck pack` (empty: the reference self-test)"
+        required: false
+        default: ""
+      jobs:
+        description: "controls to check, space-separated"
+        required: false
+        default: "SRR37784535 ERR13834996 SRR7526649"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install -e "control_xcheck[test]"
+      - run: python -m pytest -q
+        working-directory: control_xcheck
+
+  plan:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      bins_url: ${{ steps.p.outputs.bins_url }}
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: p
+        env:
+          IN_URL: ${{ github.event.inputs.bins_url }}
+          IN_JOBS: ${{ github.event.inputs.jobs }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          url="$IN_URL"; jobs="$IN_JOBS"
+          if [ "$EVENT" = push ]; then
+            # the request file this push added or changed
+            req=$(git diff --name-only HEAD~1 HEAD -- 'control_xcheck/requests/*.json' | tail -1)
+            echo "request: $req"
+            url=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['bins_url'])" "$req")
+            jobs=$(python -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).get('jobs') or []))" "$req")
+          fi
+          jobs=${jobs:-"SRR37784535 ERR13834996 SRR7526649"}
+          case "$url" in ""|https://*) ;; *) echo "bins_url must be https"; exit 1;; esac
+          echo "bins_url=$url" >> "$GITHUB_OUTPUT"
+          for j in $jobs; do
+            case "$j" in SRR37784535|ERR13834996|SRR7526649) ;; *) echo "unknown control: $j"; exit 1;; esac
+          done
+          echo "matrix=$(python -c "import json,sys; print(json.dumps(sys.argv[1].split()))" "$jobs")" >> "$GITHUB_OUTPUT"
+
+  xcheck:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      XC_HOME: ${{ github.workspace }}/../xc
+      BINS_URL: ${{ needs.plan.outputs.bins_url }}
+      JOB: ${{ matrix.job }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space (EukCC database and the genomes)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h "$GITHUB_WORKSPACE" | tail -1
+      - name: Tools and EukCC database
+        run: bash control_xcheck/setup_linux.sh
+      - name: Check tools
+        run: |
+          source "$XC_HOME/xc.env"
+          PYTHONPATH=control_xcheck/src python -m control_xcheck check-tools
+      - name: Bins
+        if: env.BINS_URL != ''
+        run: curl -fsSL --retry 3 -o "$RUNNER_TEMP/bins.tar.gz" "$BINS_URL" && ls -l "$RUNNER_TEMP/bins.tar.gz"
+      - name: Cross-check
+        run: |
+          source "$XC_HOME/xc.env"
+          args=(--out xc_out --jobs "$JOB" --threads "$(nproc)" --timeout-h 4)
+          if [ -n "$BINS_URL" ]; then
+            args+=(--bins "$RUNNER_TEMP/bins.tar.gz")
+          elif [ "$JOB" = SRR37784535 ]; then
+            args+=(--spike 5)    # self-test: the Phaeodactylum genome with 5% E. coli mixed in
+          fi
+          set +e
+          PYTHONPATH=control_xcheck/src python -m control_xcheck run "${args[@]}"
+          rc=$?
+          cat xc_out/xcheck_report.md >> "$GITHUB_STEP_SUMMARY"
+          for f in xc_out/xcheck_*.tsv; do echo "== $f"; cat "$f"; done
+          df -h "$GITHUB_WORKSPACE" | tail -1
+          exit $rc
+      - name: Keep the results (not the genomes)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcheck-${{ matrix.job }}
+          path: |
+            xc_out/xcheck_*
+            xc_out/**/profile.json
+            xc_out/**/*.log
+            xc_out/**/summary.txt
+            xc_out/**/eukcc.tsv
+            xc_out/refs/*.json
+          if-no-files-found: warn
