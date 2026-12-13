@@ -125,7 +125,7 @@ def test_ena_files(pilot):
     assert d["geographic location (latitude)"] == "44.7986"
     assert d["geographic location (longitude)"] == "-110.7207"
     assert d["scientific_name"] == "uncultured Chlorella sp."
-    assert d["assembly quality"].startswith("Multiple fragments")
+    assert d["assembly quality"].startswith("High-quality draft eukaryotic MAG")
     assert d["sample derived from"] == "SAMN1000001"
     checks = read_tsv(res.out / "checks.tsv")
     assert any(c["check"] == "organelle_fragments_left_out" and c["isolate"] == iso for c in checks)
@@ -303,6 +303,42 @@ def test_ena_size_without_organelle_fragments(pilot):
     m = res.mags[0]
     assert any(c["check"] == "genome_size" and c["archive"] == "ena" and c["level"] == "FAIL" for c in m.checks)
     assert res.ncbi and not res.ena
+
+
+def test_solver_circ_suffix_is_a_closed_circle(pilot):
+    """MS-1: the solver names closed circles <bin>_c<j>_len<N>_circ, with no circular= tag."""
+    rng = random.Random(5)
+    pilot.run("SRR7000001")
+    pilot.add_bin("SRR7000001", "bin.1", pilot.genome("A"),
+                  plastid=[("ns1circ0001_c0_len30000_circ", rand_seq(30_000, rng, 0.35))])
+    res = run_build(pilot.write())
+    iso = res.mags[0].isolate
+    with gzip.open(res.out / "ena" / "fasta" / f"{iso}.fasta.gz", "rt") as fh:
+        heads = [l.strip()[1:] for l in fh if l.startswith(">")]
+    man = dict(l.split("\t", 1) for l in (res.out / "ena" / "manifests" / f"{iso}.manifest").read_text().splitlines())
+    with gzip.open(man["CHROMOSOME_LIST"].strip(), "rt") as fh:
+        cl = fh.read().strip().split("\t")
+    assert cl[1:] == ["PT", "circular-chromosome", "Chloroplast"] and cl[0] in heads
+    pt = [l for l in (res.out / "ncbi" / "fasta" / f"{iso}.fsa").read_text().splitlines()
+          if "[location=chloroplast]" in l]
+    assert len(pt) == 1 and "[topology=circular]" in pt[0]
+
+
+def test_hq_assembly_quality_is_eukaryotic(pilot):
+    """MS-2: the ENA text states the euk_qc HQ basis, not the bacterial MIMAG rRNA/tRNA wording."""
+    pilot.run("SRR7000002")
+    pilot.add_bin("SRR7000002", "bin.1", pilot.genome("A"), completeness="95.5", contamination="1.2")
+    pilot.add_bin("SRR7000002", "bin.2", pilot.genome("C"), rrna="")
+    res = run_build(pilot.write())
+    sheet = (res.out / "ena" / "samples_ERC000047.tsv").read_text().splitlines()
+    cols = sheet[2].split("\t")
+    d = {x["sample_alias"]: x["assembly quality"] for x in (dict(zip(cols, l.split("\t"))) for l in sheet[4:])}
+    iso = {m.bin: m.isolate for m in res.mags}
+    q1, q2 = d[iso["bin.1"]], d[iso["bin.2"]]
+    for q in (q1, q2):
+        assert "23S" not in q and "tRNA" not in q and "eukaryotic" in q
+    assert "95.5% complete" in q1 and "1.2% contamination" in q1 and "18S, 28S" in q1
+    assert "no nuclear rRNA gene found" in q2
 
 
 def test_cli_paths_relative_to_current_folder(pilot, tmp_path, monkeypatch):

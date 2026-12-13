@@ -27,6 +27,16 @@ def test_clean_fasta(tmp_path):
     assert "not IUPAC" in fa.clean(fa.read_fasta(g)).problems[0]
 
 
+def test_solver_circ_suffix():
+    """MS-1: '_circ' at the end of the id marks a closed circle; 'circ' elsewhere does not."""
+    C = lambda h: fa.Contig(h.split()[0], h, "ACGT", "chloroplast")  # noqa: E731
+    assert C("ns1circ0000_c0_len2000_circ").circular
+    assert C("ns1circ0000_c0_len2000_circ depth=12").circular
+    for h in ("ns1circ0000_c0_len2000", "circle_1", "pt_circle", "x_circular_y", "contig_circ2",
+              "a b_circ", "pt_circ_3"):
+        assert not C(h).circular, h
+
+
 def test_read_gz(tmp_path):
     import gzip
     p = tmp_path / "x.fa.gz"

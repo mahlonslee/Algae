@@ -21,6 +21,8 @@ _CIRCULAR = (
     re.compile(r"(?:^|[\s;])(?:circular|suggestCircular|is_circular)=(?:true|yes|y|1)\b", re.I),
     re.compile(r"(?:^|\s)circular(?:\s|$)", re.I),
 )
+# the assembly solver names a closed circle <bin>_c<j>_len<N>_circ, with no tag; euk_qc keeps that name
+_CIRC_SUFFIX = re.compile(r"_circ$", re.I)
 _TERMINAL_N = re.compile(r"^N+|N+$")
 
 
@@ -34,7 +36,7 @@ class Contig:
 
     @property
     def circular(self) -> bool:
-        return any(p.search(self.header) for p in _CIRCULAR)
+        return any(p.search(self.header) for p in _CIRCULAR) or bool(_CIRC_SUFFIX.search(self.id))
 
 
 def open_text(path: str | Path):

@@ -23,8 +23,11 @@ from .tables import read_tsv, write_text, write_tsv
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 BOTH, NCBI, ENA = "both", "ncbi", "ena"
 
-HQ_TEXT = ("Multiple fragments where gaps span repetitive regions. Presence of the 23S, 16S, and 5S rRNA genes "
-           "and at least 18 tRNAs")
+# MIMAG's HQ wording (23S/16S/5S rRNA, 18 tRNAs) is for bacteria and archaea and is not checked here.
+# A eukaryotic HQ MAG is euk_qc's HQ tier: completeness and duplication of eukaryotic single-copy genes,
+# plus a nuclear 18S or 28S rRNA unless that requirement was switched off: say what was found.
+HQ_TEXT = ("High-quality draft eukaryotic MAG: {comp}% complete and {cont}% contamination, estimated from "
+           "eukaryotic single-copy marker genes; {rrna}")
 MQ_TEXT = "Many fragments with little to no review of assembly other than reporting of standard assembly statistics"
 NCBI_MISSING = "missing"
 ENA_MISSING = "missing: third party data"
@@ -376,6 +379,13 @@ def _dereplicate(mags: list[Mag], cfg: Config, log) -> None:
 # --------------------------------------------------------------------------- outputs
 
 
+def _hq_text(m: Mag) -> str:
+    rrna = [x.strip() for x in ((m.files.qc.get("nuclear_rrna") if m.files else "") or "").split(",") if x.strip()]
+    return HQ_TEXT.format(comp=_q(m.row.get("completeness")), cont=_q(m.row.get("contamination")),
+                          rrna=f"nuclear rRNA genes found: {', '.join(rrna)}" if rrna
+                          else "no nuclear rRNA gene found")
+
+
 def _q(v) -> str:
     x = _f(v)
     return f"{x:g}" if x is not None else ""
@@ -483,7 +493,7 @@ def _ena_sample_sheet(mags: list[Mag], cfg: Config) -> str:
             "project name": p["title"],
             "sequencing method": me.get("instrument_model") or me.get("platform", ""),
             "assembly software": " ".join(x for x in (mt["assembly_software"], mt["assembly_software_version"]) if x),
-            "assembly quality": HQ_TEXT if r.get("tier") == "HQ" else MQ_TEXT,
+            "assembly quality": _hq_text(m) if r.get("tier") == "HQ" else MQ_TEXT,
             "binning software": " ".join(x for x in (mt["binning_software"], mt["binning_software_version"]) if x),
             "binning parameters": mt["binning_parameters"],
             "completeness software": mt["completeness_software"],
