@@ -197,6 +197,25 @@ def test_dereplicate_options(pilot):
     assert b["SRR1000002:bin.4"].status == "include"
 
 
+def test_derep_ignores_a_not_assessed_bin(tmp_path):
+    """A MAG mostly in 1-2 kb contigs is not_assessed in genome_ani (under 50% of it in assessable
+    windows): its own hits do not make a pair. The other MAG's search still finds it."""
+    from conftest import GENOME_ANI_SRC, write_fasta
+    from mag_submit.derep import pairwise
+    rng = random.Random(31)
+    g = rand_seq(400_000, rng)
+    frag, i = [], 0
+    while i < len(g):
+        n = rng.randint(1000, 2000)
+        frag.append((f"f{len(frag)}", g[i:i + n]))
+        i += n
+    write_fasta(tmp_path / "frag.fa", frag)
+    write_fasta(tmp_path / "whole.fa", [(f"w{j}", g[j:j + 50_000]) for j in range(0, len(g), 50_000)])
+    pairs = pairwise({"frag": tmp_path / "frag.fa", "whole": tmp_path / "whole.fa"}, min_ani=95, min_af=25,
+                     genome_ani_src=GENOME_ANI_SRC, log=lambda *_: None)
+    assert [p[:2] for p in pairs] == [("whole", "frag")], pairs
+
+
 def test_dereplicate_without_genome_ani(pilot, monkeypatch):
     import mag_submit.derep as d
     monkeypatch.setattr(d, "import_genome_ani", lambda src=None: None)
