@@ -96,6 +96,7 @@ def cmd_check(cfg: Config, a) -> int:
         notes.append("WARNING: [qc] diamond_db not set; the eukaryote check will run without taxon votes")
     if not q["taxdump"] and not q["lineages"] and q["diamond_db"]:
         problems.append("[qc] needs taxdump or lineages to read DIAMOND hits")
+    _check_markers(cfg, notes, problems)
     hcfg = cfg.raw["host"]
     used = set(hcfg["default"])
     for table in ("by_habitat", "by_job"):
@@ -138,6 +139,58 @@ def cmd_check(cfg: Config, a) -> int:
         print("  PROBLEM: " + p)
     print("ok" if not problems else f"{len(problems)} problem(s)")
     return 0 if not problems else 1
+
+
+def _check_markers(cfg: Config, notes: list, problems: list) -> None:
+    """The completeness scanner: without it every bin is graded 'unscored'."""
+    if not cfg.has_command("markers"):
+        notes.append("WARNING: no [commands] markers; completeness is not measured and every bin is 'unscored'")
+        return
+    cmd = cfg.raw["commands"]["markers"]
+    if "scan-markers" not in cmd:
+        if cfg.raw["qc"]["markers_format"] == "busco":
+            notes.append("WARNING: [commands] markers is not euk_qc scan-markers but [qc] markers_format is "
+                         "\"busco\" (the default); set markers_format = \"generic\" if it writes "
+                         "marker<TAB>contig<TAB>start<TAB>end")
+        return
+    if cfg.raw["qc"]["markers_format"] != "busco":
+        notes.append("WARNING: [qc] markers_format should be \"busco\" with euk_qc scan-markers "
+                     "(the runner reads its tables as busco anyway)")
+    lineages, scanner, i = [], None, 0
+    while i < len(cmd):
+        if cmd[i] == "--lineage":
+            i += 1
+            while i < len(cmd) and not str(cmd[i]).startswith("--"):
+                lineages.append(str(cmd[i]))
+                i += 1
+            continue
+        if cmd[i] == "--scanner" and i + 1 < len(cmd):
+            scanner = str(cmd[i + 1])
+        i += 1
+    for lin in lineages:
+        d = Path(lin)
+        hmms = d / "hmms" if (d / "hmms").is_dir() else d
+        n = len(list(hmms.glob("*.hmm"))) + len(list(hmms.glob("*.hmm.gz"))) if hmms.is_dir() else 0
+        if not n:
+            problems.append(f"[commands] markers: lineage set {lin} has no hmms\\*.hmm")
+        elif not (hmms.parent / "scores_cutoff").is_file():
+            problems.append(f"[commands] markers: lineage set {lin} has no scores_cutoff")
+        else:
+            kept = " (bacteria_blind.txt kept list)" if (hmms.parent / "bacteria_blind.txt").is_file() else ""
+            notes.append(f"marker set {hmms.parent.name}: {n} profiles{kept}")
+    scanner = scanner or cfg.env_for("qc").get("BM_BM_SCG_M4") or os.environ.get("BM_BM_SCG_M4") or "bm-scg"
+    hit = _which(scanner)
+    (notes if hit else problems).append(f"marker scanner bm-scg: {hit or 'NOT FOUND: ' + scanner}")
+    env = dict(os.environ)
+    env.update(cfg.env_for("qc"))
+    try:
+        r = subprocess.run([cfg.tool("python"), "-c", "import pyhmmer"], env=env, capture_output=True, text=True)
+    except OSError as exc:
+        problems.append(f"python {cfg.tool('python')}: cannot run ({exc})")
+        return
+    notes.append("pyhmmer: ok, scanner hits are confirmed with HMMER" if r.returncode == 0 else
+                 "WARNING: pyhmmer not installed (pip install pyhmmer); scanner hits are not confirmed "
+                 "with HMMER, so duplication may read a little high")
 
 
 def cmd_plan(cfg: Config, a) -> int:

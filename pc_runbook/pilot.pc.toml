@@ -1,0 +1,130 @@
+# Settings for the algae pilot runner on Dan's PC (AMDTRPC). pc_runbook\run_pc.ps1 copies this to
+# pilot_runner\pilot.toml the first time; edit pilot.toml after that, not this file.
+# Paths are the PC's real ones as of 2026-12-13.
+# Single quotes ('C:\like\this') keep Windows backslashes as they are.
+# Anything left out takes the default listed in src/pilot_runner/config.py.
+
+[paths]
+shortlist = 'C:\LLM Projects\Algae_ID\Algae\research\pilot-shortlist\algae_pilot_shortlist.csv'
+work = 'C:\AlgaePilot\scratch'          # NVMe: FASTQ, graph and intermediate files of the current jobs
+data = 'D:\Algae_Data\pilot'            # hard disk: .sra cache, results, state, logs, pilot_summary.tsv
+euk_qc_src = 'C:\LLM Projects\Algae_ID\Algae\euk_qc\src'
+markers_src = 'C:\LLM Projects\Algae_ID\Algae\marker_placement\src'
+host_filter_src = 'C:\LLM Projects\Algae_ID\Algae\host_filter\src'
+
+[run]
+cap_gbp = 10              # read cap per job; plan section 7 risk 2: lower to 6-8 if phase 0 says so
+threads = 24              # phase 0 timing (16, 24, 48) decides this
+max_ram_gb = 46
+fetch_ahead = 1           # download the next job while this one assembles
+keep_sra = true           # keep downloaded .sra files on D: (small runs only; big runs are streamed)
+keep_fastq = false
+keep_graph = false        # true copies each assembly graph to D: (large)
+skip_single_end = true    # one shortlist run is single-end; bm-graph's single-end input is untested
+stop_after_same_failures = 3  # stop the batch when this many jobs in a row fail at the same step
+keep_failed_work = false  # true: never delete a failed job's graph and bins, even when the NVMe is short
+include_slices = []       # e.g. ["E", "A"] for the positive controls and coverage-ready runs
+
+[network]
+retries = 4
+offline_wait_hours = 12   # Wi-Fi drops are waited out this long before a job is marked failed
+
+[timeouts_hours]
+assemble = 36
+bin = 24
+
+[tools]
+# Full paths, or names on PATH. Avoid spaces in the folder of the sra-tools and BLAST programs.
+prefetch = 'C:\bio\bin\prefetch.exe'                   # run_pc.ps1 step tools
+fasterq_dump = 'C:\bio\bin\fasterq-dump.exe'
+fastq_dump = 'C:\bio\bin\fastq-dump.exe'
+bm_graph = 'C:\LLM Projects\Algae_ID\mag-research\crates\bm-graph\target\release\bm-graph.exe'
+diamond = 'C:\bio\bin\diamond.exe'
+python = ''               # '' = the Python running the runner (run_pc.ps1 uses the solver's .venv)
+
+[env]
+# Read by every tool. The solver needs these (see python/opus_onephase/README.md in the port).
+BM_BM_SCG_M4 = 'C:\LLM Projects\Algae_ID\mag-research\crates\bm-scg-m4\target\release\bm-scg.exe'
+BM_ONEPHASE_LIB = 'C:\LLM Projects\Algae_ID\mag-research\crates\bm-onephase\target\release\bm_onephase.dll'   # ABI 9 after package 4
+BM_SCG_PFAM_HMM = 'D:\Algae_Data\markers\pfam_prok.hmm.gz'      # the files the solver tests use
+BM_SCG_TIGR_HMM = 'D:\Algae_Data\markers\tigrfam_prok.hmm.gz'
+BM_SCRATCH_DIR = 'C:\AlgaePilot\solver_scratch'
+PYTHONIOENCODING = 'utf-8'
+
+[stage_env.bin]
+PYTHONPATH = 'C:\LLM Projects\Algae_ID\mag-research\python'
+
+[commands]
+# One list item per argument. {out} is always the step's own output folder.
+# The solver with the algae profile. --algae turns on the eukaryote rejoin, which refuses to start without
+# euk_busco_dirs; euk_markers is set explicitly so the package 4 ceiling gate can confirm a bin.
+# If the package 4 exit test chose 150 Mb, --algae already holds it; 200 Mb is written into --algae by run_pc.ps1.
+bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{out}", "--no-uemb", "--algae",
+       "--set", "euk_markers=true",
+       "--set", "euk_busco_dirs=D:/Algae_Data/busco/x_eukaryota/eukaryota_odb12.2,D:/Algae_Data/busco/x_chlorophyta/chlorophyta_odb12.2,D:/Algae_Data/busco/x_stramenopiles/stramenopiles_odb12.2"]
+# Optional extra inputs for the eukaryote check. Each must write its result to {out}.
+# {query} is all candidate bins in one FASTA; {bins_dir} holds them one file per bin.
+# tiara = ['C:\envs\tiara\Scripts\tiara.exe', "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
+# Completeness and duplication (euk_qc scan-markers, PR 17): the bm-scg-m4 scanner from [env] BM_BM_SCG_M4 over
+# the BUSCO odb12 lineage sets already on D:. Not eukaryota_odb12: the solver bins with it. Without this every bin
+# is "unscored" and every control fails. pyhmmer in the solver's .venv confirms hits (run_pc.ps1 step pydeps).
+markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "--out", "{out}", "--threads", "{threads}",
+           "--lineage", 'D:\Algae_Data\busco\x_chlorophyta\chlorophyta_odb12.2', 'D:\Algae_Data\busco\x_stramenopiles\stramenopiles_odb12.2']
+
+[qc]
+min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)
+# These three come from one build: euk_qc\scripts\build_qc_db.ps1 (PR 19; run_pc.ps1 step qc-db)
+diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'
+taxdump = 'D:\Algae_Data\db\taxdump'
+organelle_subjects = 'D:\Algae_Data\db\organelle_subjects.tsv'
+markers_format = "busco"  # what euk_qc scan-markers writes
+euk_qc_config = ''        # optional params.json for euk_qc thresholds
+place_tiers = ["HQ", "MQ", "LQ", "unscored"]
+
+[host]
+# Host-genome screen before the eukaryote check (host_filter, see host_filter/README.md).
+# Contigs of a job's bins that match one of its hosts are removed as host DNA. Leave
+# [host.sketches] empty to skip the screen (host DNA is then caught only by protein votes).
+# host_filter\hosts\prepare_hosts.py (PR 15; run_pc.ps1 step host-sketches) rewrites the four [host] tables
+# below itself, with a .bak backup. Do not edit them by hand.
+default = ["human"]
+min_containment = 0.3     # share of a contig's sampled 21-mers in one host genome
+min_hits = 3              # these two override host_kmer_* in euk_qc_config
+
+[host.sketches]
+human = 'D:\Algae_Data\db\host\human.hsk'
+# acropora = 'D:\Algae_Data\db\host\acropora.hsk'
+
+[host.by_habitat]
+# shortlist habitat column -> extra hosts, e.g.
+# symbiont_host = ["acropora"]
+
+[host.by_job]
+# job name (accession, or co_<set name>) -> extra hosts, e.g.
+# SRR12345678 = ["acropora"]
+
+[place]
+refs = 'D:\Algae_Data\db\marker_refs'                    # run_pc.ps1 steps pr2-refs and rbcl-*
+tool_dir = 'C:\bio\bin'                                  # blastn, makeblastdb, FastTree.exe; MAFFT is on PATH
+tree = "fasttree"
+
+[report]
+# The results report (python -m pilot_runner report) is refreshed after every job.
+novelty_thresholds = ''   # '' = algae_markers' own defaults; or the calibrated file, e.g.
+                          # 'C:\LLM Projects\Algae_ID\marker_placement\calibration\thresholds.json'
+count_tiers = ["HQ", "MQ"]  # tiers counted as genomes in the headline numbers
+out = ''                  # '' = <data>\report
+controls_file = ''        # '' = the expected values in controls.py; or a JSON of overrides (CONTROLS.md)
+
+# Co-assembly sets from the shortlist README. The read cap is shared equally between the runs.
+[[coassembly]]
+name = "PRJNA1233604_hotspring"
+runs = ["SRR32674778", "SRR32674777", "SRR32674780"]
+
+[[coassembly]]
+name = "PRJNA530373_river"
+runs = ["SRR31615982", "SRR31615984", "SRR31615985", "SRR31615986"]
+
+[[coassembly]]
+name = "PRJNA1403615_hypersaline"
+runs = ["SRR37523376", "SRR37523348", "SRR37523393"]

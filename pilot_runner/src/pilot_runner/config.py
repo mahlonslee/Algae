@@ -97,7 +97,7 @@ DEFAULTS: dict = {
         "lineages": "",
         "organelle_subjects": "",
         "marker_list": "",
-        "markers_format": "generic",
+        "markers_format": "busco",    # euk_qc scan-markers writes BUSCO-style tables; "generic" for marker<TAB>contig lists
         "euk_qc_config": "",
         "extra_args": [],
         "place_tiers": ["HQ", "MQ", "LQ", "unscored"],

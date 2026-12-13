@@ -440,7 +440,14 @@ def stage_qc(ctx: Context, out: Path) -> dict:
                 raise StageError(f"commands.{name} must write its result to {{out}} ({dst})")
             args += [flag, str(dst)]
     if cfg.has_command("markers"):
-        args += ["--markers-format", q["markers_format"]]
+        fmt = q["markers_format"]
+        if fmt == "generic" and (out / "markers.out" / "lineages.tsv").is_file():
+            # euk_qc scan-markers writes BUSCO-style tables; read as generic they would
+            # silently score nothing (an older pilot.toml may still say generic).
+            log.warning("%s: [qc] markers_format is 'generic' but the markers command is euk_qc "
+                        "scan-markers; reading its tables as 'busco'", ctx.job.name)
+            fmt = "busco"
+        args += ["--markers-format", fmt]
         if q["marker_list"]:
             args += ["--marker-list", q["marker_list"]]
     for key, flag in (("taxdump", "--taxdump"), ("lineages", "--lineages"),
