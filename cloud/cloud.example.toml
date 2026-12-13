@@ -1,0 +1,52 @@
+# Settings for the runner on a rented Linux machine that only downloads and assembles
+# (python -m pilot_runner run --until assemble). setup_cloud.sh copies this to cloud.toml and
+# fills in the paths. Everything after assembly runs on the PC, so no databases are named here.
+#
+# These must match the PC's pilot.toml, or import-graphs refuses the graph:
+#   [run] cap_gbp, and the [[coassembly]] sets (same names, same runs, same order).
+
+[paths]
+shortlist = '/work/Algae/research/pilot-shortlist/algae_pilot_shortlist.csv'
+work = '/scratch/work'            # fast local disk: FASTQ and the assembly in progress
+data = '/scratch/data'            # state, logs, .sra cache, and the exported graphs under data/graphs
+
+[run]
+cap_gbp = 10                      # must equal the PC's
+threads = 32                      # setup_cloud.sh sets this to the machine's core count
+max_ram_gb = 46                   # the PC's value, so cloud and PC assemblies are made the same way;
+                                  # raise only for jobs the PC could not assemble (see cloud/README.md)
+fetch_ahead = 1
+keep_sra = false                  # nothing is reused on a machine that is thrown away
+keep_fastq = false
+prevent_sleep = false
+skip_single_end = true
+stop_after_same_failures = 3
+
+[network]
+retries = 4
+offline_wait_hours = 1
+
+[timeouts_hours]
+assemble = 24
+
+[tools]
+prefetch = 'prefetch'
+fasterq_dump = 'fasterq-dump'
+fastq_dump = 'fastq-dump'
+bm_graph = '/work/Algae/mag-research-algae/crates/bm-graph/target/release/bm-graph'
+
+[report]
+after_each_job = false            # the results report is the PC's job
+
+# Co-assembly sets: keep identical to pc_runbook/pilot.pc.toml.
+[[coassembly]]
+name = "PRJNA1233604_hotspring"
+runs = ["SRR32674778", "SRR32674777", "SRR32674780"]
+
+[[coassembly]]
+name = "PRJNA530373_river"
+runs = ["SRR31615982", "SRR31615984", "SRR31615985", "SRR31615986"]
+
+[[coassembly]]
+name = "PRJNA1403615_hypersaline"
+runs = ["SRR37523376", "SRR37523348", "SRR37523393"]

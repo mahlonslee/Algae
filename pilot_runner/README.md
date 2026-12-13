@@ -64,6 +64,8 @@ python -m pilot_runner run --config pilot.toml --retry-failed
 python -m pilot_runner ani --config pilot.toml                          # genome ANI for finished jobs that lack it (--redo: all again)
 ```
 
+**Assembling on another machine.** `python -m pilot_runner run --config cloud.toml --until assemble` downloads and assembles each selected job, exports its graph to `<data>\graphs\<job>\` (or `--export DIR`) with a `graph.json` manifest (runs, read cap, timings, peak memory, SHA-256 of every file) and frees the scratch; nothing after assembly runs. On the PC, `python -m pilot_runner import-graphs --config pilot.toml --from DIR` checks each graph against its manifest, refuses one that is incomplete, damaged, made from other runs or under another read cap (`--force` overrides the last, and replaces a graph already made here), copies it to the job's results folder and marks download and assembly done; `run` then starts those jobs at binning. Run it with the runner stopped. [`cloud/`](../cloud/README.md) has the scripts for a rented Linux machine.
+
 To start again automatically after a restart, `python -m pilot_runner autostart --config pilot.toml` prints a one-line `schtasks` command that starts the runner when you log on. It only prints it; nothing is changed until you run that line.
 
 ## Where things go
