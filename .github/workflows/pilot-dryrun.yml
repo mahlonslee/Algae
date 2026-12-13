@@ -59,15 +59,16 @@ jobs:
       - name: Install MAFFT
         run: |
           $ErrorActionPreference = "Stop"; Set-Location C:\bio\dl
-          $page = curl.exe -fsSL https://mafft.cbrc.jp/alignment/software/windows.html | Out-String
-          ($page -split "`n") | Where-Object { $_ -match 'zip|win64|signed' } | Select-Object -First 30 | ForEach-Object { Write-Host "page: $_" }
-          $links = [regex]::Matches($page, '(?i)href\s*=\s*["'']?([^"''\s>]*\.zip)') | ForEach-Object { $_.Groups[1].Value }
-          Write-Host "zip links on the page: $($links -join ', ')"
-          $zip = $links | Where-Object { $_ -match 'win64' } | Select-Object -First 1
-          if (-not $zip) { throw "no win64 MAFFT zip linked from windows.html" }
-          $url = ([System.Uri]::new([System.Uri]"https://mafft.cbrc.jp/alignment/software/windows.html", $zip)).AbsoluteUri
-          Write-Host "MAFFT: $url"
-          curl.exe -fsSL -o mafft.zip $url
+          $page = curl.exe -sSL https://mafft.cbrc.jp/alignment/software/windows.html | Out-String
+          Write-Host "windows.html: $($page.Length) characters"
+          $found = [regex]::Matches($page, 'mafft-[0-9.]+-win64[A-Za-z0-9.-]*\.zip') | ForEach-Object { $_.Value }
+          $cands = @($found) + @("mafft-7.526-win64-signed.zip", "mafft-7.525-win64-signed.zip", "mafft-7.520-win64-signed.zip")
+          $ok = $false
+          foreach ($z in $cands) {
+            curl.exe -fsSL -o mafft.zip "https://mafft.cbrc.jp/alignment/software/$z"
+            if ($LASTEXITCODE -eq 0) { Write-Host "MAFFT: $z"; $ok = $true; break }
+          }
+          if (-not $ok) { throw "could not download MAFFT for Windows (tried $($cands -join ', '))" }
           New-Item -ItemType Directory -Force C:\bio\mafft | Out-Null
           tar -xf mafft.zip -C C:\bio\mafft
           $m = Get-ChildItem C:\bio\mafft -Recurse -Filter mafft.bat | Select-Object -First 1
