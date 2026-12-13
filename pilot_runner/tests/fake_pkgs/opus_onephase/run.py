@@ -5,11 +5,27 @@ from pathlib import Path
 a = sys.argv[1:]
 tier, out = Path(a[a.index("--tier") + 1]), Path(a[a.index("--out") + 1])
 state = Path(os.environ["FAKE_STATE"])
-cnt = state / "solver.count"
-n = int(cnt.read_text()) + 1 if cnt.exists() else 1
-cnt.write_text(str(n))
-with open(state / "calls.jsonl", "a") as fh:
-    fh.write(json.dumps({"tool": "solver", "args": a, "n": n}) + "\n")
+# Same lock as fake_tools/fake_tool.py: downloads for the next sample run while
+# the solver does, and unlocked appends to the shared call log can tear on Windows.
+lock = state / "calls.lock"
+deadline = time.monotonic() + 30
+while True:
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        break
+    except (FileExistsError, PermissionError):
+        if time.monotonic() > deadline:
+            raise
+        time.sleep(0.01)
+try:
+    cnt = state / "solver.count"
+    n = int(cnt.read_text()) + 1 if cnt.exists() else 1
+    cnt.write_text(str(n))
+    with open(state / "calls.jsonl", "a") as fh:
+        fh.write(json.dumps({"tool": "solver", "args": a, "n": n}) + "\n")
+finally:
+    os.close(fd)
+    os.unlink(lock)
 fails = dict(x.split(":") for x in filter(None, os.environ.get("FAKE_FAIL", "").split(",")))
 sleeps = dict(x.split(":") for x in filter(None, os.environ.get("FAKE_SLEEP", "").split(",")))
 if "solver" in sleeps:
