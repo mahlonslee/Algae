@@ -1,0 +1,436 @@
+"""The reference catalog: which published algal genomes to compare bins with, and
+getting them into the database.
+
+* `catalog` asks NCBI Datasets (REST API v2, no extra program needed) for every
+  genome assembly under a list of algal groups, and picks one assembly per species:
+  RefSeq reference or representative first, then the most complete assembly
+  level, then the longest contig N50. Unnamed isolates ("Chlorella sp. A99") are
+  each kept, since they may be different species.
+* `fetch` downloads each chosen genome (NCBI Datasets zip, genomic FASTA only),
+  sketches it and deletes the download, several at a time. It can be stopped and
+  started again: genomes already sketched are skipped, and a failed download is
+  tried again next time.
+* `add` sketches local FASTA files: genomes that are not in NCBI, such as JGI
+  PhycoCosm assemblies or the Tara Oceans eukaryotic MAGs.
+
+NCBI cannot be reached from the cloud build machine, so the NCBI part is covered
+by tests against a stand-in server that answers like the API.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures as cf
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from .db import read_tsv, safe_name, sketch_dir, sketch_path, write_tsv
+from .kmers import DEFAULT_K, DEFAULT_SCALED, Sketch, is_fasta_name, sketch_fasta
+
+API = "https://api.ncbi.nlm.nih.gov/datasets/v2"
+
+# Photosynthetic eukaryote lineages, most specific first: a genome found under two of
+# them (a diatom is also an ochrophyte) gets the first group's name.
+DEFAULT_TAXA = [
+    "Chlorophyta", "Prasinodermophyta",
+    "Zygnematophyceae", "Charophyceae", "Coleochaetophyceae", "Klebsormidiophyceae",
+    "Chlorokybophyceae", "Mesostigmatophyceae",
+    "Rhodophyta", "Glaucocystophyceae",
+    "Bacillariophyta", "Eustigmatophyceae", "Ochrophyta",
+    "Haptophyta", "Cryptophyceae", "Dinophyceae",
+    "Euglenida", "Chlorarachniophyceae",
+]
+
+CATALOG_COLUMNS = ["id", "organism", "taxid", "group", "level", "refseq_category", "bp", "contig_n50",
+                   "release_date", "assembly_name", "atypical", "source", "species_key", "chosen"]
+LEVELS = {"Complete Genome": 4, "Chromosome": 3, "Scaffold": 2, "Contig": 1}
+REFSEQ_CATEGORY = {"reference genome": 2, "representative genome": 1}
+_CAMEL = re.compile(r"(?<!^)(?=[A-Z])")
+UNNAMED = {"sp.", "sp", "spp.", "cf.", "aff.", "nr.", "gen.", "uncultured", "environmental"}
+
+
+class FetchError(RuntimeError):
+    pass
+
+
+def snake(obj):
+    """NCBI's JSON uses camelCase in some clients and snake_case in others: accept both."""
+    if isinstance(obj, dict):
+        return {_CAMEL.sub("_", k).lower(): snake(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [snake(v) for v in obj]
+    return obj
+
+
+def _headers(api_key: str | None) -> dict:
+    h = {"Accept": "application/json", "User-Agent": "genome_ani/0.1 (algal genome catalog)"}
+    if api_key:
+        h["api-key"] = api_key
+    return h
+
+
+def _get_json(url: str, api_key: str | None, retries: int = 4, timeout: float = 120) -> dict:
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=_headers(api_key))
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return {}
+            if exc.code not in (429, 500, 502, 503, 504):
+                raise FetchError(f"{url}: HTTP {exc.code}") from None
+            last = exc
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            last = exc
+        time.sleep(min(60, 2 ** attempt))
+    raise FetchError(f"{url}: {last}")
+
+
+def species_key(organism: str, strain: str = "") -> str:
+    """The species an assembly belongs to: "Genus species" for a named species; the whole
+    name (and strain) for an unnamed isolate, which may be a species of its own."""
+    words = organism.split()
+    if len(words) >= 2 and words[0].lower() not in UNNAMED and words[1].lower() not in UNNAMED \
+            and words[1][:1].islower():
+        return f"{words[0]} {words[1]}"
+    return " ".join(organism.split() + ([strain] if strain and strain not in organism else []))
+
+
+def report_row(rep: dict, group: str) -> dict:
+    rep = snake(rep)
+    info = rep.get("assembly_info") or {}
+    stats = rep.get("assembly_stats") or {}
+    org = rep.get("organism") or {}
+    infra = org.get("infraspecific_names") or {}
+    strain = infra.get("strain") or infra.get("isolate") or ""
+    name = org.get("organism_name") or ""
+    acc = rep.get("current_accession") or rep.get("accession") or ""
+    atyp = (info.get("atypical") or {}).get("is_atypical")
+    return {
+        "id": acc, "organism": name, "taxid": org.get("tax_id", ""), "group": group,
+        "level": info.get("assembly_level", ""), "refseq_category": info.get("refseq_category", ""),
+        "bp": int(float(stats.get("total_sequence_length") or 0)),
+        "contig_n50": int(float(stats.get("contig_n50") or 0)),
+        "release_date": info.get("release_date", ""), "assembly_name": info.get("assembly_name", ""),
+        "atypical": "yes" if atyp else "",
+        "source": "NCBI " + ("RefSeq" if acc.startswith("GCF_") else "GenBank"),
+        "species_key": species_key(name, strain),
+        "_paired": ((info.get("paired_assembly") or {}).get("accession") or ""),
+    }
+
+
+def query_taxon(taxon: str, api_key: str | None = None, api: str = API, exclude_atypical: bool = False,
+                page_size: int = 1000, progress=None) -> list[dict]:
+    """Every assembly report under one taxon (name or taxid)."""
+    out, token = [], ""
+    while True:
+        q = {"filters.assembly_source": "all", "page_size": str(page_size)}
+        if exclude_atypical:
+            q["filters.exclude_atypical"] = "true"
+        if token:
+            q["page_token"] = token
+        url = f"{api}/genome/taxon/{urllib.parse.quote(taxon, safe='')}/dataset_report?" + urllib.parse.urlencode(q)
+        data = snake(_get_json(url, api_key))
+        reps = data.get("reports") or []
+        out.extend(reps)
+        if progress:
+            progress(taxon, len(out), data.get("total_count"))
+        token = data.get("next_page_token") or ""
+        if not token or not reps:
+            return out
+        time.sleep(0.25 if api_key else 0.4)   # NCBI: 10 requests a second with a key, 5 without
+
+
+def _rank(r: dict) -> tuple:
+    return (REFSEQ_CATEGORY.get(r["refseq_category"], 0), r["id"].startswith("GCF_"),
+            LEVELS.get(r["level"], 0), r["contig_n50"], r["release_date"], r["id"])
+
+
+def choose(rows: list[dict], *, per_species: bool = True, max_gb: float = 0.0) -> list[dict]:
+    """Mark the assemblies to download (chosen = yes); returns the chosen ones."""
+    have = {r["id"] for r in rows}
+    seen = set()
+    uniq = []
+    for r in rows:
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        # a GenBank assembly whose RefSeq copy is also listed: the same sequence
+        if r["id"].startswith("GCA_") and r.get("_paired", "").startswith("GCF_") and r["_paired"] in have:
+            r["chosen"] = "no: RefSeq copy listed"
+            continue
+        if max_gb and r["bp"] > max_gb * 1e9:
+            r["chosen"] = f"no: larger than {max_gb:g} Gb"
+            continue
+        uniq.append(r)
+    if not per_species:
+        for r in uniq:
+            r["chosen"] = "yes"
+        return uniq
+    best: dict[str, dict] = {}
+    for r in uniq:
+        k = r["species_key"].lower()
+        if k not in best or _rank(r) > _rank(best[k]):
+            best[k] = r
+    keep = {id(r) for r in best.values()}
+    for r in uniq:
+        r["chosen"] = "yes" if id(r) in keep else f"no: another assembly of {r['species_key']}"
+    return [r for r in uniq if id(r) in keep]
+
+
+def build_catalog(db: Path, taxa: list[str], *, api_key: str | None = None, api: str = API,
+                  per_species: bool = True, exclude_atypical: bool = False, max_gb: float = 0.0,
+                  progress=None) -> dict:
+    db = Path(db)
+    db.mkdir(parents=True, exist_ok=True)
+    rows, by_taxon, missing = [], {}, []
+    seen = set()
+    for t in taxa:
+        reps = query_taxon(t, api_key, api, exclude_atypical, progress=progress)
+        if not reps:
+            missing.append(t)
+        n = 0
+        for rep in reps:
+            r = report_row(rep, t)
+            if r["id"] and r["id"] not in seen:   # first (most specific) group wins
+                seen.add(r["id"])
+                rows.append(r)
+                n += 1
+        by_taxon[t] = n
+    chosen = choose(rows, per_species=per_species, max_gb=max_gb)
+    chosen.sort(key=lambda r: (r["group"], r["organism"], r["id"]))
+    rows.sort(key=lambda r: (r["group"], r["organism"], r["id"]))
+    write_tsv(db / "catalog_all.tsv", CATALOG_COLUMNS, rows)
+    write_tsv(db / "catalog.tsv", CATALOG_COLUMNS, chosen)
+    groups: dict[str, list] = {}
+    for r in chosen:
+        g = groups.setdefault(r["group"], [0, 0])
+        g[0] += 1
+        g[1] += r["bp"]
+    summary = {"assemblies": len(rows), "chosen": len(chosen), "chosen_gb": round(sum(r["bp"] for r in chosen) / 1e9, 2),
+               "by_taxon": by_taxon, "taxa_not_found": missing,
+               "groups": {g: {"genomes": v[0], "gb": round(v[1] / 1e9, 2)} for g, v in sorted(groups.items())}}
+    (db / "catalog.json").write_text(json.dumps({**summary, "taxa": taxa, "per_species": per_species,
+                                                 "created": time.strftime("%Y-%m-%d %H:%M:%S")}, indent=1),
+                                     encoding="utf-8")
+    return summary
+
+
+# --------------------------------------------------------------------------- fetch
+
+def download_genome(acc: str, dest: Path, *, api_key: str | None = None, api: str = API,
+                    retries: int = 4, timeout: float = 300) -> Path:
+    """Download one assembly's genomic FASTA as an NCBI Datasets zip to dest."""
+    url = (f"{api}/genome/accession/{urllib.parse.quote(acc, safe='')}/download?"
+           + urllib.parse.urlencode({"include_annotation_type": "GENOME_FASTA"}))
+    part = dest.with_name(dest.name + ".part")
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers={**_headers(api_key), "Accept": "application/zip"})
+            with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as fh:
+                shutil.copyfileobj(r, fh, 1 << 20)
+            if not zipfile.is_zipfile(part):
+                raise FetchError(f"{acc}: the download is not a zip file")
+            with zipfile.ZipFile(part) as zf:
+                if not any(is_fasta_name(i.filename) for i in zf.infolist()):
+                    raise FetchError(f"{acc}: no genome FASTA in the download (suppressed or withdrawn?)")
+            os.replace(part, dest)
+            return dest
+        except urllib.error.HTTPError as exc:
+            last = exc
+            if exc.code not in (429, 500, 502, 503, 504):
+                break
+        except FetchError as exc:
+            last = exc
+            break
+        except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile) as exc:
+            last = exc
+        time.sleep(min(120, 5 * 2 ** attempt))
+    try:
+        part.unlink()
+    except OSError:
+        pass
+    raise FetchError(f"{acc}: download failed: {last}")
+
+
+def _sketch_job(task):
+    src, out, name, k, scaled, meta = task
+    sk = sketch_fasta(src, name, k=k, scaled=scaled, meta=meta)
+    sk.write(out)
+    return name, sk.meta.get("bp", 0), len(sk)
+
+
+def _pool_size(threads: int) -> int:
+    threads = max(1, int(threads))
+    return min(threads, 60) if sys.platform == "win32" else threads
+
+
+def _meta(row: dict) -> dict:
+    return {k: row.get(k, "") for k in ("organism", "taxid", "group", "level", "source", "assembly_name",
+                                        "refseq_category", "release_date")}
+
+
+def fetch(db: Path, *, threads: int = 4, downloads: int = 3, api_key: str | None = None, api: str = API,
+          k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED, keep_downloads: Path | None = None,
+          limit: int = 0, log=print) -> dict:
+    """Download and sketch every genome of catalog.tsv not sketched yet."""
+    db = Path(db)
+    rows = read_tsv(db / "catalog.tsv")
+    sketch_dir(db).mkdir(parents=True, exist_ok=True)
+    dl_dir = Path(keep_downloads) if keep_downloads else db / "downloads"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    todo = [r for r in rows if not sketch_path(db, r["id"]).exists()]
+    n_todo = len(todo)
+    if limit:
+        todo = todo[:limit]
+    done, failed = 0, []
+    t0 = time.time()
+    log(f"{len(rows)} genomes in the catalog, {len(rows) - n_todo} already sketched, "
+        f"{len(todo)} to fetch now ({sum(int(float(r.get('bp') or 0)) for r in todo) / 1e9:.1f} Gb)")
+    if not todo:
+        return {"fetched": 0, "failed": []}
+    import multiprocessing as mp
+    with cf.ThreadPoolExecutor(max(1, downloads)) as dl, \
+            cf.ProcessPoolExecutor(_pool_size(threads), mp_context=mp.get_context("spawn")) as pool:
+        queue = list(todo)
+        dls: dict = {}
+        sks: dict = {}
+        while queue or dls or sks:
+            # keep at most `downloads` downloads and a few finished downloads waiting per worker
+            while queue and len(dls) < max(1, downloads) and len(dls) + len(sks) < _pool_size(threads) + downloads:
+                r = queue.pop(0)
+                dest = dl_dir / (safe_name(r["id"]) + ".zip")
+                if dest.exists() and zipfile.is_zipfile(dest):
+                    f = cf.Future()
+                    f.set_result(dest)
+                else:
+                    f = dl.submit(download_genome, r["id"], dest, api_key=api_key, api=api)
+                dls[f] = r
+            wait = list(dls) + list(sks)
+            finished, _ = cf.wait(wait, return_when=cf.FIRST_COMPLETED)
+            for f in finished:
+                if f in dls:
+                    r = dls.pop(f)
+                    try:
+                        path = f.result()
+                    except Exception as exc:
+                        failed.append({"id": r["id"], "organism": r["organism"], "step": "download", "error": str(exc)})
+                        log(f"  FAILED download {r['id']} {r['organism']}: {exc}")
+                        continue
+                    task = (path, sketch_path(db, r["id"]), r["id"], k, scaled,
+                            _meta(r) | {"bp_catalog": r.get("bp", "")})
+                    sks[pool.submit(_sketch_job, task)] = (r, path)
+                else:
+                    r, path = sks.pop(f)
+                    try:
+                        _, bp, n = f.result()
+                    except Exception as exc:
+                        failed.append({"id": r["id"], "organism": r["organism"], "step": "sketch", "error": str(exc)})
+                        log(f"  FAILED sketch {r['id']} {r['organism']}: {exc}")
+                        _remove(path, keep_downloads)   # a broken zip is downloaded again next time
+                        continue
+                    done += 1
+                    if not keep_downloads:
+                        _remove(path, None)
+                    el = time.time() - t0
+                    log(f"  {done}/{len(todo)} {r['id']} {r['organism']}: {bp / 1e6:.1f} Mb, {n} k-mers "
+                        f"({el / 60:.0f} min so far)")
+    write_tsv(db / "fetch_failures.tsv", ["id", "organism", "step", "error"], failed)
+    return {"fetched": done, "failed": failed}
+
+
+def _remove(path: Path, keep: Path | None) -> None:
+    if keep:
+        return
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------- add local genomes
+
+def find_fasta(paths) -> list[Path]:
+    out = []
+    for p in paths:
+        p = Path(p)
+        if p.is_dir():
+            out.extend(sorted(f for f in p.iterdir() if f.is_file() and is_fasta_name(f.name)))
+        elif p.is_file():
+            out.append(p)
+        else:
+            raise FileNotFoundError(f"{p} does not exist")
+    return out
+
+
+def add_local(db: Path, fastas: list[Path], *, table: Path | None = None, group: str = "", source: str = "local",
+              threads: int = 4, k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED, replace: bool = False,
+              log=print) -> dict:
+    """Sketch local genome FASTA files (one genome per file) into the database.
+
+    `table` is an optional TSV with columns path (or file), id, organism, group, source;
+    files not in it are named after the file."""
+    db = Path(db)
+    sketch_dir(db).mkdir(parents=True, exist_ok=True)
+    info: dict[str, dict] = {}
+    if table:
+        for r in read_tsv(Path(table)):
+            p = r.get("path") or r.get("file") or ""
+            if p:
+                info[Path(p).name] = r
+    tasks, skipped = [], 0
+    ids = set()
+    for f in fastas:
+        r = info.get(f.name, {})
+        stem = f.name[:-3] if f.name.lower().endswith(".gz") else f.name
+        gid = r.get("id") or stem.rsplit(".", 1)[0]
+        if gid in ids:
+            raise ValueError(f"two genomes named {gid}; give them ids in --table")
+        ids.add(gid)
+        out = sketch_path(db, gid)
+        if out.exists() and not replace:
+            skipped += 1
+            continue
+        meta = {"organism": r.get("organism") or gid, "group": r.get("group") or group,
+                "source": r.get("source") or source, "level": r.get("level", ""), "file": str(f)}
+        tasks.append((f, out, gid, k, scaled, meta))
+    done, failed = 0, []
+    if tasks:
+        import multiprocessing as mp
+        with cf.ProcessPoolExecutor(_pool_size(min(threads, len(tasks))), mp_context=mp.get_context("spawn")) as pool:
+            futs = {pool.submit(_sketch_job, t): t for t in tasks}
+            for f in cf.as_completed(futs):
+                t = futs[f]
+                try:
+                    _, bp, n = f.result()
+                    done += 1
+                    log(f"  {t[2]}: {bp / 1e6:.1f} Mb, {n} k-mers")
+                except Exception as exc:
+                    failed.append({"id": t[2], "file": str(t[0]), "error": str(exc)})
+                    log(f"  FAILED {t[2]} ({t[0]}): {exc}")
+    return {"added": done, "skipped_existing": skipped, "failed": failed}
+
+
+def check_sketches(db: Path) -> list[str]:
+    """Problems with the sketch files (unreadable, mixed k)."""
+    probs, ks = [], set()
+    for f in sorted(sketch_dir(db).glob("*.gsk")):
+        try:
+            h = Sketch.read_header(f)
+            ks.add(h["k"])
+        except Exception as exc:
+            probs.append(f"{f.name}: {exc}")
+    if len(ks) > 1:
+        probs.append(f"sketches with different k: {sorted(ks)}")
+    return probs

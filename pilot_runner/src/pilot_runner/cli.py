@@ -7,6 +7,7 @@
   python -m pilot_runner reset  --config pilot.toml JOB --from STEP   redo a job from a step
   python -m pilot_runner report --config pilot.toml      per-bin and per-sample results and the roll-up
   python -m pilot_runner controls --config pilot.toml    pass/fail for the four positive controls
+  python -m pilot_runner ani    --config pilot.toml      genome ANI check for finished jobs that lack it
   python -m pilot_runner autostart --config pilot.toml   print the command that restarts the runner at log-on
 """
 
@@ -26,7 +27,7 @@ from .jobs import build_jobs, select_jobs
 from .report import write_summary
 from .results import write_report
 from .runner import Runner
-from .stages import fetch_estimate_gb, fetch_mode
+from .stages import fetch_estimate_gb, fetch_mode, run_ani
 from .state import STAGES, StateStore
 from .system import RunnerLock, available_ram_gb, free_gb, network_up
 
@@ -113,9 +114,16 @@ def cmd_check(cfg: Config, a) -> int:
         problems.append(f"[place] refs: {refs} is not a folder")
     if not refs:
         notes.append("WARNING: [place] refs not set; tree placement will be skipped")
+    ani_db = cfg.raw["ani"]["db"]
+    if ani_db and not (Path(ani_db) / "index.json").is_file():
+        problems.append(f"[ani] db: {ani_db} has no index (python -m genome_ani fetch / index)")
+    if not ani_db:
+        notes.append("WARNING: [ani] db not set; no genome-level (ANI) novelty check")
     mods = [("qc", "euk_qc"), ("place", "algae_markers"), ("bin", "opus_onephase")]
     if used:
         mods.insert(1, ("qc", "host_filter"))
+    if ani_db:
+        mods.insert(-1, ("place", "genome_ani"))
     for stage, mod in mods:
         env = dict(os.environ)
         env.update(cfg.env_for(stage))
@@ -226,6 +234,56 @@ def cmd_controls(cfg: Config, a) -> int:
     return {"PASS": 0, "WARN": 0, "FAIL": 1, "NO_CONTROLS": 5}.get(cc["verdict"], 3)
 
 
+def cmd_ani(cfg: Config, a) -> int:
+    """Run the genome ANI check on finished jobs' archived bins (for jobs that finished
+    before [ani] db was set, or again after the catalog grew with --redo)."""
+    if not cfg.raw["ani"]["db"]:
+        print("set [ani] db in the config first (see genome_ani/README.md)", file=sys.stderr)
+        return 2
+    jobs, sel = _jobs(cfg, a)
+    store = StateStore(cfg.state_dir)
+    env = dict(os.environ)
+    env.update(cfg.env_for("place"))
+
+    def run(cmd):
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(((r.stderr or r.stdout).strip().splitlines() or [f"exit code {r.returncode}"])[-1])
+
+    done = failed = skipped = 0
+    for j in sel:
+        st = store.load(j.name)
+        res = cfg.results_dir / j.name
+        qc = res / "qc" / "euk_qc"
+        if st["status"] != "done" or not (qc / "summary.tsv").is_file():
+            continue
+        if (res / "ani" / "ani.tsv").is_file() and not a.redo:
+            skipped += 1
+            continue
+        tmp = res / "ani.partial"
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        try:
+            r = run_ani(cfg, j.name, qc, res / "bins" / "kept_bins", tmp, run, cfg.run["threads"])
+        except Exception as exc:
+            failed += 1
+            print(f"{j.name}: FAILED: {exc}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            continue
+        if (res / "ani").exists():
+            shutil.rmtree(res / "ani")
+        if tmp.exists():
+            tmp.rename(res / "ani")
+        done += 1
+        print(f"{j.name}: {r.get('ani_bins', 0)} bins " + ", ".join(f"{v} {k}" for k, v in
+                                                               sorted((r.get('ani_calls') or {}).items())))
+    print(f"{done} jobs checked, {skipped} already had a result (--redo to run again), {failed} failed")
+    if done:
+        out = write_report(cfg, jobs, store)
+        print(f"report: {out / 'pilot_report.html'}")
+    return 1 if failed else 0
+
+
 def cmd_autostart(cfg: Config, a) -> int:
     py = cfg.tool("python")
     cfgp = Path(cfg.source).resolve() if cfg.source else Path("pilot.toml")
@@ -277,6 +335,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--thresholds", help="novelty thresholds JSON (overrides [report] novelty_thresholds)")
     p.add_argument("--out", help="folder for the report (default [report] out, or <data>/report)")
     p.add_argument("--all", action="store_true", help="list passed checks too")
+    p = sub.add_parser("ani", help="genome ANI check for finished jobs that do not have one yet")
+    common(p)
+    p.add_argument("--redo", action="store_true", help="run it again for jobs that already have a result")
     common(sub.add_parser("autostart", help="print the Task Scheduler command"), selection=False)
     return ap
 
@@ -294,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
             jobs, sel = _jobs(cfg, a)
             return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs).run()
         return {"check": cmd_check, "plan": cmd_plan, "status": cmd_status, "reset": cmd_reset,
-                "report": cmd_report, "controls": cmd_controls,
+                "report": cmd_report, "controls": cmd_controls, "ani": cmd_ani,
                 "autostart": cmd_autostart}[a.cmd](cfg, a)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)

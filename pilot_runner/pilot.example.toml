@@ -9,6 +9,7 @@ data = 'D:\Algae_Data\pilot'            # hard disk: .sra cache, results, state,
 euk_qc_src = 'C:\LLM Projects\Algae_ID\euk_qc\src'              # ADJUST, or leave '' if pip-installed
 markers_src = 'C:\LLM Projects\Algae_ID\marker_placement\src'   # ADJUST, or leave '' if pip-installed
 host_filter_src = 'C:\LLM Projects\Algae_ID\host_filter\src'   # ADJUST, or leave '' if pip-installed
+genome_ani_src = 'C:\LLM Projects\Algae_ID\genome_ani\src'     # ADJUST, or leave '' if pip-installed
 
 [run]
 cap_gbp = 10              # read cap per job; plan section 7 risk 2: lower to 6-8 if phase 0 says so
@@ -94,6 +95,18 @@ min_hits = 3              # these two override host_kmer_* in euk_qc_config
 refs = 'D:\Algae_Data\db\marker_refs'                    # ADJUST: built with python -m algae_markers build-ref
 tool_dir = 'C:\bio\bin'                                  # ADJUST: blastn, makeblastdb, mafft.bat, FastTree.exe
 tree = "fasttree"
+
+[ani]
+# Genome-level novelty check (genome_ani, see genome_ani/README.md): each checked bin against a
+# catalog of published algal genomes; the same species at 95% ANI over 25% of the bin (Xu's rule).
+# Build the catalog once:
+#   python -m genome_ani catalog --db 'D:\Algae_Data\db\genome_ani'
+#   python -m genome_ani fetch --db 'D:\Algae_Data\db\genome_ani' --threads 16
+# Leave db = '' to skip the check. Jobs that finished before it was set: python -m pilot_runner ani
+db = ''                   # e.g. 'D:\Algae_Data\db\genome_ani'
+tiers = ["HQ", "MQ", "LQ"]
+min_ani = 95.0
+min_af = 25.0             # percent of the bin's nuclear contigs
 
 [report]
 # The results report (python -m pilot_runner report) is refreshed after every job.

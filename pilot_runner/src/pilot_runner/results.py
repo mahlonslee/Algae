@@ -302,6 +302,7 @@ class JobOutputs:
     bins: list[dict]
     placements: list[dict]
     loci: list[dict]
+    ani: list[dict] = field(default_factory=list)   # genome_ani's ani.tsv
 
 
 def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutputs:
@@ -309,15 +310,16 @@ def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutput
     since the last reset, so a job being redone does not show the previous run."""
     arch = cfg.results_dir / job_name
     work = cfg.work / job_name if cfg.work else None
-    cands = [("results", arch / "qc" / "euk_qc", arch / "placement")]
+    cands = [("results", arch / "qc" / "euk_qc", arch / "placement", arch / "ani")]
     if work is not None:
-        scratch = ("scratch", work / "qc" / "euk_qc", work / "place" / "markers")
+        scratch = ("scratch", work / "qc" / "euk_qc", work / "place" / "markers", work / "place" / "ani")
         cands = cands + [scratch] if archived else [scratch] + cands
-    for src, qc_dir, pl_dir in cands:
+    for src, qc_dir, pl_dir, ani_dir in cands:
         qc = read_tsv(qc_dir / "summary.tsv")
         bins = read_tsv(pl_dir / "bins.tsv")
         if qc or bins:
-            return JobOutputs(src, qc, bins, read_tsv(pl_dir / "placements.tsv"), read_tsv(pl_dir / "loci.tsv"))
+            return JobOutputs(src, qc, bins, read_tsv(pl_dir / "placements.tsv"), read_tsv(pl_dir / "loci.tsv"),
+                              read_tsv(ani_dir / "ani.tsv"))
     return JobOutputs("", [], [], [], [])
 
 
@@ -346,10 +348,15 @@ HOST_FLAGS = ("host_animal", "host_land_plant", "host_fungus")
 ALGAL_CALLS = ("alga", "algal_lineage_no_plastid", "plastid_bearing_unplaced")   # euk_qc alga_call
 
 
+ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff")
+FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
+
+
 def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[dict],
-            rules: NoveltyRules, circular: bool, count_tiers) -> dict:
+            rules: NoveltyRules, circular: bool, count_tiers, ani: dict | None = None) -> dict:
     qc = qc or {}
     summ = summ or {}
+    ani = ani or {}
     tier = qc.get("tier", "")
     if not qc:
         kind = "organelle_circle" if circular else "not_checked"
@@ -402,6 +409,25 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         call = "organelle:" + call
 
     review = sorted({f for f in p_flags + q_flags for key in REVIEW_FLAGS if key in f})
+    # Genome-level check (genome_ani): a bin at 95% ANI or more over 25% of its nuclear
+    # contigs to a published genome is that species, whatever the markers say (a marker gap
+    # is a gap in the marker references, which lack many sequenced species).
+    ani_call = ani.get("call", "")
+    a_flags = _flags(ani.get("flags", ""), ",")
+    review += [f"ani_{f}" if not f.startswith("ani_") else f for f in a_flags if f in ANI_REVIEW_FLAGS]
+    ani_org = ani.get("best_organism", "")
+    if ani_call == "known_species" and call not in ("rejected", "host", "not_algal"):
+        marker_call = call
+        call, novelty_basis_ani = "known_species", f"genome ANI {ani.get('ani', '')}% to {ani_org or ani.get('best_ref', '')}"
+        if kind == "organelle_circle":
+            call = "organelle:" + call
+        if marker_call.startswith("new_") or marker_call.startswith("organelle:new_"):
+            review.append("ani_same_species_markers_novel")
+        basis = novelty_basis_ani + (f" (markers: {marker_call})" if marker_call not in ("unplaced", "known_species") else "")
+    elif ani_call == "new_species" and novelty == "known_species" and tier in count_tiers:
+        # a related genome exists but below 95%: the 18S may not separate the two species
+        review.append("ani_new_species_markers_known")
+    review = sorted(set(review))
     # A novelty claim needs a named 18S: a plastid-only call is often a reference gap.
     novel = call.startswith("new_") and tier in count_tiers and has_18s
     if call.startswith("new_") and not has_18s:
@@ -414,6 +440,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
             group = group or rules.tax.algal_group([x for x in (lin or "").split(";") if x])
     algal = (call not in ("host", "not_algal", "rejected")
              and (alga in ALGAL_CALLS or plastid_seen or group is not None))
+    first_genome = algal and tier in count_tiers and kind == "nuclear_bin" and ani_call in FIRST_GENOME_CALLS
     expected = (job.info.get("dominant_genus") or "").strip()
     lineages = [summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", ""), qc.get("lineage", "")]
     seen = bool(expected) and any(g in (l or "").replace(";", " ").split()
@@ -451,6 +478,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "plastid_novelty": pla_call, "plastid_novelty_recorded": summ.get("plastid_novelty", ""),
         "plastid_tree": _short((pp or {}).get("tree_lineage", "")),
         "plastid_tree_support": (pp or {}).get("tree_support", ""),
+        "ani_call": ani_call, "ani": ani.get("ani", ""), "ani_af": ani.get("af_query", ""),
+        "ani_ref": ani.get("best_ref", ""), "ani_organism": ani_org, "ani_group": ani.get("best_group", ""),
+        "first_genome": "yes" if first_genome else "",
         "novelty": novelty, "novelty_basis": basis,
         "novelty_source": ",".join(sorted({s for s in (nuc_src, pla_src) if s})),
         "call": call, "algal": "yes" if algal else "", "algal_group": group or "",
@@ -482,10 +512,11 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
         b = locus_bin.get(p.get("locus_id", "")) or p.get("locus_id", "").split(":", 1)[0]
         pls_by.setdefault(b, []).append(p)
     glob = cfg.raw["place"]["circular_glob"]
+    ani_by = {r.get("bin", ""): r for r in out.ani if r.get("bin")}
     rows = []
     for name in list(dict.fromkeys(list(qc_by) + list(bins_by))):
         rows.append(bin_row(job, name, qc_by.get(name), bins_by.get(name), pls_by.get(name, []), rules,
-                            bool(glob) and fnmatch.fnmatch(name, glob), count_tiers))
+                            bool(glob) and fnmatch.fnmatch(name, glob), count_tiers, ani_by.get(name)))
     rows.sort(key=_tier_key)
 
     s = st["stages"]
@@ -508,6 +539,9 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
         "algal_bins": sum(1 for r in nuclear if r["alga_call"] == "alga" and r["tier"] != "rejected"),
         "algal_genomes": sum(1 for r in nuclear if r["tier"] in count_tiers and r["algal"]),
         "novel_candidates": sum(1 for r in rows if r["novel_candidate"]),
+        "ani_checked": sum(1 for r in rows if r["ani_call"]) if out.ani else "",
+        "ani_known_species": sum(1 for r in rows if r["ani_call"] == "known_species") if out.ani else "",
+        "first_genomes": sum(1 for r in rows if r["first_genome"]) if out.ani else "",
         "best_bin": best["bin"] if best else "", "best_tier": best["tier"] if best else "",
         "best_completeness": best["completeness"] if best else "",
         "best_contamination": best["contamination"] if best else "",
@@ -523,7 +557,8 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
 
 SAMPLE_COLUMNS = ["rank", "job", "slice", "habitat", "expected_genus", "status", "failed_step", "error",
                   "bins", "checked", "HQ", "MQ", "LQ", "unscored", "rejected", "organelle_circles",
-                  "algal_bins", "algal_genomes", "novel_candidates", "best_bin", "best_tier", "best_completeness",
+                  "algal_bins", "algal_genomes", "novel_candidates", "ani_checked", "ani_known_species",
+                  "first_genomes", "best_bin", "best_tier", "best_completeness",
                   "best_contamination", "best_taxon", "best_call", "expected_genus_found", "total_h",
                   "peak_ram_gb", "outputs"]
 BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind", "tier", "alga_call",
@@ -533,6 +568,7 @@ BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind
                "nuclear_novelty_recorded", "nuclear_tree", "nuclear_tree_support",
                "plastid_marker", "plastid_taxon", "plastid_identity", "plastid_novelty",
                "plastid_novelty_recorded", "plastid_tree", "plastid_tree_support",
+               "ani_call", "ani", "ani_af", "ani_ref", "ani_organism", "ani_group", "first_genome",
                "novelty", "novelty_basis", "novelty_source", "call", "algal", "algal_group", "novel_candidate",
                "matches_expected_genus", "needs_review", "class", "flags", "reasons"]
 
@@ -585,6 +621,13 @@ def rollup(samples: list[dict], bins: list[dict], rules: NoveltyRules, count_tie
     novel = sorted((b for b in bins if b["novel_candidate"]),
                    key=lambda b: (novelty_rank(b["novelty"]) is None, -(novelty_rank(b["novelty"]) or 0),
                                   _tier_key(b)))
+    ani_by: dict[str, dict[str, int]] = {}
+    for b in good:
+        c = b["ani_call"] or "not_checked"
+        ani_by.setdefault(c, {t: 0 for t in count_tiers})[b["tier"]] += 1
+    ani_order = ["known_species", "new_species", "no_close_genome", "not_assessed", "not_checked"]
+    ani_calls = [{"genome ANI call": c, **ani_by[c], "total": sum(ani_by[c].values())}
+                 for c in sorted(ani_by, key=lambda c: ani_order.index(c) if c in ani_order else 99)]
     hours = [_f(s["total_h"]) for s in samples if _f(s["total_h"])]
     done_h = [_f(s["total_h"]) for s in samples if s["status"] == "done" and _f(s["total_h"])]
     rams = [_f(s["peak_ram_gb"]) for s in samples if _f(s["peak_ram_gb"])]
@@ -596,6 +639,9 @@ def rollup(samples: list[dict], bins: list[dict], rules: NoveltyRules, count_tie
         "classes": sorted(({"class": k, "bins": v} for k, v in classes.items()), key=lambda r: (-r["bins"], r["class"])),
         "by_slice": groups["slice"], "by_habitat": groups["habitat"],
         "controls": controls, "novel": novel,
+        "ani_checked": sum(1 for b in good if b["ani_call"]), "ani_calls": ani_calls,
+        "ani_known": [b for b in good if b["ani_call"] == "known_species"],
+        "first_genomes": sorted((b for b in bins if b["first_genome"]), key=_tier_key),
         "review": [b for b in good if b["needs_review"]],
         "hours_total": round(sum(hours), 1), "hours_per_done_job": round(sum(done_h) / len(done_h), 2) if done_h else None,
         "peak_ram_gb": max(rams) if rams else None,
@@ -628,6 +674,12 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
          if r["thresholds_source"] else
          "Novelty calls are as recorded at placement time (no thresholds file, and the reference "
          "sets or algae_markers could not be read)."),
+        (f"Genome-level check: {r['ani_checked']} {ct} bins compared with published algal genomes "
+         f"(ANI); {len(r['ani_known'])} are a species with a published genome, "
+         f"{len(r['first_genomes'])} algal genomes are the first of their species in the catalog."
+         if r.get("ani_checked") else
+         "Genome-level check (ANI against published genomes): not run yet ([ani] db not set, or no "
+         "checked bins)." if "ani_checked" in r else ""),
         "Positive controls: " + r["control_check"]["line"] if r.get("control_check") else "",
         f"Compute: {r['hours_total']} h in total"
         + (f", {r['hours_per_done_job']} h per finished job" if r["hours_per_done_job"] else "")
@@ -641,7 +693,26 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
                   "columns give the 18S sister group and its support."] if r["novel"] else ["None yet."]),
                 ["job", "bin", "tier", "completeness", "contamination", "nuclear_taxon", "nuclear_identity",
                  "plastid_taxon", "plastid_identity", "novelty", "novelty_basis", "nuclear_tree",
-                 "nuclear_tree_support", "needs_review"], r["novel"]))
+                 "nuclear_tree_support", "ani_call", "ani", "ani_af", "ani_organism", "needs_review"], r["novel"]))
+    if r.get("ani_checked"):
+        sec.append((f"Genome-level check: {ct} bins against published genomes (ANI)", [
+            "Each bin's nuclear contigs (after euk_qc's cleaning) are compared with a catalog of published "
+            "algal genomes (genome_ani: windowed k-mer ANI, one genome per species from NCBI plus any added "
+            "by hand). Xu's rule: the same species when ANI is 95% or more over at least 25% of the bin "
+            "(ani_af). known_species overrides a marker novelty call, because the marker references lack "
+            "many sequenced species. new_species: the closest genome is related but below 95%. "
+            "no_close_genome: no genome in the catalog shares a quarter of the bin, which for algae usually "
+            "means the species has no published genome yet, not that it is new to science. The k-mer ANI "
+            "reads up to about 1 point above skani near 95%, so calls within 1 point are flagged "
+            "ani_near_cutoff."], ["genome ANI call"] + r["count_tiers"] + ["total"], r["ani_calls"]))
+        sec.append((f"Algal genomes that are the first of their species in the catalog ({ct})",
+                    [] if r["first_genomes"] else ["None yet."],
+                    ["job", "bin", "tier", "completeness", "contamination", "nuclear_taxon", "novelty",
+                     "ani_call", "ani", "ani_af", "ani_organism", "needs_review"], r["first_genomes"]))
+        sec.append((f"{ct} bins of a species with a published genome",
+                    [] if r["ani_known"] else ["None."],
+                    ["job", "bin", "tier", "completeness", "ani", "ani_af", "ani_ref", "ani_organism",
+                     "nuclear_taxon", "novelty", "needs_review"], r["ani_known"]))
     cc = r.get("control_check") or {"line": "", "controls": [], "checks": []}
     sec.append(("Positive controls (slice E): pass or fail",
                 [cc["line"] or "No slice E jobs in this selection.",

@@ -473,6 +473,19 @@ def read_tsv(path: Path) -> list[dict]:
 # =========================================================================== place
 
 def stage_place(ctx: Context, out: Path) -> dict:
+    """Marker naming and tree placement (algae_markers), then the genome-level ANI check
+    (genome_ani) when [ani] db is set. Each part is skipped on its own when not configured."""
+    cfg = ctx.cfg
+    result = _place_markers(ctx, out)
+    if cfg.raw["ani"]["db"]:
+        result.update(run_ani(ctx.cfg, ctx.job.name, ctx.stage_dir("qc") / "euk_qc",
+                              ctx.stage_dir("bin") / "kept_bins", out / "ani",
+                              lambda cmd: ctx.check("place", ctx.run("place", cmd), "genome_ani"),
+                              ctx.threads))
+    return result
+
+
+def _place_markers(ctx: Context, out: Path) -> dict:
     cfg = ctx.cfg
     p = cfg.raw["place"]
     if not p["refs"]:
@@ -507,6 +520,56 @@ def stage_place(ctx: Context, out: Path) -> dict:
     return {"placed_bins": n, "bins_with_markers": sum(1 for r in rows if r.get("n_18S") not in ("", "0")
                                                        or r.get("n_rbcL") not in ("", "0")
                                                        or r.get("n_16S_plastid") not in ("", "0"))}
+
+
+def ani_inputs(cfg: Config, qc_dir: Path, kept_bins: Path) -> dict[str, Path]:
+    """bin -> FASTA to compare: euk_qc's cleaned nuclear contigs (organelles, bacteria and
+    host removed) of each bin in an [ani] tier, else the whole bin if euk_qc wrote no FASTA."""
+    tiers = set(cfg.raw["ani"]["tiers"])
+    rows = read_tsv(qc_dir / "summary.tsv")
+    whole = {bin_name(f): f for f in list_fasta(kept_bins)} if kept_bins.is_dir() else {}
+    out = {}
+    for r in rows:
+        b = r.get("bin", "")
+        if not b or r.get("tier") not in tiers:
+            continue
+        nuc = qc_dir / f"{b}.nuclear.fa"
+        if nuc.is_file():
+            if nuc.stat().st_size > 0:
+                out[b] = nuc
+        elif b in whole:
+            out[b] = whole[b]
+    return out
+
+
+def run_ani(cfg: Config, job_name: str, qc_dir: Path, kept_bins: Path, out: Path, run, threads: int) -> dict:
+    """Compare a job's checked bins with the genome catalog; writes out/ani.tsv.
+
+    `run(cmd)` runs the command and raises on failure (the place step's runner, or a plain
+    subprocess for the back-fill command)."""
+    a = cfg.raw["ani"]
+    inputs = ani_inputs(cfg, qc_dir, kept_bins)
+    if not inputs:
+        return {"ani_bins": 0}
+    inp = out / "input"
+    if inp.exists():
+        shutil.rmtree(inp)
+    inp.mkdir(parents=True)
+    for b, f in inputs.items():
+        # named after the bin, so ani.tsv rows match euk_qc's and algae_markers' bin names
+        shutil.copy2(f, inp / (b + (".fa.gz" if f.name.endswith(".gz") else ".fa")))
+    cmd = [cfg.tool("python"), "-m", "genome_ani", "search", "--db", str(a["db"]), "--bins", str(inp),
+           "--out", str(out), "--threads", str(max(1, min(int(threads), len(inputs)))),
+           "--min-ani", str(a["min_ani"]), "--min-af", str(a["min_af"])] + [str(x) for x in a["extra_args"]]
+    run(cmd)
+    shutil.rmtree(inp, ignore_errors=True)   # copies of the bins
+    rows = read_tsv(out / "ani.tsv")
+    calls: dict[str, int] = {}
+    for r in rows:
+        calls[r.get("call", "?")] = calls.get(r.get("call", "?"), 0) + 1
+    log.info("%s: genome ANI for %d bins: %s", job_name, len(rows),
+             ", ".join(f"{v} {k}" for k, v in sorted(calls.items())) or "none")
+    return {"ani_bins": len(rows), "ani_calls": calls}
 
 
 # =========================================================================== archive
@@ -561,6 +624,8 @@ def stage_archive(ctx: Context, out: Path, stamps: dict | None = None) -> dict:
         # markers/work holds a full copy of every placed bin and its BLAST database: as big as
         # the bins themselves, and only scratch for algae_markers.
         shutil.copytree(pl / "markers", out / "placement", ignore=_top_level("work"))
+    if (pl / "ani").is_dir():
+        shutil.copytree(pl / "ani", out / "ani", ignore=_top_level("input"))
     if cfg.run["keep_graph"] and ctx.stage_dir("assemble").is_dir():
         _need_disk(out, sum(f.stat().st_size for f in ctx.stage_dir("assemble").rglob("*") if f.is_file()) / 1e9,
                    float(cfg.run["min_free_data_gb"]), "the assembly graph")
