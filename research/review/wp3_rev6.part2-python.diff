@@ -1,0 +1,216 @@
+Package 3 full diff, algae/wp3-merge vs windows-port (d56dd18), part 2 of 3: engine.py and bucket_solver.py (Revision 6). Context trimmed by the PC; every changed line kept.
+
+diff --git a/python/opus_onephase/bucket_solver.py b/python/opus_onephase/bucket_solver.py
+@@ -575,5 +575,5 @@ def _bucket_pair_terms(...)
+     thr = 1.0 + P.scg_slack
+-    dupA = np.maximum(MA - thr, 0.0).sum(1)
+-    dupB = np.maximum(MB - thr, 0.0).sum(1)
+-    dupAB = np.maximum(MAB - thr, 0.0).sum(1)
++    dupA = E.scg_dup_sum(MA, thr)
++    dupB = E.scg_dup_sum(MB, thr)
++    dupAB = E.scg_dup_sum(MAB, thr)
+     comb_bp = st.BP[pa] + st.BP[pb]
+@@ -581,3 +581,4 @@ def _bucket_pair_terms(...)
+-    is_euk_sparse = ((comb_bp > 5.0e6) & (nbac < 38) & (nar < 15)) | ((comb_bp > 3.0e6) & (nbac < 20) & (nar < 11))
++    is_euk_sparse = E.is_euk_class(comb_bp, nbac, nar)
++    pos_e, cs_euk = E.euk_pair_terms(nd, st, P, pa, pb, nbac, nar) if E.euk_on(nd, P) else (False, 0.0)
+@@ -623,5 +624,5 @@ def _bucket_pair_terms(...)
+-    cs = np.where(is_euk_sparse, 0.0, d_scg)
++    cs = np.where(is_euk_sparse, 0.0, d_scg) + cs_euk
+ 
+-    max_bp_pair = np.where(is_euk_sparse, P.max_genome_bp_euk, P.max_genome_bp)
++    max_bp_pair = np.where(is_euk_sparse | pos_e, P.max_genome_bp_euk, P.max_genome_bp)
+     size = np.where(comb_bp > max_bp_pair, 1e3, 0.0)
+@@ -985,5 +986,5 @@ def _eval_sets_merge_df(...)   and   @@ -1150,5 +1151,5 @@ def _eval_sets_merge_df_stats(...)   (same change in both)
+-    dup1 = float(np.maximum(m1 - thr, 0.0).sum())
+-    dup2 = float(np.maximum(m2 - thr, 0.0).sum())
+-    dup12 = float(np.maximum(mab - thr, 0.0).sum())
++    dup1 = float(E.scg_dup_sum(m1, thr))
++    dup2 = float(E.scg_dup_sum(m2, thr))
++    dup12 = float(E.scg_dup_sum(mab, thr))
+@@ -991,6 +992,6 @@   and   @@ -1156,6 +1157,6 @@   (same change in both)
+-    is_euk = ((comb_bp > 5.0e6) & (nbac < 38) & (nar < 15)) or ((comb_bp > 3.0e6) & (nbac < 20) & (nar < 11))
++    is_euk = E.is_euk_class(comb_bp, nbac, nar)
+     d_scg = max(E._scg_pot(dup12, P.gamma1, P.gamma) - E._scg_pot(dup1, P.gamma1, P.gamma)
+                 - E._scg_pot(dup2, P.gamma1, P.gamma), 0.0)
+-    cs = 0.0 if is_euk else d_scg
++    cs = (0.0 if is_euk else d_scg) + E.euk_set_cost(nd, P, u1, u2, nbac, nar)
+diff --git a/python/opus_onephase/engine.py b/python/opus_onephase/engine.py
+@@ -219,2 +219,7 @@ class Params:
+     euk_join_require_depth: bool = True  # route L also needs GC bias to explain the depth gap
++    # universal BUSCO markers as extra marker columns of the solver (needs euk_busco_dirs), and what they will do there
++    euk_markers: bool = False
++    euk_min_present: int = 10            # eukaryote markers present (> 0.3) that make a polymer eukaryote-positive
++    euk_gamma: float = 4.0               # nats per marker two eukaryotes both carry, beyond the free ones
++    euk_free_frac: float = 0.05          # free duplicates, as a share of the smaller side's markers (at least 1)
+     euk_busco_dirs: str = ""             # comma-separated BUSCO folders: the universal set, then the algal lineages
+@@ -355,2 +360,7 @@ class NodeData:
++    # eukaryote markers (Params.euk_markers), apart from MK: CSR by unitig (int64[n + 1], int64, float64) over n_euk columns
++    ek_ptr: Optional[np.ndarray] = None
++    ek_id: Optional[np.ndarray] = None
++    ek_w: Optional[np.ndarray] = None
++    n_euk: int = 0
+@@ -703,4 +713,13 @@ def prepare(...)
+     # INLOOP_BAC60 / INLOOP_AR26 markers CSR (domain-stratified cohort paralog filter; cap per-unitig at 1.0)
++    from .features import nonparalog_marker_mask, split_markers
++    f, f_euk = split_markers(f)          # every reader of MK sees bacterial / archaeal columns only
++    ek_ptr, ek_id, ek_w, n_euk = np.zeros(n + 1, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), 0
++    if f_euk is not None and len(f_euk.scg_u):
++        n_euk = len(f_euk.scg_names)
++        keep = nonparalog_marker_mask(f_euk)[0][f_euk.scg_m]
++        o = np.lexsort((f_euk.scg_m[keep], f_euk.scg_u[keep]))
++        ek_id = f_euk.scg_m[keep][o].astype(np.int64)
++        ek_w = np.minimum(f_euk.scg_w[keep][o].astype(np.float64), 1.0)
++        ek_ptr = np.concatenate([[0], np.cumsum(np.bincount(f_euk.scg_u[keep], minlength=n))]).astype(np.int64)
+     if len(f.scg_u):
+-        from .features import nonparalog_marker_mask
+         M = int(len(f.scg_names))
+@@ -845,3 +864,4 @@ def prepare(...)
+-                  bub_left=bl_, bub_right=br_)
++                  bub_left=bl_, bub_right=br_,
++                  ek_ptr=ek_ptr, ek_id=ek_id, ek_w=ek_w, n_euk=n_euk)
+@@ -1335,2 +1355,15 @@ (before _scg_pot / _scg_cost)
++def is_euk_class(bp, nbac, nar):
++    """Sparse-SCG eukaryote class: too few bacterial and archaeal INLOOP markers for the size (scalars or arrays)."""
++    return ((bp > 5.0e6) & (nbac < 38) & (nar < 15)) | ((bp > 3.0e6) & (nbac < 20) & (nar < 11))
++
++
++_is_euk_class_nb = nb.njit(cache=True, inline="always")(is_euk_class)
++
++
++def scg_dup_sum(M, thr):
++    """Marker copies above thr, summed over the markers of one polymer (1-D) or of each row (2-D)."""
++    return np.maximum(M - thr, 0.0).sum(-1)
++
++
+@@ -1371,3 +1404,3 @@ def _scg_cost(...)
+-    if ((comb_bp > 5.0e6) and (nbac < 38) and (nar < 15)) or ((comb_bp > 3.0e6) and (nbac < 20) and (nar < 11)):
++    if _is_euk_class_nb(comb_bp, nbac, nar):
+         return 0.0
+@@ -2099,2 +2132,80 @@ (before _pair_terms)
++def euk_on(nd: NodeData, P: Params) -> bool:
++    return bool(P.euk_markers) and nd.n_euk > 0
++
++
++def euk_matrix(nd: NodeData, z1: np.ndarray, z2: np.ndarray, G: int) -> Tuple[np.ndarray, np.ndarray]:
++    """-> (copies of every eukaryote marker, one row per polymer that carries any; row of each polymer label).
++    Row 0 is the empty row.  Copy-2 unitigs count twice, as in MK."""
++    owner = np.repeat(np.arange(nd.n), np.diff(nd.ek_ptr))
++    copy2 = z2 == z1
++    o2 = ((z2 >= 0) & ~copy2)[owner]
++    labs = np.unique(np.concatenate([z1[owner], z2[owner][o2]]))
++    row = np.zeros(G, np.int64)
++    row[labs] = 1 + np.arange(len(labs))
++    EK = np.zeros((len(labs) + 1, nd.n_euk))
++    np.add.at(EK, (row[z1[owner]], nd.ek_id), nd.ek_w * np.where(copy2[owner], 2.0, 1.0))
++    np.add.at(EK, (row[z2[owner][o2]], nd.ek_id[o2]), nd.ek_w[o2])
++    return EK, row
++
++
++def euk_ploidy(X: np.ndarray) -> np.ndarray:
++    """Base copy number of each row: 2 when 10 or more markers are present and at least 60% of them read 1.6 or more
++    (a diploid stored at haplotype depth), else 1."""
++    n = (X > 0.3).sum(-1)
++    return np.where((n >= 10) & ((X >= 1.6).sum(-1) >= 0.6 * n), 2.0, 1.0)
++
++
++def euk_merge_terms(XA: np.ndarray, XB: np.ndarray, nbac: np.ndarray, nar: np.ndarray, P: Params):
++    """Eukaryote markers of both sides (rows) and the prokaryote markers present in the union
++    -> (union is eukaryote-positive, nats against the merge for markers both sides carry beyond ploidy)."""
++    XAB = XA + XB
++    pos = ((XAB > 0.3).sum(1) >= P.euk_min_present) & (nbac < 38) & (nar < 15)
++    allow = (np.maximum(euk_ploidy(XA), euk_ploidy(XB)) + P.scg_slack)[:, None]
++    dup = scg_dup_sum(XAB, allow) - scg_dup_sum(XA, allow) - scg_dup_sum(XB, allow)
++    free = np.maximum(1.0, P.euk_free_frac * np.minimum((XA > 0.3).sum(1), (XB > 0.3).sum(1)))
++    return pos, np.where(pos, P.euk_gamma * np.maximum(dup - free, 0.0), 0.0)
++
++
++def euk_pair_terms(nd: NodeData, st: State, P: Params, pa: np.ndarray, pb: np.ndarray, nbac: np.ndarray, nar: np.ndarray):
++    """euk_merge_terms of candidate merges; pairs too poor in markers to be eukaryote-positive are skipped."""
++    pos, cost = np.zeros(len(pa), bool), np.zeros(len(pa))
++    EK, row = euk_matrix(nd, st.z1, st.z2, st.G)
++    some = (EK > 0.0).sum(1)
++    i = np.flatnonzero(some[row[pa]] + some[row[pb]] >= P.euk_min_present)
++    for k in range(0, len(i), 20000):
++        j = i[k:k + 20000]
++        pos[j], cost[j] = euk_merge_terms(EK[row[pa[j]]], EK[row[pb[j]]], nbac[j], nar[j], P)
++    return pos, cost
++
++
++def euk_vec(nd: NodeData, nodes: np.ndarray) -> np.ndarray:
++    """Places of every eukaryote marker on a set of unitigs: the weights summed, each unitig once."""
++    v = np.zeros(nd.n_euk)
++    for u in nodes:
++        a, b = nd.ek_ptr[u], nd.ek_ptr[u + 1]
++        if b > a:
++            np.add.at(v, nd.ek_id[a:b], nd.ek_w[a:b])
++    return v
++
++
++def euk_set_cost(nd: NodeData, P: Params, u1: np.ndarray, u2: np.ndarray, nbac: int, nar: int) -> float:
++    """The cost of euk_merge_terms for two sets of unitigs."""
++    if not euk_on(nd, P):
++        return 0.0
++    return float(euk_merge_terms(euk_vec(nd, u1)[None], euk_vec(nd, u2)[None], np.array([nbac]), np.array([nar]), P)[1][0])
++
++
++def two_eukaryotes_flag(nd: NodeData, P: Params, unitigs: np.ndarray) -> Optional[dict]:
++    """{present, duplication} of a bin whose eukaryote markers sit at more places (the weights summed, each unitig once)
++    than one genome's would, else None.  A warning for the manifest: nothing in the solver acts on it."""
++    if not euk_on(nd, P):
++        return None
++    v = euk_vec(nd, np.unique(unitigs))
++    pres, dup = int((v > 0.3).sum()), float(scg_dup_sum(v, 1.0 + P.scg_slack))
++    if pres < P.euk_min_present or dup < max(6.0, 0.10 * pres):
++        return None
++    return {"present": pres, "duplication": round(dup, 2)}
++
++
+@@ -2140,5 +2251,5 @@ def _pair_terms(...)
+-    dupA = np.maximum(MA - thr, 0.0).sum(1)
+-    dupB = np.maximum(MB - thr, 0.0).sum(1)
+-    dupAB = np.maximum(MAB - thr, 0.0).sum(1)
++    dupA = scg_dup_sum(MA, thr)
++    dupB = scg_dup_sum(MB, thr)
++    dupAB = scg_dup_sum(MAB, thr)
+@@ -2146,3 +2257,4 @@ def _pair_terms(...)
+-    is_euk_sparse = ((comb_bp > 5.0e6) & (nbac < 38) & (nar < 15)) | ((comb_bp > 3.0e6) & (nbac < 20) & (nar < 11))
++    is_euk_sparse = is_euk_class(comb_bp, nbac, nar)
++    pos, cs_euk = euk_pair_terms(nd, st, P, pa, pb, nbac, nar) if euk_on(nd, P) else (False, 0.0)
+@@ -2150,6 +2262,6 @@ def _pair_terms(...)
+-    cs = np.where(is_euk_sparse, 0.0, d_scg)
++    cs = np.where(is_euk_sparse, 0.0, d_scg) + cs_euk
+-    max_bp_pair = np.where(is_euk_sparse, P.max_genome_bp_euk, P.max_genome_bp)
++    max_bp_pair = np.where(is_euk_sparse | pos, P.max_genome_bp_euk, P.max_genome_bp)
+@@ -2414,4 +2526,4 @@ def completion_round(...)
+-    dup_h = np.maximum(st.MK[host] - (1.0 + P.scg_slack), 0.0).sum(1)
+-    dup_g = np.maximum(st.MK[guest] - (1.0 + P.scg_slack), 0.0).sum(1)
++    dup_h = scg_dup_sum(st.MK[host], 1.0 + P.scg_slack)
++    dup_g = scg_dup_sum(st.MK[guest], 1.0 + P.scg_slack)
+@@ -2689,5 +2801,5 @@ def collapsed_core_round(...)
+-    dupA = np.maximum(MA - thr, 0.0).sum(1)
+-    dupB = np.maximum(MB - thr, 0.0).sum(1)
+-    dupAB = np.maximum(MA + MB - thr, 0.0).sum(1)
++    dupA = scg_dup_sum(MA, thr)
++    dupB = scg_dup_sum(MB, thr)
++    dupAB = scg_dup_sum(MA + MB, thr)
+@@ -2935,3 +3047,3 @@ def copy_absorb_round(...)
+-    dup_h = np.maximum(st.MK[host] - (1.0 + P.scg_slack), 0.0).sum(1)
++    dup_h = scg_dup_sum(st.MK[host], 1.0 + P.scg_slack)
+@@ -3032,5 +3144,5 @@ def _eval_single_merge_df(...)
+-    dup1 = float(np.maximum(m1 - thr, 0.0).sum())
+-    dup2 = float(np.maximum(m2 - thr, 0.0).sum())
+-    dup12 = float(np.maximum(mab - thr, 0.0).sum())
++    dup1 = float(scg_dup_sum(m1, thr))
++    dup2 = float(scg_dup_sum(m2, thr))
++    dup12 = float(scg_dup_sum(mab, thr))
+@@ -3038,5 +3150,5 @@ def _eval_single_merge_df(...)
+-    is_euk = ((comb_bp > 5.0e6) & (nbac < 38) & (nar < 15)) or ((comb_bp > 3.0e6) & (nbac < 20) & (nar < 11))
++    is_euk = is_euk_class(comb_bp, nbac, nar)
+-    cs = 0.0 if is_euk else d_scg
++    cs = (0.0 if is_euk else d_scg) + euk_set_cost(nd, P, u1, u2, nbac, nar)
+@@ -3099,6 +3211,6 @@ def split_soup_round(...)   (only the helpers; same behaviour)
+-        dup = float(np.maximum(mk - thr, 0.0).sum())
++        dup = float(scg_dup_sum(mk, thr))
+-        is_euk = ((st.BP[A] > 5.0e6) & (nbac < 38) & (nar < 15)) or ((st.BP[A] > 3.0e6) & (nbac < 20) & (nar < 11))
++        is_euk = is_euk_class(st.BP[A], nbac, nar)

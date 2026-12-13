@@ -1,0 +1,212 @@
+Package 3 full diff, algae/wp3-merge vs windows-port (d56dd18), part 1 of 3: Rust and rust_bridge.py (Revision 6). Context trimmed by the PC; every changed line kept.
+
+diff --git a/crates/bm-onephase/src/bucket.rs b/crates/bm-onephase/src/bucket.rs
+@@ -9,4 +9,4 @@ use std::thread;
+ use crate::solver::{
+-    merge_depth_cost_one, np_arg_introselect_pub, np_dot_f32_rows, scg_pot, sgemm_nt_par,
+-    smin2_np, vh, Rank1Scratch, SolverCtx,
++    merge_depth_cost_one, is_euk_class, np_arg_introselect_pub, np_dot_f32_rows, scg_pot, sgemm_nt_par,
++    smin2_np, vh, EukMatrix, Rank1Scratch, SolverCtx,
+ };
+@@ -775,2 +775,4 @@ fn bucket_pair_terms_par(
+     let het_ref = &het_map;
++    let euk = EukMatrix::new(ctx);
++    let euk = euk.as_ref();
+ 
+@@ -864,4 +866,4 @@ fn bucket_pair_terms_par(
+                     }
+-                    let is_euk_sparse = (comb_bp > 5.0e6 && nbac < 38 && nar < 15)
+-                        || (comb_bp > 3.0e6 && nbac < 20 && nar < 11);
++                    let (pos, cs_euk) = euk.map_or((false, 0.0), |m| m.terms(a, b, nbac, nar, &ctx.p));
++                    let is_euk_sparse = is_euk_class(comb_bp, nbac, nar);
+ 
+@@ -928,5 +930,5 @@ fn bucket_pair_terms_par(
+                     .max(0.0);
+-                    let cs = if is_euk_sparse { 0.0 } else { d_scg };
++                    let cs = (if is_euk_sparse { 0.0 } else { d_scg }) + cs_euk;
+ 
+-                    let max_bp_pair = if is_euk_sparse { p.max_genome_bp_euk } else { p.max_genome_bp };
++                    let max_bp_pair = if is_euk_sparse || pos { p.max_genome_bp_euk } else { p.max_genome_bp };
+                     let mut size = if comb_bp > max_bp_pair { 1e3 } else { 0.0 };
+diff --git a/crates/bm-onephase/src/lib.rs b/crates/bm-onephase/src/lib.rs
+@@ -24,3 +24,3 @@
+-pub const ABI_VERSION: i32 = 7;
++pub const ABI_VERSION: i32 = 8;
+@@ -450,2 +450,23 @@ pub unsafe extern "C" fn bm_solver_set_adj_final(
+ 
++/// Eukaryote markers, apart from the INLOOP marker matrix: CSR by unitig over `n_euk` columns.
++#[no_mangle]
++pub unsafe extern "C" fn bm_solver_set_euk_markers(
++    handle: *mut c_void,
++    n_euk: usize,
++    ptr: *const i64,
++    id: *const i64,
++    w: *const f64,
++    n_hits: usize,
++) -> i32 {
++    let res = catch_unwind(AssertUnwindSafe(|| {
++        let ctx = &mut *(handle as *mut SolverCtx);
++        ctx.n_euk = n_euk;
++        ctx.ek_ptr = slice::from_raw_parts(ptr, ctx.n + 1).to_vec();
++        ctx.ek_id = if n_hits > 0 { slice::from_raw_parts(id, n_hits).to_vec() } else { Vec::new() };
++        ctx.ek_w = if n_hits > 0 { slice::from_raw_parts(w, n_hits).to_vec() } else { Vec::new() };
++        0
++    }));
++    res.unwrap_or(-1)
++}
++
+ #[no_mangle]
+diff --git a/crates/bm-onephase/src/solver.rs b/crates/bm-onephase/src/solver.rs
+@@ -89,2 +89,7 @@ pub struct SolverParams {
+     pub s1_knn_seq_guard: i32,
++    // eukaryote markers (ABI v8)
++    pub euk_gamma: f64,
++    pub euk_free_frac: f64,
++    pub euk_markers: i32,
++    pub euk_min_present: i32,
+ }
+@@ -143,2 +148,74 @@ pub fn smin2_np(a: f64, b: f64) -> f64 {
+ 
++/// `engine.euk_ploidy` of one row of eukaryote marker copies.
++fn euk_ploidy(x: &[f64]) -> f64 {
++    let n = x.iter().filter(|&&v| v > 0.3).count();
++    let two = x.iter().filter(|&&v| v >= 1.6).count();
++    if n >= 10 && two as f64 >= 0.6 * n as f64 { 2.0 } else { 1.0 }
++}
++
++/// `engine.euk_merge_terms` of one pair: (union is eukaryote-positive, nats against the merge).
++pub fn euk_merge_terms(a: &[f64], b: &[f64], nbac: i32, nar: i32, p: &SolverParams) -> (bool, f64) {
++    let both = a.iter().zip(b).filter(|(x, y)| *x + *y > 0.3).count();
++    if (both as i32) < p.euk_min_present || nbac >= 38 || nar >= 15 {
++        return (false, 0.0);
++    }
++    let allow = euk_ploidy(a).max(euk_ploidy(b)) + p.scg_slack;
++    let dup = np_sum_f64(0, a.len(), &|k| ((a[k] + b[k]) - allow).max(0.0)) - np_dup_sum(a, allow) - np_dup_sum(b, allow);
++    let pres = |x: &[f64]| x.iter().filter(|&&v| v > 0.3).count() as f64;
++    let free = (p.euk_free_frac * pres(a).min(pres(b))).max(1.0);
++    (true, p.euk_gamma * (dup - free).max(0.0))
++}
++
++/// Eukaryote marker copies of every polymer that carries any (`engine.euk_matrix`); row 0 is the empty row.
++pub struct EukMatrix {
++    n_euk: usize,
++    row: Vec<u32>,
++    ek: Vec<f64>,
++}
++
++impl EukMatrix {
++    /// None when the markers are off or absent.
++    pub fn new(ctx: &SolverCtx) -> Option<EukMatrix> {
++        if ctx.p.euk_markers == 0 || ctx.n_euk == 0 {
++            return None;
++        }
++        let ne = ctx.n_euk;
++        let mut m = EukMatrix { n_euk: ne, row: vec![0; ctx.n + 1024], ek: vec![0.0; ne] };
++        for second in [false, true] {
++            for u in 0..ctx.n {
++                let (h0, h1) = (ctx.ek_ptr[u] as usize, ctx.ek_ptr[u + 1] as usize);
++                let (z1, z2) = (ctx.z1[u], ctx.z2[u]);
++                if h0 == h1 || (second && (z2 < 0 || z2 == z1)) {
++                    continue;
++                }
++                let g = (if second { z2 } else { z1 }) as usize;
++                if m.row[g] == 0 {
++                    m.row[g] = (m.ek.len() / ne) as u32;
++                    m.ek.resize(m.ek.len() + ne, 0.0);
++                }
++                let r = m.row[g] as usize * ne;
++                let mult = if !second && z2 == z1 { 2.0 } else { 1.0 };
++                for h in h0..h1 {
++                    m.ek[r + ctx.ek_id[h] as usize] += ctx.ek_w[h] * mult;
++                }
++            }
++        }
++        Some(m)
++    }
++
++    pub fn terms(&self, a: usize, b: usize, nbac: i32, nar: i32, p: &SolverParams) -> (bool, f64) {
++        let (ra, rb) = (self.row[a] as usize * self.n_euk, self.row[b] as usize * self.n_euk);
++        if ra == 0 && rb == 0 {
++            return (false, 0.0);
++        }
++        euk_merge_terms(&self.ek[ra..ra + self.n_euk], &self.ek[rb..rb + self.n_euk], nbac, nar, p)
++    }
++}
++
++/// Sparse-SCG eukaryote class (`engine.is_euk_class`): too few bacterial and archaeal INLOOP markers for the size.
++#[inline(always)]
++pub fn is_euk_class(bp: f64, nbac: i32, nar: i32) -> bool {
++    (bp > 5.0e6 && nbac < 38 && nar < 15) || (bp > 3.0e6 && nbac < 20 && nar < 11)
++}
++
+ #[inline(always)]
+@@ -1128,2 +1205,7 @@ pub struct SolverCtx {
+     pub mk_is_ar: Vec<u8>,
++    // eukaryote markers, kept apart so that no reader of `mk` can see them (empty: none)
++    pub n_euk: usize,
++    pub ek_ptr: Vec<i64>,
++    pub ek_id: Vec<i64>,
++    pub ek_w: Vec<f64>,
+     pub has_any_bac: bool,
+@@ -1267,2 +1349,6 @@ impl SolverCtx {
+             mk_is_ar: mk_is_ar.to_vec(),
++            n_euk: 0,
++            ek_ptr: Vec::new(),
++            ek_id: Vec::new(),
++            ek_w: Vec::new(),
+             has_any_bac,
+@@ -2536,5 +2622,3 @@ impl SolverCtx {   (scg_cost_fast_sub)
+         }
+-        if ((comb_bp > 5.0e6) && (nbac < 38) && (nar < 15))
+-            || ((comb_bp > 3.0e6) && (nbac < 20) && (nar < 11))
+-        {
++        if is_euk_class(comb_bp, nbac, nar) {
+             return 0.0;
+@@ -4688,2 +4772,4 @@ impl SolverCtx {   (pair_terms_par)
+         let ctx = self;
++        let euk = EukMatrix::new(ctx);
++        let euk = euk.as_ref();
+ 
+@@ -4822,5 +4908,5 @@ impl SolverCtx {
+                         };
+-                        let is_euk = ((comb_bp > 5.0e6) && (nbac < 38) && (nar < 15))
+-                            || ((comb_bp > 3.0e6) && (nbac < 20) && (nar < 11));
+-                        let cs_v = if is_euk { 0.0 } else { d_scg };
++                        let (pos, cs_euk) = euk.map_or((false, 0.0), |m| m.terms(a, b, nbac, nar, &ctx.p));
++                        let is_euk = is_euk_class(comb_bp, nbac, nar);
++                        let cs_v = (if is_euk { 0.0 } else { d_scg }) + cs_euk;
+                         cs_c[loc] = cs_v;
+@@ -4829,3 +4915,3 @@ impl SolverCtx {
+                         // 4. Size ceiling
+-                        let max_bp = if is_euk { p.max_genome_bp_euk } else { p.max_genome_bp };
++                        let max_bp = if is_euk || pos { p.max_genome_bp_euk } else { p.max_genome_bp };
+                         mbp_c[loc] = max_bp;
+diff --git a/python/opus_onephase/rust_bridge.py b/python/opus_onephase/rust_bridge.py
+-EXPECTED_ABI_VERSION = 7
++EXPECTED_ABI_VERSION = 8
+@@ -96,2 +96,6 @@ class SolverParamsC(C.Structure):
+         ("s1_knn_seq_guard", C.c_int32),
++        ("euk_gamma", C.c_double),          # eukaryote markers (ABI v8)
++        ("euk_free_frac", C.c_double),
++        ("euk_markers", C.c_int32),
++        ("euk_min_present", C.c_int32),
+     ]
+@@ -296,2 +300,5 @@ def _bind_signatures(lib: C.CDLL) -> None:
++    lib.bm_solver_set_euk_markers.argtypes = [C.c_void_p, C.c_size_t, _PTR_I64, _PTR_I64, _PTR_F64, C.c_size_t]
++    lib.bm_solver_set_euk_markers.restype = C.c_int32
++
+@@ -854,2 +861,6 @@ def _make_solver_params(nd, P, threads: int = 0) -> SolverParamsC:
+         s1_knn_seq_guard=int(bool(P.s1_knn_seq_guard)),
++        euk_gamma=float(P.euk_gamma),
++        euk_free_frac=float(P.euk_free_frac),
++        euk_markers=int(bool(P.euk_markers)),
++        euk_min_present=int(P.euk_min_present),
+     )
+@@ -941,2 +952,8 @@ class RustSolver:
+             self.set_adj_final(fp, fe, fw)
++        if nd.n_euk:
++            ep = np.ascontiguousarray(nd.ek_ptr, dtype=np.int64)
++            ei = np.ascontiguousarray(nd.ek_id, dtype=np.int64)
++            ew = np.ascontiguousarray(nd.ek_w, dtype=np.float64)
++            _check_rc(lib.bm_solver_set_euk_markers(self._handle, int(nd.n_euk), _ptr(ep, C.c_int64), _ptr(ei, C.c_int64),
++                                                    _ptr(ew, C.c_double), int(ei.size)), "bm_solver_set_euk_markers")
