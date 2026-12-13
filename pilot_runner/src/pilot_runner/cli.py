@@ -150,7 +150,7 @@ def cmd_status(cfg: Config, a) -> int:
             print(f"{j.name}\t{st['status']}\t" + "\t".join(st["stages"][s]["status"] for s in STAGES)
                   + f"\t{(st.get('error') or '')[:120]}")
     print("\n" + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
-    write_summary(cfg, jobs, store)
+    write_summary(cfg, jobs, store, refresh_report=False)  # the runner or 'report' refreshes it
     print(f"summary: {cfg.data / 'pilot_summary.tsv'}")
     return 0
 

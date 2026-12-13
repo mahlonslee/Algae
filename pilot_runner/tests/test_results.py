@@ -38,33 +38,62 @@ def clean_modules():
     _purge()
 
 
-def real_columns():
+def real_writers():
+    """The euk_qc and algae_markers TSV writers, so serialisation (lists, None, flags) is
+    exactly what the PC will see."""
     sys.path[:0] = [str(EUK_QC_SRC), str(MARKERS_SRC)]
     try:
-        from euk_qc.cli import SUMMARY_COLUMNS
+        from euk_qc.cli import SUMMARY_COLUMNS, write_summary as qc_write
         from algae_markers.extract import Locus
-        from algae_markers.pipeline import BinSummary
+        from algae_markers.pipeline import BinSummary, _write_tsv
         from algae_markers.place import Placement
-        loci_cols = [f.name for f in dataclasses.fields(Locus) if f.name != "sequence"] + ["length", "partial"]
-        return (list(SUMMARY_COLUMNS), [f.name for f in dataclasses.fields(BinSummary)],
-                [f.name for f in dataclasses.fields(Placement)], loci_cols)
+        return SUMMARY_COLUMNS, qc_write, _write_tsv, BinSummary, Placement, Locus
     finally:
         del sys.path[:2]
         _purge()
 
 
-QC_COLS, BIN_COLS, PL_COLS, LOCUS_COLS = real_columns()
+QC_COLS, QC_WRITE, MK_WRITE, BinSummary, Placement, Locus = real_writers()
 
 
-def write_tsv(path: Path, cols, rows):
+def write_qc(path: Path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, cols, delimiter="\t", lineterminator="\n")
-        w.writeheader()
-        for r in rows:
-            unknown = set(r) - set(cols)
-            assert not unknown, f"test writes columns the tool does not have: {unknown}"
-            w.writerow({c: r.get(c, "") for c in cols})
+    out = []
+    for r in rows:
+        unknown = set(r) - set(QC_COLS)
+        assert not unknown, f"test writes columns euk_qc does not have: {unknown}"
+        mk = {k: r.get(k) for k in ("completeness", "duplication", "duplication_effective", "strict_score")}
+        out.append({**r, "markers": mk, "markers_before_cleaning": {},
+                    "chimera": {"status": r.get("chimera", "pass")},
+                    "nuclear_rrna": [], "flags": _split(r.get("flags", ""), "|"),
+                    "reasons": _split(r.get("reasons", ""), "|")})
+    QC_WRITE(path, out)
+
+
+def _split(text, sep):
+    return [x.strip() for x in (text or "").split(sep) if x.strip()]
+
+
+def _full(cls, row, required):
+    names = [f.name for f in dataclasses.fields(cls)]
+    unknown = set(row) - set(names) - {"length", "partial"}
+    assert not unknown, f"test writes fields {cls.__name__} does not have: {unknown}"
+    obj = cls(**{k: row.get(k, required.get(k)) for k in required})
+    for k, v in row.items():
+        if k in names:
+            setattr(obj, k, _split(v, ",") if k == "flags" and isinstance(v, str) else v)
+    return obj
+
+
+def write_markers(folder: Path, bins, pls, loci):
+    folder.mkdir(parents=True, exist_ok=True)
+    MK_WRITE(folder / "bins.tsv", [_full(BinSummary, b, {"bin": ""}).__dict__ for b in bins])
+    MK_WRITE(folder / "placements.tsv",
+             [_full(Placement, p, {"locus_id": "", "marker": "", "query_length": 1700}).to_dict() for p in pls])
+    req = {"bin": "", "contig": "c1", "start": 1, "end": 1700, "strand": "+", "seed_class": "x", "marker": None,
+           "seed": "s", "seed_coverage": 1.0, "chain_bits": 100.0, "runner_up_class": None, "runner_up_bits": 0.0}
+    MK_WRITE(folder / "loci.tsv", [{k: v for k, v in _full(Locus, l, req).to_dict().items() if k != "sequence"}
+                                   for l in loci])
 
 
 OST = "Eukaryota;Archaeplastida;Chlorophyta;Chlorophyta_X;Mamiellophyceae;Mamiellales;Bathycoccaceae;Ostreococcus;Ostreococcus_tauri"
@@ -91,11 +120,9 @@ def locus(locus_id, bin, marker):
     return {"locus_id": locus_id, "bin": bin, "marker": marker, "contig": "c1", "start": 1, "end": 1700}
 
 
-def write_job(root: Path, qcs, bins, pls, loci):
-    write_tsv(root / "qc" / "euk_qc" / "summary.tsv", QC_COLS, qcs)
-    write_tsv(root / "placement" / "bins.tsv", BIN_COLS, bins)
-    write_tsv(root / "placement" / "placements.tsv", PL_COLS, pls)
-    write_tsv(root / "placement" / "loci.tsv", LOCUS_COLS, loci)
+def write_job(root: Path, qcs, bins, pls, loci, placement_dir="placement"):
+    write_qc(root / "qc" / "euk_qc" / "summary.tsv", qcs)
+    write_markers(root / placement_dir, bins, pls, loci)
 
 
 SHORTLIST = [
@@ -121,6 +148,7 @@ def setup(tmp: Path, **report):
     raw["coassembly"] = [{"name": "pond set", "runs": ["SRR0000002", "SRR0000004"]}]
     cfg = config_from_dict(raw)
     store = StateStore(cfg.state_dir)
+    write_refs(Path(cfg.raw["place"]["refs"]))
 
     def state(job, status, failed=None, hours=2.0, bins=3):
         def f(st):
@@ -189,11 +217,29 @@ def setup(tmp: Path, **report):
     state("SRR0000003", "done")
 
     # 4: failed at placement, so only the QC result exists, in scratch
-    write_tsv(cfg.work / "SRR0000004" / "qc" / "euk_qc" / "summary.tsv", QC_COLS,
-              [qc("bin.1", "MQ", 55.0, 2.0, lineage="Bacillariophyceae")])
+    write_qc(cfg.work / "SRR0000004" / "qc" / "euk_qc" / "summary.tsv",
+             [qc("bin.1", "MQ", 55.0, 2.0, lineage="Bacillariophyceae")])
     state("SRR0000004", "failed", failed="place")
     # co_pond_set: not started
     return cfg, store
+
+
+PROVISIONAL = {"18S": (99.0, 97.0, 95.0, 92.0, 88.0), "16S_plastid": (99.5, 98.0, 96.0, 93.0, 90.0),
+               "rbcL": (98.5, 95.0, 90.0, 87.0, 83.0)}
+
+
+def cut(values):
+    return dict(zip(("species", "genus", "family", "order", "class"), values))
+
+
+def write_refs(refs: Path, **over):
+    """meta.json of each reference set, as build-ref writes it."""
+    for m, v in PROVISIONAL.items():
+        meta = {"marker": m, "thresholds": cut(over.get(m, v))}
+        if m in over:
+            meta["thresholds_source"] = "file"
+        (refs / m).mkdir(parents=True, exist_ok=True)
+        (refs / m / "meta.json").write_text(json.dumps(meta))
 
 
 def make_report(cfg, store, **kw):
@@ -241,7 +287,8 @@ def test_per_bin_rows(tmp):
     d = by(bins, job="SRR0000004", bin="bin.1")
     assert d["tier"] == "MQ" and d["call"] == "unplaced"
 
-    with open(out / "pilot_bins.tsv", newline="", encoding="utf-8") as fh:
+    assert (out / "pilot_bins.tsv").read_bytes().startswith(b"\xef\xbb\xbf")   # BOM for Excel
+    with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
         tsv = list(csv.DictReader(fh, delimiter="\t"))
     assert len(tsv) == len(bins) == 8
     assert list(tsv[0]) == results.BIN_COLUMNS
@@ -265,7 +312,7 @@ def test_per_sample_rows(tmp):
     assert four["expected_genus_found"] == "no"
     co = s["co_pond_set"]
     assert co["status"] == "pending" and co["checked"] == 0 and co["outputs"] == ""
-    with open(out / "pilot_samples.tsv", newline="", encoding="utf-8") as fh:
+    with open(out / "pilot_samples.tsv", newline="", encoding="utf-8-sig") as fh:
         assert len(list(csv.DictReader(fh, delimiter="\t"))) == 5
 
 
@@ -292,7 +339,7 @@ def test_rollup(tmp):
         assert "5 jobs: 3 done, 1 failed, 1 pending." in text
         assert "2 HQ+MQ bins are novelty candidates" in text
         assert "Positive controls" in text and "SRR0000001" in text
-        assert "algae_markers defaults" in text
+        assert "reference sets in" in text
     assert html.startswith("<!DOCTYPE html>") and "<script" not in html
 
 
@@ -307,7 +354,7 @@ def test_calibrated_thresholds_change_calls(tmp):
     assert g["nuclear_novelty"] == "new_species_candidate"          # 95.5 now passes the genus line
     assert g["nuclear_novelty_recorded"] == "new_genus_candidate"
     assert g["novelty_source"] == "default"
-    # markers the file leaves out keep the package defaults
+    # markers the file leaves out keep algae_markers' defaults
     assert g["plastid_novelty"] == "new_species_candidate"
     assert rep["rollup"]["thresholds_source"] == str(th)
     # --thresholds on the command line wins over the config
@@ -373,7 +420,7 @@ def test_without_algae_markers_keeps_recorded_calls(tmp, monkeypatch):
     g = by(rep["bins"], job="SRR0000002", bin="bin.1")
     assert g["nuclear_novelty"] == "new_genus_candidate" and g["novelty_source"] == "recorded"
     assert rep["rollup"]["thresholds_source"] == ""
-    assert rep["rollup"]["thresholds"][0]["set"].startswith("provisional")
+    assert rep["rollup"]["thresholds"][0]["set"].startswith("as recorded at placement")
 
 
 def test_markers_src_import_leaves_no_fake_behind(tmp):
@@ -432,3 +479,102 @@ def test_cli_report(tmp):
                         "--thresholds", str(bad)], env=dict(os.environ, PYTHONPATH=SRC),
                        capture_output=True, text=True)
     assert r.returncode == 2 and "novelty thresholds" in r.stderr
+
+
+def test_placement_time_cutoffs_from_reference_sets(tmp):
+    """With no thresholds file, the cut-offs the references were built with apply, not the
+    package defaults: here an 18S set built with a calibrated genus line of 95."""
+    cfg, store = setup(tmp)
+    write_refs(Path(cfg.raw["place"]["refs"]), **{"18S": (99.0, 95.0, 93.0, 90.0, 85.0)})
+    _, rep = make_report(cfg, store)
+    g = by(rep["bins"], job="SRR0000002", bin="bin.1")
+    assert g["nuclear_novelty"] == "new_species_candidate"
+    assert by(rep["rollup"]["thresholds"], marker="18S")["genus"] == 95.0
+    # no references at all: the recorded calls stand
+    cfg.raw["place"]["refs"] = str(tmp / "nowhere")
+    _, rep = make_report(cfg, store)
+    g = by(rep["bins"], job="SRR0000002", bin="bin.1")
+    assert (g["nuclear_novelty"], g["novelty_source"]) == ("new_genus_candidate", "recorded")
+
+
+def test_rounding_at_a_cutoff_keeps_the_recorded_call(tmp):
+    cfg, store = setup(tmp)
+    root = cfg.results_dir / "SRR0000002"
+    write_markers(root / "placement",
+                  [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": CYAN, "nuclear_novelty": "new_genus_candidate",
+                    "nuclear_best_identity": 97.0}],
+                  [placement("bin.1:18S_x:1", "18S", 97.0, CYAN, "new_genus_candidate")],   # was 96.996
+                  [locus("bin.1:18S_x:1", "bin.1", "18S")])
+    _, rep = make_report(cfg, store)
+    assert by(rep["bins"], job="SRR0000002", bin="bin.1")["nuclear_novelty"] == "new_genus_candidate"
+
+
+def test_plastid_only_novelty_is_not_a_candidate(tmp):
+    cfg, store = setup(tmp)
+    root = cfg.results_dir / "SRR0000002"
+    write_markers(root / "placement",
+                  [{"bin": "bin.1", "n_rbcL": 1, "plastid_lineage": CYAN, "plastid_novelty": "new_genus_candidate",
+                    "plastid_best_identity": 90.0, "photosynthetic_evidence": True}],
+                  [placement("bin.1:rbcL_x:1", "rbcL", 90.0, CYAN, "new_genus_candidate")],
+                  [locus("bin.1:rbcL_x:1", "bin.1", "rbcL")])
+    _, rep = make_report(cfg, store)
+    b = by(rep["bins"], job="SRR0000002", bin="bin.1")
+    assert b["call"] == "new_genus_candidate" and b["novelty_basis"] == "rbcL only"
+    assert b["novel_candidate"] == "" and "plastid_only_novelty" in b["needs_review"]
+    assert b["algal"] == "yes"
+
+
+def test_algal_genomes_need_evidence(tmp):
+    cfg, store = setup(tmp)
+    # an HQ bin with no markers, no plastid and an undetermined euk_qc call is not counted
+    write_qc(cfg.results_dir / "SRR0000003" / "qc" / "euk_qc" / "summary.tsv",
+             [qc("bin.1", "HQ", 95.0, 1.0, alga="undetermined", plastid_bp=0)])
+    write_markers(cfg.results_dir / "SRR0000003" / "placement", [{"bin": "bin.1"}], [], [])
+    _, rep = make_report(cfg, store)
+    b = by(rep["bins"], job="SRR0000003", bin="bin.1")
+    assert b["call"] == "unplaced" and b["algal"] == ""
+    assert by(rep["samples"], job="SRR0000003")["algal_genomes"] == 0
+
+
+def test_qc_flags_feed_review(tmp):
+    cfg, store = setup(tmp)
+    write_qc(cfg.results_dir / "SRR0000001" / "qc" / "euk_qc" / "summary.tsv",
+             [qc("bin.1", "HQ", 96.1, 1.2, flags="may_hold_two_eukaryotes: duplicated markers | "
+                 "chimera warning: 12% outside Chlorophyta at class")])
+    _, rep = make_report(cfg, store)
+    b = by(rep["bins"], job="SRR0000001", bin="bin.1")
+    assert "may_hold_two_eukaryotes" in b["needs_review"] and "chimera warning" in b["needs_review"]
+
+
+def test_job_being_redone_shows_scratch_not_old_archive(tmp):
+    cfg, store = setup(tmp)
+    # job 1 reset from qc and re-run in scratch: the new QC says MQ, the old archive HQ
+    write_job(cfg.work / "SRR0000001", [qc("bin.1", "MQ", 70.0, 2.0)],
+              [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": OST, "nuclear_novelty": "known_species",
+                "nuclear_best_identity": 100.0}],
+              [placement("bin.1:18S_x:1", "18S", 100.0, OST, "known_species")],
+              [locus("bin.1:18S_x:1", "bin.1", "18S")], placement_dir="place/markers")
+    store.reset_from("SRR0000001", "qc", "test")
+    _, rep = make_report(cfg, store)
+    s1 = by(rep["samples"], job="SRR0000001")
+    assert (s1["outputs"], s1["MQ"], s1["HQ"]) == ("scratch", 1, 0)
+    assert by(rep["bins"], job="SRR0000001", bin="bin.1")["call"] == "known_species"
+
+
+def test_thresholds_file_edge_cases(tmp):
+    tax = fake_taxonomy_with_groups()
+    p = tmp / "t.json"
+    p.write_bytes(b"\xef\xbb\xbf" + json.dumps({"18S": cut(PROVISIONAL["18S"])}).encode())   # Notepad BOM
+    assert results.NoveltyRules.load(p, tax).default["18S"].genus == 97.0
+    for bad in ({"18S": 5}, cut(PROVISIONAL["18S"])):
+        p.write_text(json.dumps(bad))
+        with pytest.raises(ConfigError):
+            results.NoveltyRules.load(p, tax)
+
+
+def test_real_import_through_markers_src_restores_sys_path(tmp):
+    cfg, _ = setup(tmp)
+    before = list(sys.path)
+    tax = results._markers_taxonomy(cfg)
+    assert tax is not None and hasattr(tax, "Thresholds")
+    assert sys.path == before
