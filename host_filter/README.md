@@ -45,7 +45,7 @@ In the pilot runner this all happens inside the `qc` step once `[host]` is set i
 
 ## Which host genomes
 
-Download references with NCBI Datasets (`datasets download genome taxon "<species>" --reference --include genome`) or from the genome project's own site. Sketch each once.
+For the pilot, `hosts/prepare_hosts.py` does all of this: it downloads the chosen reference for every host-associated pilot run, leaves algal symbiont contigs out of them, sketches them and fills `[host]` in `pilot.toml`. See `hosts/README.md` for the run-by-run choices. For other samples, download references with NCBI Datasets (`datasets download genome taxon "<species>" --reference --include genome`) or from the genome project's own site, and sketch each once.
 
 | Samples | Host references worth sketching |
 |---|---|
