@@ -646,10 +646,45 @@ Add-Step 'host-sketches' 'prep' 'Download and sketch the host genomes and write 
     Must -Exe $PY -ArgList @($script, 'plan', '--db', $HOSTDIR) -Log $log -What 'prepare_hosts.py plan'
 }
 
+Add-Step 'genome-ani' 'prep' 'Catalog and sketch the published algal genomes for the genome-level novelty check, then set [ani] db in pilot.toml (genome_ani)' {
+    $log = Join-Path $LOGS 'genome-ani.log'
+    $src = Join-Path $AL 'genome_ani\src'
+    if (-not (Test-Path -LiteralPath $src)) { throw "no ${src}: run step algae-repo (git pull) first" }
+    if (-not (Test-Path -LiteralPath $PILOT_TOML)) { throw "no ${PILOT_TOML}: run step pilot-toml first" }
+    $ani = Join-Path $DB 'genome_ani'
+    $env:PYTHONPATH = $src; $env:PYTHONIOENCODING = 'utf-8'
+    if (-not (Test-Path -LiteralPath (Join-Path $ani 'catalog.tsv'))) {
+        Must -Exe $PY -ArgList @('-m', 'genome_ani', 'catalog', '--db', $ani) -Log $log -What 'genome_ani catalog'
+    }
+    # fetch resumes: a second pass retries only the genomes that failed (network hiccups).
+    # Genomes that still fail (withdrawn assemblies and the like) are left out with a warning,
+    # so one bad genome cannot block the pilot; the count goes into the done marker.
+    $c = 1; $pass = 0
+    while ($c -eq 1 -and $pass -lt 2) {
+        $pass++
+        if ($pass -gt 1) { Say '  some genomes failed; retrying those in 60 s' 'Yellow'; Start-Sleep -Seconds 60 }
+        $c = With-LowPriority { Invoke-Native -Exe $PY -ArgList @('-m', 'genome_ani', 'fetch', '--db', $ani, '--threads', "$PrepThreads") -Log $log }
+        if ($c -ne 0 -and $c -ne 1) { throw "genome_ani fetch failed (exit code $c); see $log" }
+    }
+    $failed = 0
+    if ($c -eq 1) {
+        if (-not (Test-Path -LiteralPath (Join-Path $ani 'index.json'))) { throw "genome_ani fetch built no index; see $log" }
+        $ft = Join-Path $ani 'fetch_failures.tsv'
+        if (Test-Path -LiteralPath $ft) { $failed = @(Get-Content -LiteralPath $ft | Select-Object -Skip 1 | Where-Object { $_.Trim() }).Count }
+        $total = @(Get-Content -LiteralPath (Join-Path $ani 'catalog.tsv') | Select-Object -Skip 1 | Where-Object { $_.Trim() }).Count
+        $cap = [math]::Max(10, [math]::Floor($total * 0.02))
+        if ($failed -gt $cap) { throw "${failed} of ${total} genomes failed to fetch or sketch (more than ${cap}), so the novelty check would miss too many; likely an NCBI or network problem. Run this step again later; see ${ft}" }
+        Say "  WARNING: ${failed} genome(s) still failed after two passes and are left out (listed in ${ft}). To retry them later: delete $(Marker 'genome-ani') and run -Step genome-ani." 'Yellow'
+    }
+    Must -Exe $PY -ArgList @('-m', 'genome_ani', 'info', '--db', $ani) -Log $log -What 'genome_ani info'
+    Must -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'helpers\set_ani_toml.py'), $PILOT_TOML, $src, $ani) -Log $log -What 'set [ani] db in pilot.toml'
+    return @{ ani_failed = $failed }
+}
+
 # ---------------- pilot track: config, smoke checks, batch 4a, controls, forecast
 Add-Step 'pilot-config' 'pilot' 'Check that every database, sketch and command pilot.toml names exists' {
     $log = Join-Path $LOGS 'pilot-config.log'
-    $pre = @('pilot-toml', 'tools', 'pydeps', 'qc-db', 'pr2-refs', 'rbcl-apply', 'host-sketches')
+    $pre = @('pilot-toml', 'tools', 'pydeps', 'qc-db', 'pr2-refs', 'rbcl-apply', 'host-sketches', 'genome-ani')
     if (-not $PilotWithoutWp4) { $pre = @('wp4-merge') + $pre }
     $need = $pre | Where-Object { -not (Test-Done $_) }
     if ($need) { Gate "The pilot needs these steps first: $($need -join ', '). Run them (-Track prep, -Track solver), then this again." }
