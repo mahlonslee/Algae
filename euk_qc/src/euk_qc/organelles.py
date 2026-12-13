@@ -346,6 +346,12 @@ def write_outputs(out: Path, files: list[OrganelleFile], bins: list[NuclearBin],
                 "paired_untyped_files": ",".join(d["organelle_untyped"]["files"]),
             }
             fh.write("\t".join(_fmt(vals[c]) for c in PAIRED_COLUMNS) + "\n")
+    # a rerun into the same folder must not leave a FASTA from the last run behind
+    for suffix in ("paired_plastid", "paired_mitochondrion", "paired_untyped"):
+        for stale in out.glob(f"*.{suffix}.fa"):
+            stale.unlink(missing_ok=True)
+    for t in ORGANELLE_TYPES:
+        (out / f"unpaired.{t}.fa").unlink(missing_ok=True)
     if not fasta:
         return
     groups: dict[str, list] = {}

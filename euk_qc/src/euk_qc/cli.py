@@ -301,13 +301,15 @@ def write_bin_outputs(out: Path, result, fasta: bool) -> None:
             hk = f"{k.host_kmer.host}:{k.host_kmer.hits}/{k.host_kmer.sampled}" if k.host_kmer else ""
             fh.write(f"{k.contig.id}\t{k.contig.length}\t{depth}\t{int(k.contig.circular)}\t"
                      f"{k.category}\t{k.reason}\t{t}\t{loci}\t{lin}\t{hk}\n")
-    if fasta:
-        groups = {"nuclear": NUCLEAR_KEEP, "plastid": ("plastid",), "mitochondrion": ("mitochondrion",),
-                  "removed": ("prokaryote", "host", "foreign_eukaryote", "short")}
-        for label, cats in groups.items():
-            contigs = result.contigs(*cats)
-            if contigs:
-                write_fasta(out / f"{name}.{label}.fa", contigs)
+    groups = {"nuclear": NUCLEAR_KEEP, "plastid": ("plastid",), "mitochondrion": ("mitochondrion",),
+              "removed": ("prokaryote", "host", "foreign_eukaryote", "short")}
+    for label, cats in groups.items():
+        # a rerun into the same folder must not leave a FASTA from the last run behind
+        target = out / f"{name}.{label}.fa"
+        target.unlink(missing_ok=True)
+        contigs = result.contigs(*cats)
+        if fasta and contigs:
+            write_fasta(target, contigs)
 
 
 def write_summary(path: Path, rows) -> None:

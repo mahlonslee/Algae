@@ -439,7 +439,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         "chimera": chim,
         "markers": comp,
         "markers_before_cleaning": comp_before,
-        "lineage": _bin_lineage(chim),
+        "lineage": _bin_lineage(calls, params),
     }
     return result
 
@@ -473,11 +473,31 @@ def _lineage_is_algal(calls, params) -> bool:
     return any(c in clades for c in params.algal_clades)
 
 
-def _bin_lineage(chim) -> str:
+def _bin_lineage(calls, params: Params) -> str:
+    """The bin's lineage down to class, as a CAT-style walk over the assigned
+    nuclear contigs weighted by bp. At each rank only the contigs that agree
+    with the names already chosen are counted. Contigs whose lineage ends above
+    the rank are neutral. Contigs that skip the rank (a diatom has no kingdom in
+    NCBI) are counted as a vote for "no name here". A name needs more than half
+    of the counted bp, so a minor contaminant cannot set a rank; when most of
+    the bp skips the rank, the rank is left out and the walk goes on."""
+    active = [k for k in calls if k.category in NUCLEAR_KEEP and k.vote is not None
+              and k.vote.n_loci >= params.min_loci_for_call]
     parts = []
-    for rank in RANKS[:4]:
-        dom = chim["ranks"].get(rank, {}).get("dominant")
-        if not dom:
+    for i, rank in enumerate(RANKS[:4]):
+        # contigs with a name at this rank or deeper; the rest have nothing to say from here on
+        active = [k for k in active if any(k.vote.lineage.ranks[i:])]
+        if not active:
             break
-        parts.append(f"{rank[0]}__{dom}")
+        tally: dict = {}
+        for k in active:
+            key = k.vote.lineage.ranks[i]       # None: skips this rank but names a deeper one
+            tally[key] = tally.get(key, 0) + k.contig.length
+        total = sum(tally.values())
+        best = max(tally, key=lambda n: (tally[n], n is None, n or ""))
+        if tally[best] * 2 <= total:
+            break
+        if best is not None:
+            parts.append(f"{rank[0]}__{best}")
+        active = [k for k in active if k.vote.lineage.ranks[i] == best]
     return ";".join(parts)

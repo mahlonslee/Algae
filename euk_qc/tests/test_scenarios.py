@@ -281,3 +281,54 @@ def test_single_locus_plastid_fragment_not_called_nuclear_by_tiara_is_plastid(tm
     r = s.run(tmp_root)
     assert r["_contigs"]["cpfrag"] == "plastid"
     assert r["_contigs"]["cpfrag2"] == "plastid"
+
+
+def test_diatom_bin_lineage_skips_the_missing_kingdom_rank(tmp_root):
+    # F1: NCBI gives Stramenopiles no kingdom; the bin lineage must still reach class
+    s = Scenario()
+    for i in range(10):
+        s.contig(f"ph_{i}", 400_000, 30.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=8)
+    r = s.run(tmp_root / "pure")
+    assert r["lineage"] == "d__Eukaryota;p__Bacillariophyta;c__Bacillariophyceae"
+    # one small green contig must not give the diatom a kingdom
+    s.contig("green_1", 30_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
+    r = s.run(tmp_root / "green")
+    assert r["lineage"] == "d__Eukaryota;p__Bacillariophyta;c__Bacillariophyceae"
+
+
+def test_bin_lineage_stops_where_no_taxon_holds_a_majority(tmp_root):
+    s = Scenario()
+    for i in range(4):
+        s.contig(f"ch_{i}", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
+        s.contig(f"os_{i}", 300_000, 30.0, taxon="ostreo", tiara=("eukarya", "n/a"))
+    r = s.run(tmp_root)
+    assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta"
+
+
+def test_solver_circ_name_token_marks_a_circle(tmp_root):
+    # F2: a cyanobacteria-like contig is a plastid only when circular or deep; here only the
+    # solver's _circ name token says it is circular (same depth as the nucleus)
+    s = clean_alga(completeness=80)
+    s.contig("b1_c40_len120000_circ", 120_000, 30.0, taxon="synecho", pident=70.0)
+    r = s.run(tmp_root)
+    assert r["_contigs"]["b1_c40_len120000_circ"] == "plastid"
+    row = next(l for l in (r["_out"] / "bin1.contigs.tsv").read_text().splitlines()
+               if l.startswith("b1_c40_len120000_circ\t"))
+    assert row.split("\t")[3] == "1"
+
+
+def test_rerun_into_the_same_folder_removes_stale_fasta(tmp_root):
+    # F4: the second run has no plastid; the first run's plastid FASTA must not survive
+    s = clean_alga(completeness=80)
+    out = s.run(tmp_root)["_out"]
+    assert (out / "bin1.plastid.fa").exists()
+    (out / "my_notes.fa").write_text(">x\nACGT\n", encoding="utf-8")
+    s.contigs = [c for c in s.contigs if c[0] != "cp_1"]
+    s.hits = [h for h in s.hits if h[0] != "cp_1"]
+    s.tiara.pop("cp_1")
+    s.run(tmp_root)
+    assert not (out / "bin1.plastid.fa").exists()
+    assert (out / "bin1.nuclear.fa").exists()
+    assert (out / "my_notes.fa").exists()
+    s.run(tmp_root, "--no-fasta")
+    assert not (out / "bin1.nuclear.fa").exists()

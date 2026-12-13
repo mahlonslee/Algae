@@ -26,6 +26,8 @@ SUBJECTS = {"chlamy_cp": "plastid", "chlamy_mt": "mitochondrion", "ostreo_cp": "
 
 CHLAMY_BIN = "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae"
 OSTREO_BIN = "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae"
+# what `euk_qc run` writes for a diatom bin: NCBI gives Stramenopiles no kingdom rank, so the
+# lineage skips it (checked end to end in test_diatom_bin_from_run_pairs_its_plastid)
 DIATOM_BIN = "d__Eukaryota;p__Bacillariophyta;c__Bacillariophyceae"
 
 
@@ -52,7 +54,7 @@ class Sample:
                           "nuclear_depth": depth})
         return self
 
-    def run(self, root: Path, *extra, subjects=True) -> dict:
+    def run(self, root: Path, *extra, subjects=True, out: Path | None = None) -> dict:
         seqs = root / "seqs"
         seqs.mkdir(parents=True)
         for name, rows in self.files.items():
@@ -70,7 +72,7 @@ class Sample:
             fh.write("\t".join(cols) + "\n")
             for b in self.bins:
                 fh.write("\t".join(str(b[c]) for c in cols) + "\n")
-        out = root / "out"
+        out = out or root / "out"
         argv = ["organelles", "--seqs", str(seqs), "--out", str(out), "--bins-summary", str(root / "summary.tsv"),
                 "--diamond", str(root / "diamond.tsv"), "--lineages", str(root / "lineages.tsv"),
                 "--tiara", str(root / "tiara.txt"), *extra]
@@ -252,3 +254,49 @@ def test_circle_without_any_evidence_is_still_reported_as_a_circle(tmp_path):
     s = Sample().nuclear("bin.1", CHLAMY_BIN, 30.0).seq("ns1circ0001", "c1", 4_570, 200.0)
     f = s.run(tmp_path, "--circular-glob", "ns1circ*")["files"]["ns1circ0001"]
     assert f["kind"] == "circle" and f["circular"] == "True" and f["category"] == "unknown"
+
+
+def test_diatom_bin_from_run_pairs_its_plastid(tmp_path):
+    # F1: the nuclear lineage comes from a real `euk_qc run` of a diatom bin (no kingdom
+    # rank in its lineage), not a hand-written one; its plastid circle must pair with it
+    from conftest import Scenario
+    sc = Scenario("phaeo")
+    for i in range(10):
+        sc.contig(f"ph_{i}", 200_000, 30.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=8)
+    sc.run(tmp_path / "run")
+    with open(tmp_path / "run" / "out" / "summary.tsv", newline="", encoding="utf-8") as fh:
+        row = next(csv.DictReader(fh, delimiter="\t"))
+    assert row["lineage"] == DIATOM_BIN
+    s = Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+    s.bins.append({c: row[c] for c in ("bin", "tier", "alga_call", "lineage", "nuclear_depth")})
+    s.seq("ns1circ0001", "cp1", 117_000, 800.0, taxa=["diatom_cp"], circular=True)
+    f = s.run(tmp_path / "org", "--circular-glob", "ns1circ*")["files"]["ns1circ0001"]
+    assert f["category"] == "plastid" and f["paired_bin"] == "phaeo"
+    assert f["pair_basis"] == "lineage agrees to class"
+
+
+def test_solver_circ_name_is_a_circle(tmp_path):
+    # F2: opus_onephase marks closed circles with a _circ name token, not circular=true
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("ns1x", "ns1x_c0_len150000_circ", 150_000, 600.0, taxa=["synecho"]))
+    f = s.run(tmp_path, subjects=False)["files"]["ns1x"]
+    assert f["kind"] == "circle" and f["category"] == "plastid"
+
+
+def test_rerun_removes_stale_organelle_fasta(tmp_path):
+    # F4: a second run into the same folder must not keep FASTA files the new run did not write
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("ns1circ0001", "cp1", 205_000, 900.0, taxa=["chlamy_cp"], circular=True))
+    r = s.run(tmp_path / "a", "--circular-glob", "ns1circ*")
+    out = r["out"]
+    assert (out / "bin.1.paired_plastid.fa").is_file()
+    (out / "unpaired.plastid.fa").write_text(">old\nACGT\n", encoding="utf-8")
+    (out / "notes.txt").write_text("mine", encoding="utf-8")
+    # the same circle, now with no nuclear bin to pair with, into the same --out
+    s2 = Sample().seq("ns1circ0001", "cp1", 205_000, 900.0, taxa=["chlamy_cp"], circular=True)
+    s2.run(tmp_path / "b", "--circular-glob", "ns1circ*", out=out)
+    assert not (out / "bin.1.paired_plastid.fa").exists()
+    assert ">cp1" in (out / "unpaired.plastid.fa").read_text(encoding="utf-8")
+    assert (out / "notes.txt").read_text(encoding="utf-8") == "mine"
+    s2.run(tmp_path / "c", "--circular-glob", "ns1circ*", "--no-fasta", out=out)
+    assert not (out / "unpaired.plastid.fa").exists()
