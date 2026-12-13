@@ -33,8 +33,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # PowerShell 5.1 quotes a native argument that ends in '\' badly when it has a space
-$DbDir = $DbDir.TrimEnd('\', '/')
-if ($Cache) { $Cache = $Cache.TrimEnd('\', '/') }
+function Trim-Dir([string]$p) { if ($p.Length -gt 3 -and $p -notmatch ':[\\/]$') { return $p.TrimEnd('\', '/') } return $p }
+$DbDir = Trim-Dir $DbDir
+if ($Cache) { $Cache = Trim-Dir $Cache }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $src = Join-Path (Join-Path $repo 'euk_qc') 'src'
@@ -61,12 +62,17 @@ if ($MaxAssemblies -gt 0) { $cmdArgs += @('--max-assemblies', "$MaxAssemblies") 
 $cmdArgs += $ExtraArgs
 
 Write-Host "> $Python $($cmdArgs -join ' ')"
+if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
+    [Console]::Error.WriteLine("Python not found: '$Python'. Pass -Python C:\path\to\python.exe.")
+    exit 2
+}
 # DIAMOND writes progress to stderr; under 'Stop', PowerShell 5.1 turns that into a
 # terminating error when output is redirected (*> build.log), so relax it for the run
 $ErrorActionPreference = 'Continue'
 & $Python @cmdArgs
 $code = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
+if ($null -eq $code) { exit 1 }
 if ($code -eq 3) {
     Write-Host 'Some genome downloads failed. Run the same command again to retry them (add --allow-missing to build without them).'
     exit 3

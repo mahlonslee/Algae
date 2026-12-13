@@ -221,3 +221,14 @@ def test_failed_download_stops_before_makedb(mirror, tmp_path, monkeypatch):
     assert main(_args(mirror, out, "--diamond", DIAMOND, "--no-eukprot", "--allow-missing")) == 0
     build = json.loads((out / "algae_ref.build.json").read_text())
     assert build["missing_assemblies"] == ["GCF_000009725.1"] and build["self_test"] == "ok"
+
+
+@pytest.mark.skipif(not DIAMOND, reason="needs a diamond binary (PATH or DIAMOND=...)")
+def test_rebuild_with_other_inputs_does_not_reuse_old_combine(mirror, tmp_path):
+    out = tmp_path / "db"
+    assert main(_args(mirror, out, "--diamond", DIAMOND, "--max-assemblies", "2", "--keep-fasta",
+                      "--no-eukprot")) == 0
+    (out / "algae_ref.dmnd").unlink()
+    assert main(_args(mirror, out, "--diamond", DIAMOND)) == 0
+    build = json.loads((out / "algae_ref.build.json").read_text())
+    assert build["assemblies"] == 9 and build["eukprot"]["data_sets_used"] == 3

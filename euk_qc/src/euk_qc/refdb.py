@@ -593,14 +593,23 @@ class Build:
         tmap = self.cache / f"{self.name}.taxonmap.tsv.gz"
         osub = self.out / "organelle_subjects.tsv"
         marker = self.cache / f"{self.name}.combine.json"
+        # reuse a finished combine only when it was made from exactly these inputs
+        fingerprint = {"assemblies": sorted(str(p) for _, p in got),
+                       "organelles": sorted(str(p) for fs in organelle_files.values() for p in fs),
+                       "eukprot": [str(p) for p in eukprot] if eukprot else None,
+                       "eukprot_size": eukprot[1].stat().st_size if eukprot else None,
+                       "eukprot_all": self.eukprot_all, "missing": missing}
+        stats = None
         if marker.exists() and faa.exists() and tmap.exists() and osub.exists():
-            stats = json.loads(marker.read_text(encoding="utf-8"))
-            log(f"combine: already done ({stats['proteins']:,} proteins), reusing {faa}")
-        else:
+            old = json.loads(marker.read_text(encoding="utf-8"))
+            if old.get("fingerprint") == fingerprint:
+                stats = old["stats"]
+                log(f"combine: already done from the same inputs ({stats['proteins']:,} proteins), reusing {faa}")
+        if stats is None:
             marker.unlink(missing_ok=True)
             stats = self._combine(tax, got, organelle_files, eukprot, faa, tmap, osub)
             stats["missing_assemblies"] = missing
-            marker.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+            marker.write_text(json.dumps({"fingerprint": fingerprint, "stats": stats}, indent=2), encoding="utf-8")
 
         # makedb -------------------------------------------------------------------------
         tmp_db = self.out / f"{self.name}.tmp"
@@ -623,6 +632,7 @@ class Build:
                 f"Check the DIAMOND version and the taxon map, then run again.")
             return 1
         os.replace(tmp_dmnd, dmnd)
+        marker.unlink(missing_ok=True)
         log(f"done: {dmnd} ({stats['dmnd_gb']} GB, {stats['proteins']:,} proteins); self-test ok")
         if not self.keep_fasta:
             faa.unlink(missing_ok=True)
@@ -842,6 +852,8 @@ class Build:
             for i, (head, seq) in enumerate(read_faa(fh)):
                 if i % stride == 0 and len(seq) >= 50:
                     picked.append((head, seq))
+                if len(picked) >= 30 or i >= 31 * stride:
+                    break
         q.write_text("".join(f">{h}\n{s}\n" for h, s in picked), encoding="ascii")
         o = self.cache / "selftest.tsv"
         res = subprocess.run([self.diamond, "blastp", "-q", str(q), "-d", str(dmnd), "-o", str(o),
