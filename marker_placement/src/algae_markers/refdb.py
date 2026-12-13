@@ -20,13 +20,19 @@ from typing import Iterable, Iterator
 
 from .fasta import read_fasta, seq_id, write_fasta
 from .taxonomy import (
+    DEFAULT_GROUP_THRESHOLDS,
+    DEFAULT_THRESHOLD_STATUS,
     DEFAULT_THRESHOLDS,
     RANK_INDEX,
     Lineage,
     Thresholds,
     lineage_from_str,
+    algal_group,
+    follows_package_defaults,
     lineage_to_str,
     parse_pr2_header,
+    thresholds_from_dict,
+    thresholds_to_dict,
 )
 from .tools import Toolbox, makeblastdb, run
 
@@ -48,6 +54,13 @@ class RefSet:
     thresholds: Thresholds
     backbone: list[str] = field(default_factory=list)
     meta: dict = field(default_factory=dict)
+    group_thresholds: dict[str, Thresholds] = field(default_factory=dict)
+
+    def thresholds_for(self, lineage: Lineage) -> Thresholds:
+        """The thresholds for a reference lineage: its algal group's own set
+        where calibration gave one, otherwise the marker-wide set."""
+        group = algal_group(lineage)
+        return self.group_thresholds.get(group, self.thresholds) if group else self.thresholds
 
     @property
     def db(self) -> Path:
@@ -70,13 +83,23 @@ class RefSet:
                 taxonomy[sid] = lineage_from_str(lin)
         backbone_file = folder / "backbone.txt"
         backbone = backbone_file.read_text(encoding="utf-8").split() if backbone_file.exists() else []
+        marker = meta["marker"]
+        # Folders built with the package defaults follow the current defaults,
+        # so a new calibration applies without rebuilding; see
+        # follows_package_defaults for folders built before thresholds_source.
+        if follows_package_defaults(meta):
+            pooled = DEFAULT_THRESHOLDS[marker]
+            by_group = dict(DEFAULT_GROUP_THRESHOLDS.get(marker, {}))
+        else:
+            pooled, by_group = thresholds_from_dict(meta["thresholds"])
         return cls(
-            marker=meta["marker"],
+            marker=marker,
             folder=folder,
             taxonomy=taxonomy,
-            thresholds=Thresholds.from_dict(meta["thresholds"]),
+            thresholds=pooled,
             backbone=backbone,
             meta=meta,
+            group_thresholds=by_group,
         )
 
     def backbone_alignment(self) -> dict[str, str]:
@@ -173,6 +196,7 @@ def build_refset(
     tools: Toolbox,
     source: str,
     thresholds: Thresholds | None = None,
+    group_thresholds: dict[str, Thresholds] | None = None,
     min_length: int = 0,
     backbone_rank: str = "class",
     align_backbone: bool = True,
@@ -197,15 +221,23 @@ def build_refset(
             fh.write(f"{sid}\t{lineage_to_str(lineage)}\n")
     backbone = choose_backbone(kept, backbone_rank, max_len=MAX_BACKBONE_LEN.get(marker, 10**9))
     (out_dir / "backbone.txt").write_text("\n".join(backbone) + "\n", encoding="utf-8")
-    thresholds = thresholds or DEFAULT_THRESHOLDS[marker]
+    if thresholds is None:
+        th_source = "package_default"
+        th_dict = thresholds_to_dict(DEFAULT_THRESHOLDS[marker], DEFAULT_GROUP_THRESHOLDS.get(marker))
+        status = DEFAULT_THRESHOLD_STATUS[marker]
+    else:
+        th_source = "file"
+        th_dict = thresholds_to_dict(thresholds, group_thresholds)
+        status = "given with --thresholds"
     meta = {
         "marker": marker,
         "source": source,
         "n_sequences": len(kept),
         "n_backbone": len(backbone),
         "backbone_rank": backbone_rank,
-        "thresholds": thresholds.as_dict(),
-        "thresholds_status": "provisional, not yet calibrated",
+        "thresholds": th_dict,
+        "thresholds_source": th_source,
+        "thresholds_status": status,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     makeblastdb(tools, out_dir / f"{DB_NAME}.fasta", out_dir / DB_NAME, "nucl")

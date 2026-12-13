@@ -233,11 +233,12 @@ def cut(values):
 
 
 def write_refs(refs: Path, **over):
-    """meta.json of each reference set, as build-ref writes it."""
+    """meta.json of each reference set, as build-ref writes it. All are marked as
+    built from a thresholds file, so the expected calls below hold whatever the
+    package defaults are (folders built with the defaults follow the current
+    defaults, which the calibration changed)."""
     for m, v in PROVISIONAL.items():
-        meta = {"marker": m, "thresholds": cut(over.get(m, v))}
-        if m in over:
-            meta["thresholds_source"] = "file"
+        meta = {"marker": m, "thresholds": cut(over.get(m, v)), "thresholds_source": "file"}
         (refs / m).mkdir(parents=True, exist_ok=True)
         (refs / m / "meta.json").write_text(json.dumps(meta))
 
@@ -578,3 +579,32 @@ def test_real_import_through_markers_src_restores_sys_path(tmp):
     tax = results._markers_taxonomy(cfg)
     assert tax is not None and hasattr(tax, "Thresholds")
     assert sys.path == before
+
+
+def test_reference_sets_built_with_package_defaults(tmp):
+    """thresholds_source 'package_default' means the current algae_markers defaults; an
+    older meta.json without the key keeps custom values but follows the defaults when it
+    stored the old rule of thumb."""
+    # algae_markers is not installed in this package's CI: load it from the
+    # repository, as the report does through [paths] markers_src.
+    sys.path.insert(0, str(MARKERS_SRC))
+    try:
+        import algae_markers.taxonomy as tax
+    finally:
+        sys.path.remove(str(MARKERS_SRC))
+
+    cfg, store = setup(tmp)
+    refs = Path(cfg.raw["place"]["refs"])
+    write_refs(refs)
+    m18 = json.loads((refs / "18S" / "meta.json").read_text())
+    m18["thresholds_source"] = "package_default"
+    (refs / "18S" / "meta.json").write_text(json.dumps(m18))
+    _, rep = make_report(cfg, store)
+    assert by(rep["rollup"]["thresholds"], marker="18S", set="default")["genus"] == tax.DEFAULT_THRESHOLDS["18S"].genus
+
+    # Older folders: no thresholds_source at all.
+    for values, expected in ((PROVISIONAL["18S"], tax.DEFAULT_THRESHOLDS["18S"].genus),
+                             ((99.0, 95.0, 93.0, 90.0, 85.0), 95.0)):
+        (refs / "18S" / "meta.json").write_text(json.dumps({"marker": "18S", "thresholds": cut(values)}))
+        _, rep = make_report(cfg, store)
+        assert by(rep["rollup"]["thresholds"], marker="18S", set="default")["genus"] == expected

@@ -79,8 +79,8 @@ def test_thresholds_and_novelty():
     t = DEFAULT_THRESHOLDS["18S"]
     assert t.novelty(99.5) == "known_species"
     assert t.novelty(98.0) == "new_species_candidate"
-    assert t.novelty(96.0) == "new_genus_candidate"
-    assert t.novelty(80.0) == "new_class_or_deeper"
+    assert t.novelty(94.0) == "new_genus_candidate"
+    assert t.novelty(70.0) == "new_class_or_deeper"
     assert DEFAULT_THRESHOLDS["rbcL"].novelty(96.0) == "new_species_candidate"
 
 

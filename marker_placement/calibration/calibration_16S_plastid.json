@@ -1,0 +1,1607 @@
+{
+  "marker": "16S_plastid",
+  "objective": "conservative",
+  "keep": 0.9,
+  "thresholds": {
+    "species": 97.4,
+    "genus": 91.5,
+    "family": 83.3,
+    "order": 80.6,
+    "class": 80.5
+  },
+  "thresholds_by_group": {
+    "diatoms": {
+      "species": 98.0,
+      "genus": 97.9,
+      "family": 97.8,
+      "order": 97.7,
+      "class": 96.1
+    },
+    "euglenids": {
+      "species": 96.1,
+      "genus": 88.5,
+      "family": 84.1,
+      "order": 83.0,
+      "class": 81.0
+    },
+    "green_algae": {
+      "species": 94.8,
+      "genus": 90.9,
+      "family": 85.2,
+      "order": 85.1,
+      "class": 83.1
+    },
+    "red_algae": {
+      "species": 97.4,
+      "genus": 96.6,
+      "family": 94.7,
+      "order": 93.7,
+      "class": 90.0
+    }
+  },
+  "old_thresholds": {
+    "species": 99.5,
+    "genus": 98.0,
+    "family": 96.0,
+    "order": 93.0,
+    "class": 90.0
+  },
+  "n_queries": 487,
+  "queries_per_group": {
+    "charophytes": 18,
+    "chlorarachniophytes": 4,
+    "cryptophytes": 8,
+    "diatoms": 74,
+    "dinoflagellates": 6,
+    "euglenids": 117,
+    "glaucophytes": 5,
+    "green_algae": 154,
+    "haptophytes": 13,
+    "other_ochrophytes": 15,
+    "red_algae": 73
+  },
+  "n_trials": 2696,
+  "cross_validated": {
+    "pooled": {
+      "ranks": {
+        "species": {
+          "balanced_accuracy": 0.812,
+          "sensitivity": 0.901,
+          "specificity": 0.7231,
+          "n": 2696,
+          "fold_thresholds": [
+            98.3,
+            96.5
+          ]
+        },
+        "genus": {
+          "balanced_accuracy": 0.6838,
+          "sensitivity": 0.9179,
+          "specificity": 0.4497,
+          "n": 2696,
+          "fold_thresholds": [
+            91.6,
+            91.7
+          ]
+        },
+        "family": {
+          "balanced_accuracy": 0.5523,
+          "sensitivity": 0.9211,
+          "specificity": 0.1835,
+          "n": 1795,
+          "fold_thresholds": [
+            83.3,
+            86.9
+          ]
+        },
+        "order": {
+          "balanced_accuracy": 0.5767,
+          "sensitivity": 0.9088,
+          "specificity": 0.2447,
+          "n": 2541,
+          "fold_thresholds": [
+            80.6,
+            86.8
+          ]
+        },
+        "class": {
+          "balanced_accuracy": 0.5258,
+          "sensitivity": 0.9229,
+          "specificity": 0.1287,
+          "n": 2692,
+          "fold_thresholds": [
+            80.3,
+            84.2
+          ]
+        }
+      },
+      "groups": {
+        "charophytes": {
+          "trials": 73,
+          "exact_call_accuracy": 0.2558,
+          "within_one_step": 0.5116,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.8431,
+          "new_genus_claim_precision": 1.0
+        },
+        "chlorarachniophytes": {
+          "trials": 20,
+          "exact_call_accuracy": 0.0769,
+          "within_one_step": 0.8462,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.4667,
+          "new_genus_claim_precision": 1.0
+        },
+        "cryptophytes": {
+          "trials": 44,
+          "exact_call_accuracy": 0.2308,
+          "within_one_step": 0.3846,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.8667,
+          "new_genus_claim_precision": 1.0
+        },
+        "diatoms": {
+          "trials": 442,
+          "exact_call_accuracy": 0.0792,
+          "within_one_step": 0.224,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.9971,
+          "new_genus_claim_precision": 1.0
+        },
+        "dinoflagellates": {
+          "trials": 36,
+          "exact_call_accuracy": 0.2222,
+          "within_one_step": 0.5833,
+          "two_or_more_steps_too_novel": 0.4167,
+          "false_new_genus_rate": 0.6,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 0.8125
+        },
+        "euglenids": {
+          "trials": 702,
+          "exact_call_accuracy": 0.3689,
+          "within_one_step": 0.7721,
+          "two_or_more_steps_too_novel": 0.0712,
+          "false_new_genus_rate": 0.1674,
+          "missed_new_genus_rate": 0.0405,
+          "new_genus_claim_precision": 0.9202
+        },
+        "glaucophytes": {
+          "trials": 29,
+          "exact_call_accuracy": 0.0769,
+          "within_one_step": 0.2692,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.4091,
+          "new_genus_claim_precision": 1.0
+        },
+        "green_algae": {
+          "trials": 805,
+          "exact_call_accuracy": 0.2368,
+          "within_one_step": 0.4967,
+          "two_or_more_steps_too_novel": 0.0315,
+          "false_new_genus_rate": 0.1111,
+          "missed_new_genus_rate": 0.3539,
+          "new_genus_claim_precision": 0.9499
+        },
+        "haptophytes": {
+          "trials": 77,
+          "exact_call_accuracy": 0.1316,
+          "within_one_step": 0.3553,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.6935,
+          "new_genus_claim_precision": 1.0
+        },
+        "other_ochrophytes": {
+          "trials": 65,
+          "exact_call_accuracy": 0.3111,
+          "within_one_step": 0.5333,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.6222,
+          "new_genus_claim_precision": 1.0
+        },
+        "red_algae": {
+          "trials": 403,
+          "exact_call_accuracy": 0.0935,
+          "within_one_step": 0.3569,
+          "two_or_more_steps_too_novel": 0.0028,
+          "false_new_genus_rate": 0.0247,
+          "missed_new_genus_rate": 0.7609,
+          "new_genus_claim_precision": 0.9747
+        }
+      },
+      "overall": {
+        "trials": 2696,
+        "exact_call_accuracy": 0.2207,
+        "within_one_step": 0.5019,
+        "two_or_more_steps_too_novel": 0.0357,
+        "false_new_genus_rate": 0.0987,
+        "missed_new_genus_rate": 0.4913,
+        "new_genus_claim_precision": 0.9376
+      }
+    },
+    "by_group": {
+      "ranks": {
+        "species": {
+          "balanced_accuracy": 0.8105,
+          "sensitivity": 0.9154,
+          "specificity": 0.7057,
+          "n": 2696,
+          "fold_thresholds": [
+            98.3,
+            96.5
+          ]
+        },
+        "genus": {
+          "balanced_accuracy": 0.677,
+          "sensitivity": 0.9232,
+          "specificity": 0.4307,
+          "n": 2696,
+          "fold_thresholds": [
+            91.6,
+            91.7
+          ]
+        },
+        "family": {
+          "balanced_accuracy": 0.5575,
+          "sensitivity": 0.9149,
+          "specificity": 0.2,
+          "n": 1795,
+          "fold_thresholds": [
+            83.3,
+            86.9
+          ]
+        },
+        "order": {
+          "balanced_accuracy": 0.581,
+          "sensitivity": 0.9089,
+          "specificity": 0.2532,
+          "n": 2541,
+          "fold_thresholds": [
+            80.6,
+            86.8
+          ]
+        },
+        "class": {
+          "balanced_accuracy": 0.5242,
+          "sensitivity": 0.928,
+          "specificity": 0.1204,
+          "n": 2692,
+          "fold_thresholds": [
+            80.3,
+            84.2
+          ]
+        }
+      },
+      "groups": {
+        "charophytes": {
+          "trials": 73,
+          "exact_call_accuracy": 0.2558,
+          "within_one_step": 0.5116,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.8431,
+          "new_genus_claim_precision": 1.0
+        },
+        "chlorarachniophytes": {
+          "trials": 20,
+          "exact_call_accuracy": 0.0769,
+          "within_one_step": 0.8462,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.4667,
+          "new_genus_claim_precision": 1.0
+        },
+        "cryptophytes": {
+          "trials": 44,
+          "exact_call_accuracy": 0.2308,
+          "within_one_step": 0.3846,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.8667,
+          "new_genus_claim_precision": 1.0
+        },
+        "diatoms": {
+          "trials": 442,
+          "exact_call_accuracy": 0.0792,
+          "within_one_step": 0.224,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.9971,
+          "new_genus_claim_precision": 1.0
+        },
+        "dinoflagellates": {
+          "trials": 36,
+          "exact_call_accuracy": 0.2222,
+          "within_one_step": 0.5833,
+          "two_or_more_steps_too_novel": 0.4167,
+          "false_new_genus_rate": 0.6,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 0.8125
+        },
+        "euglenids": {
+          "trials": 702,
+          "exact_call_accuracy": 0.302,
+          "within_one_step": 0.7379,
+          "two_or_more_steps_too_novel": 0.0328,
+          "false_new_genus_rate": 0.1459,
+          "missed_new_genus_rate": 0.145,
+          "new_genus_claim_precision": 0.9218
+        },
+        "glaucophytes": {
+          "trials": 29,
+          "exact_call_accuracy": 0.0769,
+          "within_one_step": 0.2692,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.4091,
+          "new_genus_claim_precision": 1.0
+        },
+        "green_algae": {
+          "trials": 805,
+          "exact_call_accuracy": 0.2467,
+          "within_one_step": 0.6076,
+          "two_or_more_steps_too_novel": 0.0464,
+          "false_new_genus_rate": 0.0741,
+          "missed_new_genus_rate": 0.4578,
+          "new_genus_claim_precision": 0.9598
+        },
+        "haptophytes": {
+          "trials": 77,
+          "exact_call_accuracy": 0.1316,
+          "within_one_step": 0.3553,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.6935,
+          "new_genus_claim_precision": 1.0
+        },
+        "other_ochrophytes": {
+          "trials": 65,
+          "exact_call_accuracy": 0.3111,
+          "within_one_step": 0.5333,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.6222,
+          "new_genus_claim_precision": 1.0
+        },
+        "red_algae": {
+          "trials": 403,
+          "exact_call_accuracy": 0.0935,
+          "within_one_step": 0.3569,
+          "two_or_more_steps_too_novel": 0.0028,
+          "false_new_genus_rate": 0.0247,
+          "missed_new_genus_rate": 0.7609,
+          "new_genus_claim_precision": 0.9747
+        }
+      },
+      "overall": {
+        "trials": 2696,
+        "exact_call_accuracy": 0.2034,
+        "within_one_step": 0.52,
+        "two_or_more_steps_too_novel": 0.0282,
+        "false_new_genus_rate": 0.0813,
+        "missed_new_genus_rate": 0.5476,
+        "new_genus_claim_precision": 0.9419
+      }
+    },
+    "old": {
+      "ranks": {
+        "species": {
+          "balanced_accuracy": 0.8006,
+          "sensitivity": 0.7027,
+          "specificity": 0.8985,
+          "n": 2696
+        },
+        "genus": {
+          "balanced_accuracy": 0.7922,
+          "sensitivity": 0.7243,
+          "specificity": 0.8602,
+          "n": 2696
+        },
+        "family": {
+          "balanced_accuracy": 0.7292,
+          "sensitivity": 0.6859,
+          "specificity": 0.7724,
+          "n": 1795
+        },
+        "order": {
+          "balanced_accuracy": 0.7417,
+          "sensitivity": 0.795,
+          "specificity": 0.6884,
+          "n": 2541
+        },
+        "class": {
+          "balanced_accuracy": 0.6536,
+          "sensitivity": 0.8313,
+          "specificity": 0.4759,
+          "n": 2692
+        }
+      },
+      "groups": {
+        "charophytes": {
+          "trials": 73,
+          "exact_call_accuracy": 0.4651,
+          "within_one_step": 0.6977,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.1765,
+          "new_genus_claim_precision": 1.0
+        },
+        "chlorarachniophytes": {
+          "trials": 20,
+          "exact_call_accuracy": 0.6923,
+          "within_one_step": 0.9231,
+          "two_or_more_steps_too_novel": 0.0769,
+          "false_new_genus_rate": 0.2,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 0.9375
+        },
+        "cryptophytes": {
+          "trials": 44,
+          "exact_call_accuracy": 0.2051,
+          "within_one_step": 0.6923,
+          "two_or_more_steps_too_novel": 0.0256,
+          "false_new_genus_rate": 0.2857,
+          "missed_new_genus_rate": 0.2667,
+          "new_genus_claim_precision": 0.8462
+        },
+        "diatoms": {
+          "trials": 442,
+          "exact_call_accuracy": 0.1244,
+          "within_one_step": 0.3756,
+          "two_or_more_steps_too_novel": 0.0113,
+          "false_new_genus_rate": 0.1075,
+          "missed_new_genus_rate": 0.6447,
+          "new_genus_claim_precision": 0.9254
+        },
+        "dinoflagellates": {
+          "trials": 36,
+          "exact_call_accuracy": 0.1944,
+          "within_one_step": 0.5,
+          "two_or_more_steps_too_novel": 0.5,
+          "false_new_genus_rate": 0.9,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 0.7429
+        },
+        "euglenids": {
+          "trials": 702,
+          "exact_call_accuracy": 0.2493,
+          "within_one_step": 0.5399,
+          "two_or_more_steps_too_novel": 0.4587,
+          "false_new_genus_rate": 0.5494,
+          "missed_new_genus_rate": 0.0043,
+          "new_genus_claim_precision": 0.7849
+        },
+        "glaucophytes": {
+          "trials": 29,
+          "exact_call_accuracy": 0.4231,
+          "within_one_step": 1.0,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 1.0
+        },
+        "green_algae": {
+          "trials": 805,
+          "exact_call_accuracy": 0.4222,
+          "within_one_step": 0.8212,
+          "two_or_more_steps_too_novel": 0.1358,
+          "false_new_genus_rate": 0.4074,
+          "missed_new_genus_rate": 0.1218,
+          "new_genus_claim_precision": 0.8754
+        },
+        "haptophytes": {
+          "trials": 77,
+          "exact_call_accuracy": 0.3684,
+          "within_one_step": 0.8026,
+          "two_or_more_steps_too_novel": 0.0395,
+          "false_new_genus_rate": 0.2,
+          "missed_new_genus_rate": 0.129,
+          "new_genus_claim_precision": 0.9474
+        },
+        "other_ochrophytes": {
+          "trials": 65,
+          "exact_call_accuracy": 0.4889,
+          "within_one_step": 0.9778,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.1333,
+          "new_genus_claim_precision": 1.0
+        },
+        "red_algae": {
+          "trials": 403,
+          "exact_call_accuracy": 0.4278,
+          "within_one_step": 0.966,
+          "two_or_more_steps_too_novel": 0.0113,
+          "false_new_genus_rate": 0.3827,
+          "missed_new_genus_rate": 0.0621,
+          "new_genus_claim_precision": 0.9069
+        }
+      },
+      "overall": {
+        "trials": 2696,
+        "exact_call_accuracy": 0.3115,
+        "within_one_step": 0.6726,
+        "two_or_more_steps_too_novel": 0.1833,
+        "false_new_genus_rate": 0.3817,
+        "missed_new_genus_rate": 0.1759,
+        "new_genus_claim_precision": 0.8628
+      }
+    },
+    "balanced_by_group": {
+      "ranks": {
+        "species": {
+          "balanced_accuracy": 0.8325,
+          "sensitivity": 0.8004,
+          "specificity": 0.8646,
+          "n": 2696,
+          "fold_thresholds": [
+            99.3,
+            99.2
+          ]
+        },
+        "genus": {
+          "balanced_accuracy": 0.8086,
+          "sensitivity": 0.8231,
+          "specificity": 0.7941,
+          "n": 2696,
+          "fold_thresholds": [
+            98.3,
+            96.4
+          ]
+        },
+        "family": {
+          "balanced_accuracy": 0.7395,
+          "sensitivity": 0.7842,
+          "specificity": 0.6949,
+          "n": 1795,
+          "fold_thresholds": [
+            95.8,
+            94.3
+          ]
+        },
+        "order": {
+          "balanced_accuracy": 0.7485,
+          "sensitivity": 0.8162,
+          "specificity": 0.6808,
+          "n": 2541,
+          "fold_thresholds": [
+            93.8,
+            92.7
+          ]
+        },
+        "class": {
+          "balanced_accuracy": 0.7881,
+          "sensitivity": 0.8186,
+          "specificity": 0.7575,
+          "n": 2692,
+          "fold_thresholds": [
+            92.4,
+            92.6
+          ]
+        }
+      },
+      "groups": {
+        "charophytes": {
+          "trials": 73,
+          "exact_call_accuracy": 0.4884,
+          "within_one_step": 0.7209,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.1961,
+          "new_genus_claim_precision": 1.0
+        },
+        "chlorarachniophytes": {
+          "trials": 20,
+          "exact_call_accuracy": 0.6923,
+          "within_one_step": 0.9231,
+          "two_or_more_steps_too_novel": 0.0769,
+          "false_new_genus_rate": 0.2,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 0.9375
+        },
+        "cryptophytes": {
+          "trials": 44,
+          "exact_call_accuracy": 0.3333,
+          "within_one_step": 0.6667,
+          "two_or_more_steps_too_novel": 0.0256,
+          "false_new_genus_rate": 0.2857,
+          "missed_new_genus_rate": 0.3667,
+          "new_genus_claim_precision": 0.8261
+        },
+        "diatoms": {
+          "trials": 442,
+          "exact_call_accuracy": 0.1312,
+          "within_one_step": 0.3439,
+          "two_or_more_steps_too_novel": 0.009,
+          "false_new_genus_rate": 0.043,
+          "missed_new_genus_rate": 0.7679,
+          "new_genus_claim_precision": 0.9529
+        },
+        "dinoflagellates": {
+          "trials": 36,
+          "exact_call_accuracy": 0.25,
+          "within_one_step": 0.5278,
+          "two_or_more_steps_too_novel": 0.4722,
+          "false_new_genus_rate": 0.6,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 0.8125
+        },
+        "euglenids": {
+          "trials": 702,
+          "exact_call_accuracy": 0.3675,
+          "within_one_step": 0.8846,
+          "two_or_more_steps_too_novel": 0.0926,
+          "false_new_genus_rate": 0.1803,
+          "missed_new_genus_rate": 0.0661,
+          "new_genus_claim_precision": 0.9125
+        },
+        "glaucophytes": {
+          "trials": 29,
+          "exact_call_accuracy": 0.6923,
+          "within_one_step": 1.0,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.0,
+          "new_genus_claim_precision": 1.0
+        },
+        "green_algae": {
+          "trials": 805,
+          "exact_call_accuracy": 0.3974,
+          "within_one_step": 0.8361,
+          "two_or_more_steps_too_novel": 0.0861,
+          "false_new_genus_rate": 0.1905,
+          "missed_new_genus_rate": 0.2614,
+          "new_genus_claim_precision": 0.9267
+        },
+        "haptophytes": {
+          "trials": 77,
+          "exact_call_accuracy": 0.4605,
+          "within_one_step": 0.6711,
+          "two_or_more_steps_too_novel": 0.0526,
+          "false_new_genus_rate": 0.2,
+          "missed_new_genus_rate": 0.2258,
+          "new_genus_claim_precision": 0.9412
+        },
+        "other_ochrophytes": {
+          "trials": 65,
+          "exact_call_accuracy": 0.5778,
+          "within_one_step": 0.9778,
+          "two_or_more_steps_too_novel": 0.0,
+          "false_new_genus_rate": 0.0,
+          "missed_new_genus_rate": 0.2222,
+          "new_genus_claim_precision": 1.0
+        },
+        "red_algae": {
+          "trials": 403,
+          "exact_call_accuracy": 0.6062,
+          "within_one_step": 0.9235,
+          "two_or_more_steps_too_novel": 0.0113,
+          "false_new_genus_rate": 0.2469,
+          "missed_new_genus_rate": 0.1584,
+          "new_genus_claim_precision": 0.9313
+        }
+      },
+      "overall": {
+        "trials": 2696,
+        "exact_call_accuracy": 0.3787,
+        "within_one_step": 0.7621,
+        "two_or_more_steps_too_novel": 0.0622,
+        "false_new_genus_rate": 0.1684,
+        "missed_new_genus_rate": 0.277,
+        "new_genus_claim_precision": 0.926
+      }
+    }
+  },
+  "in_sample": {
+    "ranks": {
+      "species": {
+        "balanced_accuracy": 0.8199,
+        "sensitivity": 0.9173,
+        "specificity": 0.7226,
+        "n": 2696
+      },
+      "genus": {
+        "balanced_accuracy": 0.7078,
+        "sensitivity": 0.9142,
+        "specificity": 0.5014,
+        "n": 2696
+      },
+      "family": {
+        "balanced_accuracy": 0.6273,
+        "sensitivity": 0.9537,
+        "specificity": 0.3009,
+        "n": 1795
+      },
+      "order": {
+        "balanced_accuracy": 0.6078,
+        "sensitivity": 0.9483,
+        "specificity": 0.2674,
+        "n": 2541
+      },
+      "class": {
+        "balanced_accuracy": 0.5243,
+        "sensitivity": 0.9438,
+        "specificity": 0.1048,
+        "n": 2692
+      }
+    },
+    "groups": {
+      "charophytes": {
+        "trials": 73,
+        "exact_call_accuracy": 0.2558,
+        "within_one_step": 0.5116,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.8431,
+        "new_genus_claim_precision": 1.0
+      },
+      "chlorarachniophytes": {
+        "trials": 20,
+        "exact_call_accuracy": 0.0769,
+        "within_one_step": 0.3846,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.4667,
+        "new_genus_claim_precision": 1.0
+      },
+      "cryptophytes": {
+        "trials": 44,
+        "exact_call_accuracy": 0.1795,
+        "within_one_step": 0.359,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.8667,
+        "new_genus_claim_precision": 1.0
+      },
+      "diatoms": {
+        "trials": 442,
+        "exact_call_accuracy": 0.181,
+        "within_one_step": 0.4163,
+        "two_or_more_steps_too_novel": 0.0294,
+        "false_new_genus_rate": 0.1075,
+        "missed_new_genus_rate": 0.6877,
+        "new_genus_claim_precision": 0.916
+      },
+      "dinoflagellates": {
+        "trials": 36,
+        "exact_call_accuracy": 0.3056,
+        "within_one_step": 0.75,
+        "two_or_more_steps_too_novel": 0.1667,
+        "false_new_genus_rate": 0.6,
+        "missed_new_genus_rate": 0.0,
+        "new_genus_claim_precision": 0.8125
+      },
+      "euglenids": {
+        "trials": 702,
+        "exact_call_accuracy": 0.3462,
+        "within_one_step": 0.7821,
+        "two_or_more_steps_too_novel": 0.0299,
+        "false_new_genus_rate": 0.0773,
+        "missed_new_genus_rate": 0.1386,
+        "new_genus_claim_precision": 0.9573
+      },
+      "glaucophytes": {
+        "trials": 29,
+        "exact_call_accuracy": 0.0769,
+        "within_one_step": 0.2692,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.5455,
+        "new_genus_claim_precision": 1.0
+      },
+      "green_algae": {
+        "trials": 805,
+        "exact_call_accuracy": 0.2169,
+        "within_one_step": 0.5116,
+        "two_or_more_steps_too_novel": 0.0364,
+        "false_new_genus_rate": 0.0847,
+        "missed_new_genus_rate": 0.4156,
+        "new_genus_claim_precision": 0.9574
+      },
+      "haptophytes": {
+        "trials": 77,
+        "exact_call_accuracy": 0.1316,
+        "within_one_step": 0.3947,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.7097,
+        "new_genus_claim_precision": 1.0
+      },
+      "other_ochrophytes": {
+        "trials": 65,
+        "exact_call_accuracy": 0.3111,
+        "within_one_step": 0.5333,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.6222,
+        "new_genus_claim_precision": 1.0
+      },
+      "red_algae": {
+        "trials": 403,
+        "exact_call_accuracy": 0.3881,
+        "within_one_step": 0.864,
+        "two_or_more_steps_too_novel": 0.0085,
+        "false_new_genus_rate": 0.0741,
+        "missed_new_genus_rate": 0.1894,
+        "new_genus_claim_precision": 0.9775
+      }
+    },
+    "overall": {
+      "trials": 2696,
+      "exact_call_accuracy": 0.272,
+      "within_one_step": 0.6204,
+      "two_or_more_steps_too_novel": 0.0273,
+      "false_new_genus_rate": 0.0813,
+      "missed_new_genus_rate": 0.3896,
+      "new_genus_claim_precision": 0.9563
+    }
+  },
+  "old_thresholds_scored": {
+    "ranks": {
+      "species": {
+        "balanced_accuracy": 0.8006,
+        "sensitivity": 0.7027,
+        "specificity": 0.8985,
+        "n": 2696
+      },
+      "genus": {
+        "balanced_accuracy": 0.7922,
+        "sensitivity": 0.7243,
+        "specificity": 0.8602,
+        "n": 2696
+      },
+      "family": {
+        "balanced_accuracy": 0.7292,
+        "sensitivity": 0.6859,
+        "specificity": 0.7724,
+        "n": 1795
+      },
+      "order": {
+        "balanced_accuracy": 0.7417,
+        "sensitivity": 0.795,
+        "specificity": 0.6884,
+        "n": 2541
+      },
+      "class": {
+        "balanced_accuracy": 0.6536,
+        "sensitivity": 0.8313,
+        "specificity": 0.4759,
+        "n": 2692
+      }
+    },
+    "groups": {
+      "charophytes": {
+        "trials": 73,
+        "exact_call_accuracy": 0.4651,
+        "within_one_step": 0.6977,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.1765,
+        "new_genus_claim_precision": 1.0
+      },
+      "chlorarachniophytes": {
+        "trials": 20,
+        "exact_call_accuracy": 0.6923,
+        "within_one_step": 0.9231,
+        "two_or_more_steps_too_novel": 0.0769,
+        "false_new_genus_rate": 0.2,
+        "missed_new_genus_rate": 0.0,
+        "new_genus_claim_precision": 0.9375
+      },
+      "cryptophytes": {
+        "trials": 44,
+        "exact_call_accuracy": 0.2051,
+        "within_one_step": 0.6923,
+        "two_or_more_steps_too_novel": 0.0256,
+        "false_new_genus_rate": 0.2857,
+        "missed_new_genus_rate": 0.2667,
+        "new_genus_claim_precision": 0.8462
+      },
+      "diatoms": {
+        "trials": 442,
+        "exact_call_accuracy": 0.1244,
+        "within_one_step": 0.3756,
+        "two_or_more_steps_too_novel": 0.0113,
+        "false_new_genus_rate": 0.1075,
+        "missed_new_genus_rate": 0.6447,
+        "new_genus_claim_precision": 0.9254
+      },
+      "dinoflagellates": {
+        "trials": 36,
+        "exact_call_accuracy": 0.1944,
+        "within_one_step": 0.5,
+        "two_or_more_steps_too_novel": 0.5,
+        "false_new_genus_rate": 0.9,
+        "missed_new_genus_rate": 0.0,
+        "new_genus_claim_precision": 0.7429
+      },
+      "euglenids": {
+        "trials": 702,
+        "exact_call_accuracy": 0.2493,
+        "within_one_step": 0.5399,
+        "two_or_more_steps_too_novel": 0.4587,
+        "false_new_genus_rate": 0.5494,
+        "missed_new_genus_rate": 0.0043,
+        "new_genus_claim_precision": 0.7849
+      },
+      "glaucophytes": {
+        "trials": 29,
+        "exact_call_accuracy": 0.4231,
+        "within_one_step": 1.0,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.0,
+        "new_genus_claim_precision": 1.0
+      },
+      "green_algae": {
+        "trials": 805,
+        "exact_call_accuracy": 0.4222,
+        "within_one_step": 0.8212,
+        "two_or_more_steps_too_novel": 0.1358,
+        "false_new_genus_rate": 0.4074,
+        "missed_new_genus_rate": 0.1218,
+        "new_genus_claim_precision": 0.8754
+      },
+      "haptophytes": {
+        "trials": 77,
+        "exact_call_accuracy": 0.3684,
+        "within_one_step": 0.8026,
+        "two_or_more_steps_too_novel": 0.0395,
+        "false_new_genus_rate": 0.2,
+        "missed_new_genus_rate": 0.129,
+        "new_genus_claim_precision": 0.9474
+      },
+      "other_ochrophytes": {
+        "trials": 65,
+        "exact_call_accuracy": 0.4889,
+        "within_one_step": 0.9778,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.1333,
+        "new_genus_claim_precision": 1.0
+      },
+      "red_algae": {
+        "trials": 403,
+        "exact_call_accuracy": 0.4278,
+        "within_one_step": 0.966,
+        "two_or_more_steps_too_novel": 0.0113,
+        "false_new_genus_rate": 0.3827,
+        "missed_new_genus_rate": 0.0621,
+        "new_genus_claim_precision": 0.9069
+      }
+    },
+    "overall": {
+      "trials": 2696,
+      "exact_call_accuracy": 0.3115,
+      "within_one_step": 0.6726,
+      "two_or_more_steps_too_novel": 0.1833,
+      "false_new_genus_rate": 0.3817,
+      "missed_new_genus_rate": 0.1759,
+      "new_genus_claim_precision": 0.8628
+    }
+  },
+  "current_thresholds_scored_in_sample": {
+    "ranks": {
+      "species": {
+        "balanced_accuracy": 0.8146,
+        "sensitivity": 0.9198,
+        "specificity": 0.7093,
+        "n": 2696
+      },
+      "genus": {
+        "balanced_accuracy": 0.7041,
+        "sensitivity": 0.9191,
+        "specificity": 0.4891,
+        "n": 2696
+      },
+      "family": {
+        "balanced_accuracy": 0.6168,
+        "sensitivity": 0.9622,
+        "specificity": 0.2714,
+        "n": 1795
+      },
+      "order": {
+        "balanced_accuracy": 0.5954,
+        "sensitivity": 0.9524,
+        "specificity": 0.2383,
+        "n": 2541
+      },
+      "class": {
+        "balanced_accuracy": 0.5243,
+        "sensitivity": 0.9438,
+        "specificity": 0.1048,
+        "n": 2692
+      }
+    },
+    "groups": {
+      "charophytes": {
+        "trials": 73,
+        "exact_call_accuracy": 0.2558,
+        "within_one_step": 0.5116,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.8431,
+        "new_genus_claim_precision": 1.0
+      },
+      "chlorarachniophytes": {
+        "trials": 20,
+        "exact_call_accuracy": 0.0769,
+        "within_one_step": 0.3846,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.4667,
+        "new_genus_claim_precision": 1.0
+      },
+      "cryptophytes": {
+        "trials": 44,
+        "exact_call_accuracy": 0.1795,
+        "within_one_step": 0.359,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.8667,
+        "new_genus_claim_precision": 1.0
+      },
+      "diatoms": {
+        "trials": 442,
+        "exact_call_accuracy": 0.129,
+        "within_one_step": 0.3145,
+        "two_or_more_steps_too_novel": 0.0181,
+        "false_new_genus_rate": 0.0538,
+        "missed_new_genus_rate": 0.8223,
+        "new_genus_claim_precision": 0.9254
+      },
+      "dinoflagellates": {
+        "trials": 36,
+        "exact_call_accuracy": 0.3056,
+        "within_one_step": 0.75,
+        "two_or_more_steps_too_novel": 0.1667,
+        "false_new_genus_rate": 0.6,
+        "missed_new_genus_rate": 0.0,
+        "new_genus_claim_precision": 0.8125
+      },
+      "euglenids": {
+        "trials": 702,
+        "exact_call_accuracy": 0.3462,
+        "within_one_step": 0.7821,
+        "two_or_more_steps_too_novel": 0.0299,
+        "false_new_genus_rate": 0.0773,
+        "missed_new_genus_rate": 0.1386,
+        "new_genus_claim_precision": 0.9573
+      },
+      "glaucophytes": {
+        "trials": 29,
+        "exact_call_accuracy": 0.0769,
+        "within_one_step": 0.2692,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.5455,
+        "new_genus_claim_precision": 1.0
+      },
+      "green_algae": {
+        "trials": 805,
+        "exact_call_accuracy": 0.202,
+        "within_one_step": 0.4553,
+        "two_or_more_steps_too_novel": 0.0298,
+        "false_new_genus_rate": 0.0847,
+        "missed_new_genus_rate": 0.4156,
+        "new_genus_claim_precision": 0.9574
+      },
+      "haptophytes": {
+        "trials": 77,
+        "exact_call_accuracy": 0.1316,
+        "within_one_step": 0.3947,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.7097,
+        "new_genus_claim_precision": 1.0
+      },
+      "other_ochrophytes": {
+        "trials": 65,
+        "exact_call_accuracy": 0.3111,
+        "within_one_step": 0.5333,
+        "two_or_more_steps_too_novel": 0.0,
+        "false_new_genus_rate": 0.0,
+        "missed_new_genus_rate": 0.6222,
+        "new_genus_claim_precision": 1.0
+      },
+      "red_algae": {
+        "trials": 403,
+        "exact_call_accuracy": 0.3881,
+        "within_one_step": 0.864,
+        "two_or_more_steps_too_novel": 0.0085,
+        "false_new_genus_rate": 0.0741,
+        "missed_new_genus_rate": 0.1894,
+        "new_genus_claim_precision": 0.9775
+      }
+    },
+    "overall": {
+      "trials": 2696,
+      "exact_call_accuracy": 0.2585,
+      "within_one_step": 0.5872,
+      "two_or_more_steps_too_novel": 0.0235,
+      "false_new_genus_rate": 0.074,
+      "missed_new_genus_rate": 0.4131,
+      "new_genus_claim_precision": 0.9585
+    }
+  },
+  "other_objective_thresholds": {
+    "objective": "balanced",
+    "species": 99.2,
+    "genus": 96.6,
+    "family": 94.5,
+    "order": 94.1,
+    "class": 92.7,
+    "by_group": {
+      "diatoms": {
+        "species": 99.3,
+        "genus": 99.2,
+        "family": 98.5,
+        "order": 98.4,
+        "class": 98.3
+      },
+      "euglenids": {
+        "species": 94.6,
+        "genus": 90.1,
+        "family": 86.1,
+        "order": 85.0,
+        "class": 84.9
+      },
+      "green_algae": {
+        "species": 97.3,
+        "genus": 95.2,
+        "family": 91.9,
+        "order": 91.5,
+        "class": 91.0
+      },
+      "red_algae": {
+        "species": 99.2,
+        "genus": 96.4,
+        "family": 94.3,
+        "order": 93.8,
+        "class": 92.4
+      }
+    }
+  },
+  "notes": [],
+  "identity_by_truth_rank": {
+    "charophytes": {
+      "class": {
+        "n": 30,
+        "p05": 88.707,
+        "median": 95.178,
+        "p95": 99.217
+      },
+      "division": {
+        "n": 21,
+        "p05": 88.707,
+        "median": 93.233,
+        "p95": 95.388
+      },
+      "species": {
+        "n": 11,
+        "p05": 99.797,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "genus": {
+        "n": 11,
+        "p05": 99.177,
+        "median": 99.461,
+        "p95": 99.933
+      }
+    },
+    "all": {
+      "class": {
+        "n": 589,
+        "p05": 81.784,
+        "median": 92.822,
+        "p95": 99.15
+      },
+      "division": {
+        "n": 342,
+        "p05": 82.246,
+        "median": 89.466,
+        "p95": 93.361
+      },
+      "species": {
+        "n": 222,
+        "p05": 94.833,
+        "median": 99.866,
+        "p95": 100.0
+      },
+      "genus": {
+        "n": 464,
+        "p05": 88.219,
+        "median": 98.283,
+        "p95": 100.0
+      },
+      "order": {
+        "n": 491,
+        "p05": 82.626,
+        "median": 94.44,
+        "p95": 99.474
+      },
+      "domain": {
+        "n": 125,
+        "p05": 80.144,
+        "median": 83.543,
+        "p95": 90.423
+      },
+      "family": {
+        "n": 338,
+        "p05": 84.17,
+        "median": 95.341,
+        "p95": 99.516
+      },
+      "subdivision": {
+        "n": 93,
+        "p05": 88.562,
+        "median": 97.668,
+        "p95": 98.891
+      },
+      "supergroup": {
+        "n": 10,
+        "p05": 90.286,
+        "median": 90.47,
+        "p95": 91.361
+      }
+    },
+    "chlorarachniophytes": {
+      "species": {
+        "n": 2,
+        "p05": 96.502,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "order": {
+        "n": 7,
+        "p05": 93.015,
+        "median": 95.341,
+        "p95": 95.341
+      },
+      "division": {
+        "n": 8,
+        "p05": 83.494,
+        "median": 85.576,
+        "p95": 85.802
+      },
+      "genus": {
+        "n": 3,
+        "p05": 99.649,
+        "median": 99.672,
+        "p95": 99.672
+      }
+    },
+    "cryptophytes": {
+      "species": {
+        "n": 5,
+        "p05": 98.328,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "order": {
+        "n": 6,
+        "p05": 91.042,
+        "median": 96.33,
+        "p95": 98.759
+      },
+      "class": {
+        "n": 11,
+        "p05": 94.412,
+        "median": 97.73,
+        "p95": 98.387
+      },
+      "domain": {
+        "n": 8,
+        "p05": 88.247,
+        "median": 91.948,
+        "p95": 92.229
+      },
+      "genus": {
+        "n": 9,
+        "p05": 92.025,
+        "median": 99.837,
+        "p95": 100.0
+      },
+      "family": {
+        "n": 5,
+        "p05": 97.73,
+        "median": 99.78,
+        "p95": 99.927
+      }
+    },
+    "diatoms": {
+      "species": {
+        "n": 37,
+        "p05": 97.049,
+        "median": 99.573,
+        "p95": 100.0
+      },
+      "family": {
+        "n": 70,
+        "p05": 97.299,
+        "median": 98.801,
+        "p95": 99.858
+      },
+      "class": {
+        "n": 145,
+        "p05": 95.014,
+        "median": 98.064,
+        "p95": 99.282
+      },
+      "subdivision": {
+        "n": 76,
+        "p05": 96.156,
+        "median": 97.865,
+        "p95": 98.891
+      },
+      "order": {
+        "n": 58,
+        "p05": 98.086,
+        "median": 98.86,
+        "p95": 99.586
+      },
+      "genus": {
+        "n": 56,
+        "p05": 97.387,
+        "median": 99.301,
+        "p95": 99.775
+      }
+    },
+    "dinoflagellates": {
+      "genus": {
+        "n": 8,
+        "p05": 84.951,
+        "median": 90.976,
+        "p95": 97.308
+      },
+      "order": {
+        "n": 7,
+        "p05": 71.016,
+        "median": 71.212,
+        "p95": 83.333
+      },
+      "class": {
+        "n": 5,
+        "p05": 71.016,
+        "median": 78.071,
+        "p95": 83.333
+      },
+      "division": {
+        "n": 5,
+        "p05": 71.016,
+        "median": 78.071,
+        "p95": 83.333
+      },
+      "family": {
+        "n": 4,
+        "p05": 78.071,
+        "median": 83.333,
+        "p95": 83.333
+      },
+      "species": {
+        "n": 2,
+        "p05": 97.422,
+        "median": 100.0,
+        "p95": 100.0
+      }
+    },
+    "euglenids": {
+      "genus": {
+        "n": 170,
+        "p05": 83.538,
+        "median": 96.169,
+        "p95": 100.0
+      },
+      "family": {
+        "n": 118,
+        "p05": 83.078,
+        "median": 87.789,
+        "p95": 92.704
+      },
+      "order": {
+        "n": 113,
+        "p05": 82.106,
+        "median": 86.199,
+        "p95": 88.951
+      },
+      "class": {
+        "n": 121,
+        "p05": 80.348,
+        "median": 83.977,
+        "p95": 86.655
+      },
+      "domain": {
+        "n": 117,
+        "p05": 80.144,
+        "median": 83.221,
+        "p95": 85.593
+      },
+      "species": {
+        "n": 63,
+        "p05": 94.733,
+        "median": 99.857,
+        "p95": 100.0
+      }
+    },
+    "glaucophytes": {
+      "species": {
+        "n": 2,
+        "p05": 99.451,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "order": {
+        "n": 12,
+        "p05": 91.535,
+        "median": 94.375,
+        "p95": 94.867
+      },
+      "supergroup": {
+        "n": 10,
+        "p05": 90.286,
+        "median": 90.47,
+        "p95": 91.361
+      },
+      "genus": {
+        "n": 5,
+        "p05": 98.74,
+        "median": 99.735,
+        "p95": 99.735
+      }
+    },
+    "green_algae": {
+      "order": {
+        "n": 209,
+        "p05": 82.974,
+        "median": 94.981,
+        "p95": 99.796
+      },
+      "class": {
+        "n": 151,
+        "p05": 83.133,
+        "median": 88.034,
+        "p95": 98.132
+      },
+      "division": {
+        "n": 202,
+        "p05": 81.847,
+        "median": 86.432,
+        "p95": 91.903
+      },
+      "species": {
+        "n": 61,
+        "p05": 94.22,
+        "median": 99.93,
+        "p95": 100.0
+      },
+      "genus": {
+        "n": 125,
+        "p05": 89.302,
+        "median": 98.337,
+        "p95": 100.0
+      },
+      "family": {
+        "n": 40,
+        "p05": 83.651,
+        "median": 93.429,
+        "p95": 99.518
+      }
+    },
+    "haptophytes": {
+      "species": {
+        "n": 7,
+        "p05": 99.525,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "family": {
+        "n": 19,
+        "p05": 95.772,
+        "median": 96.8,
+        "p95": 98.271
+      },
+      "class": {
+        "n": 19,
+        "p05": 95.414,
+        "median": 96.065,
+        "p95": 98.271
+      },
+      "division": {
+        "n": 19,
+        "p05": 88.021,
+        "median": 88.717,
+        "p95": 91.409
+      },
+      "order": {
+        "n": 5,
+        "p05": 91.703,
+        "median": 97.334,
+        "p95": 99.716
+      },
+      "genus": {
+        "n": 8,
+        "p05": 91.703,
+        "median": 99.851,
+        "p95": 100.0
+      }
+    },
+    "other_ochrophytes": {
+      "species": {
+        "n": 14,
+        "p05": 99.834,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "genus": {
+        "n": 6,
+        "p05": 99.395,
+        "median": 99.602,
+        "p95": 100.0
+      },
+      "class": {
+        "n": 24,
+        "p05": 89.963,
+        "median": 96.327,
+        "p95": 99.934
+      },
+      "subdivision": {
+        "n": 17,
+        "p05": 88.343,
+        "median": 90.519,
+        "p95": 92.488
+      },
+      "family": {
+        "n": 4,
+        "p05": 94.583,
+        "median": 94.795,
+        "p95": 94.795
+      }
+    },
+    "red_algae": {
+      "genus": {
+        "n": 63,
+        "p05": 96.485,
+        "median": 98.3,
+        "p95": 99.188
+      },
+      "order": {
+        "n": 74,
+        "p05": 93.466,
+        "median": 95.479,
+        "p95": 98.673
+      },
+      "class": {
+        "n": 83,
+        "p05": 89.296,
+        "median": 93.269,
+        "p95": 95.469
+      },
+      "division": {
+        "n": 87,
+        "p05": 89.324,
+        "median": 90.964,
+        "p95": 93.137
+      },
+      "species": {
+        "n": 18,
+        "p05": 95.889,
+        "median": 100.0,
+        "p95": 100.0
+      },
+      "family": {
+        "n": 78,
+        "p05": 94.482,
+        "median": 96.994,
+        "p95": 98.668
+      }
+    }
+  }
+}

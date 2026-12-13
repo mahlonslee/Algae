@@ -92,15 +92,25 @@ Outputs:
 
 **Naming and novelty** (`place.py`). The lineage is the lowest common ancestor of all hits within 0.5% of the best identity. It is then cut back to the finest rank the best identity supports, so near-identical 18S across sister genera gives a family-level name, as it should. Only hits covering at least 70% of the query count, which keeps short V4 clones from producing inflated identities.
 
-**Thresholds (provisional).** These are percent identity to the closest reference, and they are set in `taxonomy.py` or by a JSON passed with `--thresholds`:
+**Novelty thresholds (calibrated).** The novelty call comes from the percent identity to the closest reference. The 18S and plastid 16S cut-offs were measured against PR2 5.1.0 by leave-one-taxon-out tests: 1,174 algal species for 18S and 487 for plastid 16S. Each species was searched with its own record, species, genus, family, order and class hidden in turn. `calibration/README.md` has the method and every result. The marker-wide values are:
 
 | Marker | species | genus | family | order | class |
 |---|---|---|---|---|---|
-| 18S | 99.0 | 97.0 | 95.0 | 92.0 | 88.0 |
-| plastid 16S | 99.5 | 98.0 | 96.0 | 93.0 | 90.0 |
-| rbcL | 98.5 | 95.0 | 90.0 | 87.0 | 83.0 |
+| 18S | 98.6 | 95.2 | 84.8 | 82.8 | 76.0 |
+| plastid 16S | 97.4 | 91.5 | 83.3 | 80.6 | 80.5 |
+| rbcL (not yet calibrated) | 98.5 | 95.0 | 90.0 | 87.0 | 83.0 |
 
-These are common rules of thumb, not measured values. Near-full-length 18S separates genera but often not species, and rbcL evolves several times faster. They should be calibrated before any novelty claim (see below).
+Lineages with enough reference data have their own values, chosen from the lineage of the best hit. For 18S these are green algae, charophytes, red algae, diatoms, other ochrophytes, haptophytes, cryptophytes, dinoflagellates and euglenids. For plastid 16S they are green algae, red algae, diatoms and euglenids. Euglenid 18S, for example, needs a genus cut-off of 81.2%, and green-algal 18S needs 98.3%. The marker-wide family to class values are low because they cover every lineage at once; most lineages have their own. The lineages are listed in `ALGAL_GROUPS` and the values in `DEFAULT_GROUP_THRESHOLDS` in `taxonomy.py`.
+
+Each cut-off is set so that 90% of tests whose closest relative shares exactly that rank are at or above it. A "new genus" call is therefore wrong about 10% of the time when the closest relative is a congener. On genera held out of the fit, 18S identity gets the exact novelty rank right 34% of the time (28% with the old rules of thumb), comes within one step 66% of the time (65%), and is two or more steps too novel 4% of the time (6%). It misses slightly more new genera, 43% against 40%. Treat the call as a candidate rank, to be read with the tree placement and the other marker. `calibration/thresholds_balanced.json` is the alternative that weighs false and missed novelty equally. It gets the exact rank right 43% of the time, but roughly doubles wrong new-genus claims, to 21%.
+
+Reference folders built with the package defaults always follow the current defaults, so a recalibration applies without rebuilding. To use other values, pass a JSON in the format of `calibration/thresholds.json` to any build command with `--thresholds`. To measure them again, for example for rbcL once its reference exists:
+
+```
+python -m algae_markers calibrate --refs refs --marker rbcL --out calib --threads 8
+```
+
+This writes `calib/thresholds.json` and a full report. `--objective balanced` and `--keep 0.95` change the trade-off, and `--reuse-trials` refits in seconds without searching again.
 
 **Tree placement.** pplacer and EPA-ng are the usual tools for placing sequences on a fixed tree, but neither has a native Windows build. Instead, each query gets a small tree of its own. The query and up to 15 closest references (one per species) are added to the precomputed backbone alignment with `mafft --add --keeplength`, which takes about a second. Columns with more than 50% gaps are trimmed, and FastTree builds the tree (GTR+Gamma). The tree is rooted on the reference farthest from the query. The sister group's common lineage is the placement, and the support of the query-plus-sister clade is reported. References much longer than a full gene, such as PR2 records that include introns or flanking genome, stay out of trees because they bloat the alignment.
 
@@ -111,7 +121,7 @@ python -m pip install pytest
 python -m pytest tests
 ```
 
-The 17 unit tests need no external programs. The 8 integration tests run BLAST, MAFFT and FastTree on synthetic bins built around real public sequences, and are skipped if those tools are missing. They take about a minute. The work folders deliberately contain spaces. The real sequences are:
+The 40 unit tests need no external programs. The 10 integration tests run BLAST, MAFFT and FastTree on synthetic bins built around real public sequences, plus a small calibration run on the bundled PR2 extract, and are skipped if those tools are missing. They take about two minutes. The work folders deliberately contain spaces. The real sequences are:
 
 * *Ostreococcus tauri*: genomic 18S (PR2 `CR954212.101402.103167_G`), plastid-genome 16S (`CR954199.69730.71299_U`), and the RbcL protein (Swiss-Prot Q0P3J3), back-translated because Swiss-Prot has no nucleotide sequence.
 * *Nannochloropsis oceanica*: genomic 18S (`AFGK01001789.14839.16627_U`) and plastid 16S (`KC598090.113385.114875_U`).
@@ -126,6 +136,7 @@ The tests check the following:
 * Each marker gets the right genus or class.
 * An empty bin gives nothing.
 * With *Ostreococcus* left out of the references, its 18S is no longer a known species but still lands in Mamiellophyceae.
+* Calibration hides the right taxa, including in the second search with `-negative_seqidlist`, recovers known cut-offs from synthetic data, and writes threshold files that the build commands read back.
 
 `scripts/make_test_data.py` regenerates `tests/data/` from the PR2 release and Swiss-Prot.
 
@@ -135,13 +146,13 @@ The tests check the following:
 |---|---|---|---|
 | *O. tauri* | full PR2 | 100%, known species, genus *Ostreococcus*, tree sister *O. tauri* | 100%, *O. tauri* |
 | *N. oceanica* | full PR2 | 100%, known species. The name stops at family level because *Nannochloropsis* and *Microchloropsis* 18S are identical | 100%, *N. oceanica* |
-| *O. tauri* | PR2 without *Ostreococcus* | 95.7% to *Mantoniella*: **new genus candidate**, tree sister *Bathycoccus* (same family, Bathycoccaceae) | 95.6%: new family candidate, weak tree support |
-| *N. oceanica* | PR2 without *Nannochloropsis* and *Microchloropsis* | 99.6% to an unnamed environmental eustigmatophyte: "known species", flagged `best_hit_unnamed` | 90.1%: new order candidate. Plastid 16S references for this class are sparse |
+| *O. tauri* | PR2 without *Ostreococcus* | 95.7% to *Mantoniella*: **new order candidate**, tree sister *Bathycoccus* (same family, Bathycoccaceae), support 0.95. The right call is new genus. This is one of the roughly 4% of calls that come out two steps too novel. Under the old rule of thumb it was new genus | 95.6% to an unnamed Bathycoccaceae sequence: "known species", flagged `best_hit_unnamed`. The old rule of thumb said new family |
+| *N. oceanica* | PR2 without *Nannochloropsis* and *Microchloropsis* | 99.6% to an unnamed environmental eustigmatophyte: "known species", flagged `best_hit_unnamed` | 90.1%: new genus candidate, which is right. The old rule of thumb said new order. Plastid 16S references for this class are sparse |
 
-The last row shows why the flags matter. Against an environmental sequence, a match means the lineage is "seen but never named" rather than known. And a plastid-only novelty call can reflect a gap in the references rather than real novelty.
+These were re-run with the calibrated cut-offs. The last two rows show why the flags matter. Against an environmental sequence, a match means the lineage is "seen but never named" rather than known. And a plastid-only novelty call can reflect a gap in the references rather than real novelty.
 
 ## Next steps
 
-1. **Calibrate the thresholds.** For a sample of references, remove the reference's own species (then its genus, and so on), re-run the naming, and choose the thresholds that best separate same-genus from different-genus pairs. Do this per marker and per major lineage, since diatoms and green algae differ.
-2. Run `build-rbcl-ncbi` on the PC and add a *Nannochloropsis* rbcL test.
+1. Run `build-rbcl-ncbi` on the PC, then `calibrate --marker rbcL`, and add a *Nannochloropsis* rbcL test. 18S and plastid 16S are already calibrated (`calibration/`).
+2. Re-run `calibrate` when PR2 releases a new version. It takes under 2 hours on 4 cores.
 3. Optionally add *tufA* and 28S as extra markers. The seed and reference machinery is generic.
