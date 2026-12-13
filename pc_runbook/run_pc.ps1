@@ -649,23 +649,32 @@ Add-Step 'host-sketches' 'prep' 'Download and sketch the host genomes and write 
 Add-Step 'genome-ani' 'prep' 'Catalog and sketch the published algal genomes for the genome-level novelty check, then set [ani] db in pilot.toml (genome_ani)' {
     $log = Join-Path $LOGS 'genome-ani.log'
     $src = Join-Path $AL 'genome_ani\src'
-    if (-not (Test-Path -LiteralPath $src)) {
-        Say '  genome_ani is not in this repo yet (PR 20); skipped for now, the next run picks it up' 'Yellow'
-        return 'SKIP'
-    }
+    if (-not (Test-Path -LiteralPath $src)) { throw "no ${src}: run step algae-repo (git pull) first" }
     if (-not (Test-Path -LiteralPath $PILOT_TOML)) { throw "no ${PILOT_TOML}: run step pilot-toml first" }
     $ani = Join-Path $DB 'genome_ani'
     $env:PYTHONPATH = $src; $env:PYTHONIOENCODING = 'utf-8'
     if (-not (Test-Path -LiteralPath (Join-Path $ani 'catalog.tsv'))) {
         Must -Exe $PY -ArgList @('-m', 'genome_ani', 'catalog', '--db', $ani) -Log $log -What 'genome_ani catalog'
     }
-    With-LowPriority {
-        $c = Invoke-Native -Exe $PY -ArgList @('-m', 'genome_ani', 'fetch', '--db', $ani, '--threads', "$PrepThreads") -Log $log
-        if ($c -eq 1) { throw "some genomes could not be fetched or sketched (listed in $ani\fetch_failures.tsv); run again to retry only those" }
-        if ($c -ne 0) { throw "genome_ani fetch failed (exit code $c); see $log" }
+    # fetch resumes: a second pass retries only the genomes that failed (network hiccups).
+    # Genomes that still fail (withdrawn assemblies and the like) are left out with a warning,
+    # so one bad genome cannot block the pilot; the count goes into the done marker.
+    $c = 1; $pass = 0
+    while ($c -eq 1 -and $pass -lt 2) {
+        $pass++
+        $c = With-LowPriority { Invoke-Native -Exe $PY -ArgList @('-m', 'genome_ani', 'fetch', '--db', $ani, '--threads', "$PrepThreads") -Log $log }
+        if ($c -ne 0 -and $c -ne 1) { throw "genome_ani fetch failed (exit code $c); see $log" }
+    }
+    $failed = 0
+    if ($c -eq 1) {
+        if (-not (Test-Path -LiteralPath (Join-Path $ani 'index.json'))) { throw "genome_ani fetch built no index; see $log" }
+        $ft = Join-Path $ani 'fetch_failures.tsv'
+        if (Test-Path -LiteralPath $ft) { $failed = @(Get-Content -LiteralPath $ft | Select-Object -Skip 1 | Where-Object { $_.Trim() }).Count }
+        Say "  WARNING: ${failed} genome(s) still failed after two passes and are left out (listed in ${ft}). To retry them later: delete $(Marker 'genome-ani') and run -Step genome-ani." 'Yellow'
     }
     Must -Exe $PY -ArgList @('-m', 'genome_ani', 'info', '--db', $ani) -Log $log -What 'genome_ani info'
     Must -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'helpers\set_ani_toml.py'), $PILOT_TOML, $src, $ani) -Log $log -What 'set [ani] db in pilot.toml'
+    return @{ ani_failed = $failed }
 }
 
 # ---------------- pilot track: config, smoke checks, batch 4a, controls, forecast

@@ -26,7 +26,7 @@ The driver remembers each finished step in `C:\LLM Projects\Algae_ID\work\runboo
 | 14 | `rbcl-apply` | prep | Rebuild the rbcL reference from the downloaded records with the calibrated cut-offs | minutes | |
 | 14a | `pilot-toml` | prep | Copies [`pilot.pc.toml`](pilot.pc.toml) to `pilot_runner\pilot.toml`, only if there is none yet | seconds | |
 | 15 | `host-sketches` | prep | `host_filter\hosts\prepare_hosts.py run`: downloads (about 2.9 GB) and sketches the 22 host genomes and writes the `[host]` tables into `pilot.toml` itself, with a backup | about 1.5 h | |
-| 15a | `genome-ani` | prep | `genome_ani catalog`, then `fetch` (download and sketch one published genome per algal species from NCBI, resumable), then sets `[paths] genome_ani_src` and `[ani] db` in `pilot.toml` with a backup | hours, mostly download (NCBI zips are about a third of the genome size) | |
+| 15a | `genome-ani` | prep | `genome_ani catalog`, then `fetch` (download and sketch one published genome per algal species from NCBI, resumable), then sets `[paths] genome_ani_src` and `[ani] db` in `pilot.toml` with a backup. Failed genomes get one automatic retry; any that still fail are left out with a warning and counted in the done marker (`ani_failed`), so they cannot block the pilot | hours, mostly download (NCBI zips are about a third of the genome size) | |
 | 16 | `pilot-config` | pilot | Checks that every database, sketch, lineage folder and command `pilot.toml` names exists ([`helpers\check_pilot_toml.py`](helpers/check_pilot_toml.py)) | seconds | Something is missing |
 | 17 | `smoke` | pilot | CONTROLS.md section 1: runner tests, the dry run, `bm-graph --help` has the flags the runner passes, `pilot_runner check`, `plan --slice E` lists the four controls | 10 min | `bm-graph` flag names differ: fix `[commands] assemble` |
 | 18 | `batch-4a` | pilot | `pilot_runner run --slice E`: the positive controls | about 10.5 h | Three controls in a row fail at one step (runner exit code 4) |
@@ -135,6 +135,7 @@ The driver calls these scripts. Until their pull requests are merged, `qc-db` an
 | QC protein database (DIAMOND), taxdump and organelle list: `euk_qc\scripts\build_qc_db.ps1` | `qc-db` | 19 |
 | Completeness scanner: `euk_qc scan-markers`, already set as `[commands] markers` in `pilot.pc.toml` with the chlorophyte and stramenopile odb12 sets on D: (not eukaryota_odb12, which the solver bins with) | checked by `pilot-config` and `pilot_runner check` | 17 |
 | Host genomes: `host_filter\hosts\prepare_hosts.py`, which writes `[host]`, `[host.sketches]`, `[host.by_habitat]` and `[host.by_job]` itself | `host-sketches` | 15 |
+| Published algal genomes for the novelty check: `python -m genome_ani catalog`, `fetch`, `info` (PR 20), then `helpers\set_ani_toml.py` | `genome-ani` | 15a |
 
 ## Fixes made with this runbook
 
