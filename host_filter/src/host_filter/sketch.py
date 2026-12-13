@@ -188,7 +188,9 @@ def build(paths, name: str, *, k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED,
     """Sketch the host reference FASTA files in `paths`.
 
     `exclude` is an optional collection of sequence ids to leave out (for
-    example contigs of a coral assembly that are really its algal symbiont)."""
+    example contigs of a coral assembly that are really its algal symbiont).
+    When it is not empty, meta records how many of its ids named no sequence
+    of the reference ("exclude_not_found") and the first few of them."""
     if not 11 <= k <= 31:
         raise ValueError("k must be between 11 and 31")
     limit = threshold(scaled)
@@ -196,11 +198,13 @@ def build(paths, name: str, *, k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED,
     paths = [Path(p) for p in paths]
     exclude = set(exclude or ())
     excluded = {"sequences": 0, "bp": 0}
+    matched: set = set()
 
     def tasks():
         for p in paths:
             for sid, seq in read_fasta_bytes(p):
                 if sid in exclude:
+                    matched.add(sid)
                     excluded["sequences"] += 1
                     excluded["bp"] += len(seq)
                     continue
@@ -236,4 +240,9 @@ def build(paths, name: str, *, k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED,
     meta = {"sources": [str(p) for p in paths], "sequences": stats["sequences"], "bp": stats["bp"],
             "excluded_sequences": excluded["sequences"], "excluded_bp": excluded["bp"],
             "seconds": round(time.time() - t0, 1), "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+    if exclude:
+        missing = sorted(exclude - matched)
+        meta["exclude_ids"] = len(exclude)
+        meta["exclude_not_found"] = len(missing)
+        meta["exclude_not_found_examples"] = missing[:5]
     return Sketch(name, k, scaled, values, meta)
