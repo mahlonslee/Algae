@@ -8,6 +8,7 @@ of its parent plus "_X", the convention PR2 itself uses.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -164,6 +165,10 @@ class Thresholds:
 # relative is at that rank (less often when it is closer). rbcL is still the provisional
 # rule of thumb: its reference must be built from NCBI on the PC first, then
 # `python -m algae_markers calibrate --marker rbcL` measures it the same way.
+# The marker-wide 18S family and class cut-offs (84.8 and 76.0) are low
+# because they pool every lineage, euglenids included; most algal lineages
+# have their own, much higher values in DEFAULT_GROUP_THRESHOLDS, and the
+# marker-wide set mainly applies to non-algal and sparsely sampled lineages.
 DEFAULT_THRESHOLDS: dict[str, Thresholds] = {
     "18S": Thresholds(species=98.6, genus=95.2, family=84.8, order=82.8, klass=76.0),
     "16S_plastid": Thresholds(species=97.4, genus=91.5, family=83.3, order=80.6, klass=80.5),
@@ -223,7 +228,9 @@ def follows_package_defaults(meta: dict) -> bool:
         return True
     try:
         return Thresholds.from_dict(stored) == RULE_OF_THUMB_THRESHOLDS[marker] and not stored.get("by_group")
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError) as exc:
+        logging.getLogger(__name__).warning(
+            "meta.json for %s has malformed thresholds (%s); using the package defaults", marker, exc)
         return True
 
 

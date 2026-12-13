@@ -492,8 +492,11 @@ def _monotone(vals: dict[str, float], fitted: set[str], step: float = 0.1) -> di
     this marker; they are pooled to their mean (pool-adjacent-violators)
     rather than pushed down one by one, which would make the coarsest rank
     absorb the whole error. A rank that fell back to another set's value is
-    then clipped between its fitted neighbours, so a fallback never drags
-    fitted ranks along with it. Finally ties are spread by `step`."""
+    then clipped between its fitted neighbours, so a fallback does not drag
+    fitted ranks along with it. Finally ties are spread by `step`; when two
+    or more fallback ranks sit directly above a fitted rank with too little
+    room between them, that last step can still lower the fitted rank by a
+    multiple of `step` (it does not happen with the shipped PR2 data)."""
     order = list(SCORED_RANKS)
     fit_ranks = [r for r in order if r in fitted]
     # Pool adjacent violators over fitted ranks (non-increasing target).
