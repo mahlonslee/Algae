@@ -74,6 +74,29 @@ To start again automatically after a restart, `python -m pilot_runner autostart 
 
 Peak RAM is measured for the whole process tree of each step (Job Object accounting on Windows), so the first few jobs give the measured memory figure that plan section 7 risk 2 asks for.
 
+## The results report
+
+```
+python -m pilot_runner report --config pilot.toml
+python -m pilot_runner report --config pilot.toml --thresholds new_thresholds.json --out D:\Algae_Data\pilot\report_v2
+```
+
+It is also refreshed after every job, next to `pilot_summary.tsv`. It reads what each job archived (`results\<job>\qc\euk_qc\summary.tsv` from euk_qc, and `results\<job>\placement\bins.tsv`, `placements.tsv` and `loci.tsv` from algae_markers). For a job that failed after QC, the results still in scratch are used. It writes to `<data>\report\`:
+
+| File | Contents |
+|---|---|
+| `pilot_report.html` | The roll-up: progress, HQ/MQ bins by novelty call, the novelty candidates, the positive controls, algal genomes by class, yield by slice and habitat, bins that need a human look, failed jobs, and the cut-offs used. Double-click to open |
+| `pilot_report.md` | The same, as Markdown |
+| `pilot_samples.tsv` | One row per job: status, bins per QC tier, organelle circles, algal genomes, novelty candidates, the best bin and what it is, whether the shortlist's expected genus was found, hours and peak RAM |
+| `pilot_bins.tsv` | One row per checked or placed bin: QC tier, completeness, contamination (effective duplication), bp removed as foreign, chimera and host checks, 18S and plastid naming with identity, novelty and tree sister group and support, the overall call, and flags |
+| `pilot_report.json` | All of the above |
+
+**Novelty calls.** Each marker's call is worked out again from its best identity, with the cut-offs in `[report] novelty_thresholds` (or `--thresholds`), using algae_markers' own code: per algal group when the file has `by_group` sets, picked from the closest reference's lineage. With no file, algae_markers' current defaults are used. So a new calibration applies to finished jobs without placing them again. The call recorded at placement time is kept next to it (`*_novelty_recorded`). If algae_markers cannot be imported, the recorded calls are used and the report says so.
+
+**The overall call per bin** is, in order: `rejected` (QC tier), `host` (the 18S is animal, land plant or fungus), `not_algal` (euk_qc), `unplaced` (no marker could be named), otherwise the novelty. The novelty is the more conservative of the 18S and plastid calls, because a plastid-only gap is often a gap in the references. A **novelty candidate** is an HQ or MQ bin (`count_tiers`) whose call is a new species or deeper. **Algal genomes** are HQ or MQ bins not called host, non-algal or rejected.
+
+The TSV files open in Excel. Excel locks a file it has open, so close it before the next job finishes, or the report waits for the next refresh (the runner carries on either way).
+
 ## Tests
 
 ```
@@ -81,7 +104,7 @@ pip install pytest
 python -m pytest
 ```
 
-29 tests, about 30 seconds, with stand-in tools (`tests/fake_tools`, `tests/fake_pkgs`) that write tiny synthetic reads, graphs and bins. They cover a full run of four jobs including a co-assembly; the download-ahead order; a failed step and `--retry-failed`; an interrupted step; deleted scratch; a network outage that is waited out and one that is too long; a hung tool hitting its time limit; a disk shortage that is waited out and one that is not; failed jobs freeing their scratch; download-ahead limited to one job; a corrupt state file; a file Windows will not release, which fails one job but not the batch; a retry after a late failure that keeps the assembly; failed jobs' scratch reclaimed when short; the stop after repeated failures at one step; a second runner; the `STOP` file; and the runner process being killed hard (like a power cut) and by Ctrl+C, then resumed. CI runs them on Windows and Linux.
+29 tests, about 30 seconds, with stand-in tools (`tests/fake_tools`, `tests/fake_pkgs`) that write tiny synthetic reads, graphs and bins. They cover a full run of four jobs including a co-assembly; the download-ahead order; a failed step and `--retry-failed`; an interrupted step; deleted scratch; a network outage that is waited out and one that is too long; a hung tool hitting its time limit; a disk shortage that is waited out and one that is not; failed jobs freeing their scratch; download-ahead limited to one job; a corrupt state file; a file Windows will not release, which fails one job but not the batch; a retry after a late failure that keeps the assembly; failed jobs' scratch reclaimed when short; the stop after repeated failures at one step; a second runner; the `STOP` file; and the runner process being killed hard (like a power cut) and by Ctrl+C, then resumed. Twelve more cover the results report, on synthetic euk_qc and algae_markers output written with the column lists imported from those packages, so a renamed column breaks a test here first: per-bin calls (known species, conservative novelty, host, rejected, unplaced, organelle circle), per-sample rows (including a failed job read from scratch and a job not started), the roll-up, calibrated and per-group cut-offs changing calls, bad threshold files, the refresh after each job never stopping the batch, and the command line. CI runs them on Windows and Linux.
 
 The `qc` and `place` steps were also run once by hand with the real `euk_qc` (PR 1) and `algae_markers` (PR 3, with BLAST+, MAFFT and FastTree and its small PR2 test reference) on a synthetic bin carrying *Ostreococcus tauri* 18S and plastid 16S. Placement named it *Ostreococcus*, known species.
 

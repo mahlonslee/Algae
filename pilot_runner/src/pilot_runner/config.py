@@ -107,6 +107,12 @@ DEFAULTS: dict = {
         "circular_glob": "ns1circ*",  # solver's closed circles: organelle candidates, always placed
         "extra_args": [],
     },
+    "report": {
+        "novelty_thresholds": "",     # JSON from algae_markers calibrate; '' = algae_markers' own defaults
+        "out": "",                    # default <data>/report
+        "count_tiers": ["HQ", "MQ"],  # tiers counted as genomes in the headline numbers
+        "after_each_job": True,       # refresh the report with pilot_summary.tsv
+    },
     "coassembly": [],                 # [{name = "...", runs = ["SRR...", ...]}]
 }
 

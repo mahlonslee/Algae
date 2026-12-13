@@ -59,3 +59,9 @@ def write_summary(cfg: Config, jobs, store: StateStore) -> None:
         atomic_write_text(cfg.data / "pilot_summary.tsv", buf.getvalue())
     except OSError as exc:  # e.g. the file is open in Excel, which locks it on Windows
         log.warning("could not update pilot_summary.tsv (%s); it will be rewritten after the next job", exc)
+    if cfg.raw["report"]["after_each_job"]:
+        from .results import write_report
+        try:
+            write_report(cfg, jobs, store)
+        except Exception as exc:  # the report must never stop the batch
+            log.warning("could not update the results report (%s); run 'pilot_runner report' to see why", exc)
