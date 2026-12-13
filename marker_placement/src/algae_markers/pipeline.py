@@ -86,7 +86,9 @@ def summarise_bin(bin_name: str, loci: list[Locus], placements: list[Placement])
     s.n_other = sum(l.marker is None for l in loci)
     nuc = [p for p in placements if p.marker == "18S"]
     pla = [p for p in placements if p.marker in ("rbcL", "16S_plastid")]
-    # Prefer rbcL for the plastid call: it resolves species better than 16S.
+    # Prefer rbcL for the plastid call: it resolves species better than 16S. But only among
+    # placements with a reference hit, so an rbcL with no usable hit does not hide a good 16S.
+    pla = [p for p in pla if p.best_identity is not None] or pla
     pla.sort(key=lambda p: p.marker != "rbcL")
     s.photosynthetic_evidence = bool(s.n_rbcL or s.n_16S_plastid)
 
