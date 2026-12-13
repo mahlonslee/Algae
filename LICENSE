@@ -1,0 +1,46 @@
+MIT License
+
+Copyright (c) 2026 mahlonslee and the Algae project contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------------------------
+Exceptions (third-party and derived components):
+
+1. mag-research-algae/ is a copy of part of ry-xu/mag-research, with changes.
+   It stays under its own upstream MIT licence and copyright notice
+   ("Copyright (c) 2026 Better-MAGs Authors"), in mag-research-algae/LICENSE,
+   with the upstream attributions in mag-research-algae/THIRD_PARTY_NOTICES.md.
+   The patches and diffs in pc_runbook/patches/, research/package4/ and
+   research/review/ contain excerpts of that code; those excerpts remain
+   under the upstream notice in mag-research-algae/LICENSE. Changes made in
+   this repository are offered under the same MIT terms.
+
+2. No GPL-3.0 code is included at present. The GPL-3.0 parts of
+   ry-xu/mag-research (tools/speedups/megahit_exact, checkm2_cascade99 and
+   gunc_cascade99) were not copied. Any code later derived from them, or
+   from another GPL-3.0 tool, must go in its own folder with its own
+   GPL-3.0 LICENSE file and is distributed under GPL-3.0, not under the MIT
+   terms above. The same applies to other licences (for example MetaBAT2's
+   BSD-3-Clause-LBNL): derived code keeps its upstream licence.
+
+3. Third-party reference data bundled for tests and marker seeds (PR2 and
+   UniProt/Swiss-Prot extracts, including test data and calibration
+   tables) stays under its own terms. See
+   THIRD_PARTY_NOTICES.md.
