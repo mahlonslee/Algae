@@ -16,6 +16,7 @@ step that was interrupted.
 from __future__ import annotations
 
 import logging
+import shutil
 import signal
 import threading
 import time
@@ -25,11 +26,17 @@ from pathlib import Path
 from .config import Config
 from .jobs import Job
 from .report import write_summary
-from .stages import STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb
+from .stages import (STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb,
+                     read_archive_stamps)
 from .state import INPUTS, STAGES, StateStore, now
-from .system import RunnerLock, Stopped, free_gb, prevent_sleep, promote_dir, remove_tree
+from .system import RunnerLock, Stopped, dir_size, free_gb, prevent_sleep, promote_dir, remove_tree
 
 log = logging.getLogger("pilot_runner")
+
+
+def _stamp(stage_state: dict) -> str:
+    """Identifies one run of a step: when it finished, and which attempt it was."""
+    return f"{stage_state.get('finished', '')}#{stage_state.get('attempts', 0)}"
 
 
 class Runner:
@@ -70,8 +77,57 @@ class Runner:
         c = self.ctx(job)
         for inp in INPUTS[stage]:
             if not c.stage_dir(inp).is_dir():
+                if self._restore_from_archive(job, inp):
+                    continue
                 self.store.reset_from(job.name, inp, f"{inp} output missing, needed by {stage}")
                 return False
+        return True
+
+    # Where each step's output is kept on the data disk once a job is archived.
+    _ARCHIVED = {"assemble": "graph", "bin": "bins", "qc": "qc"}
+
+    def _restore_from_archive(self, job: Job, stage: str) -> bool:
+        """Copy a finished step's output back from the data disk to scratch. True if done.
+
+        After archiving, scratch is emptied. Without this, `reset --from qc` (for example to
+        redo the eukaryote check with a new database) would download and assemble the job
+        again just to get back the bins that are already on D:.
+        """
+        st = self.store.load(job.name)["stages"][stage]
+        if stage not in self._ARCHIVED or st["status"] != "done" or not st.get("finished"):
+            return False
+        c = self.ctx(job)
+        archive = self.cfg.results_dir / job.name
+        src = archive / self._ARCHIVED[stage]
+        if not src.is_dir() or (stage == "bin" and not (src / "kept_bins").is_dir()):
+            return False
+        # Only if the archive holds this step's latest output: after a reset the step may have
+        # run again in scratch since (and that scratch may since have been reclaimed).
+        if read_archive_stamps(archive).get(stage) != _stamp(st):
+            log.info("%s: the archived %s output is older than the last %s run; making it again",
+                     job.name, stage, stage)
+            return False
+        need = dir_size(src) / 1e9
+        keep = float(self.cfg.run["min_free_work_gb"])
+        if free_gb(self.cfg.work) < need + keep:
+            log.info("%s: no room on scratch to restore %s (%.0f GB) from the archive; making it again",
+                     job.name, stage, need)
+            return False
+        final = c.stage_dir(stage)
+        partial = final.with_name(final.name + ".partial")
+        try:
+            remove_tree(partial)
+            shutil.copytree(src, partial)
+            promote_dir(partial, final)
+        except OSError as exc:
+            log.warning("%s: could not restore %s from %s (%s); it will be made again", job.name, stage, src, exc)
+            try:
+                remove_tree(partial)
+            except OSError:
+                pass
+            return False
+        self.store.note(job.name, f"{stage}: output restored from the archive on the data disk")
+        log.info("%s: %s output restored from %s", job.name, stage, src)
         return True
 
     def next_stage(self, job: Job) -> str | None:
@@ -106,6 +162,9 @@ class Runner:
             if final.exists() and stage != "archive":  # left over from an earlier, reset attempt
                 remove_tree(final)                     # (archived results are only replaced on success)
             partial.mkdir(parents=True)
+            if stage == "archive":
+                stages_now = self.store.load(job.name)["stages"]
+                kwargs = dict(kwargs, stamps={s: _stamp(stages_now[s]) for s in self._ARCHIVED})
             facts = STAGE_FUNCS[stage](c, partial, **kwargs) or {}
             promote_dir(partial, final)
         except NotEnoughDisk as exc:
