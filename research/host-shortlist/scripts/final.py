@@ -44,18 +44,18 @@ X['labfeed']=X.genus.isin(LABFEED)&~X.symbiotic
 X['artefact']=X.genus.isin(ARTEFACT)&(X.alg_share<1e-3)&~X.host_group.isin(['sponge','cnidarian','ascidian'])&(X.pool=='HOSTGEN')
 X['nuclear_ok']=X.gsize_mb<=150
 wave1=pd.read_csv(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','pilot-shortlist','algae_pilot_shortlist.csv'))
-W1=set(wave1.acc)|{'SRR32674780'}; W1P=set(wave1.bioproject.dropna())
-X=X[~X.index.isin(W1)]
+W1=set(wave1.acc)|{'SRR32674780'}; W1P=set(wave1.bioproject.dropna()); W1S=set(wave1.biosample.dropna())
+X=X[~X.index.isin(W1)&~X.biosample.isin(W1S)]   # same specimen re-sequenced counts as a duplicate
 X=X[X.platform.isin(['ILLUMINA','DNBSEQ','BGISEQ','ELEMENT'])]
-used=set(); out=[]
+used=set(); usedS=set(); out=[]
 def take(df,slice_,n,per_proj=2,per_group=99,why=None):
     pc={}; gc={}; k=0
     for acc,r in df.iterrows():
         if k>=n: break
         if acc in used: continue
         p=r.bioproject or r.sra_study
-        if pc.get(p,0)>=per_proj or gc.get(r.host_group,0)>=per_group: continue
-        pc[p]=pc.get(p,0)+1; gc[r.host_group]=gc.get(r.host_group,0)+1; used.add(acc); k+=1
+        if pc.get(p,0)>=per_proj or gc.get(r.host_group,0)>=per_group or r.biosample in usedS: continue
+        usedS.add(r.biosample); pc[p]=pc.get(p,0)+1; gc[r.host_group]=gc.get(r.host_group,0)+1; used.add(acc); k+=1
         out.append(dict(acc=acc,slice=slice_,why=why(r) if why else '',**r.to_dict()))
 base=X[X.symbiotic&~X.labfeed&~X.artefact]
 def w1(r): return '; BioProject also in wave 1' if r.bioproject in W1P else ''

@@ -35,3 +35,6 @@ def do(i_k):
 os.makedirs('/tmp/work/meta2',exist_ok=True)
 ks=listkeys('sra/metadata/')
 with ThreadPoolExecutor(5) as ex: list(ex.map(do,enumerate(ks)))
+import glob
+d=pd.concat([pd.read_parquet(f) for f in sorted(glob.glob('/tmp/work/meta2/*.parquet'))]).drop_duplicates('acc')
+d.to_parquet('/tmp/work/pool2.parquet'); print(len(d), d.pool.value_counts().to_dict())
