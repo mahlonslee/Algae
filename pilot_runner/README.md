@@ -93,11 +93,11 @@ Each row carries size, contigs, N50, depth, tier, lineage, completeness and dupl
 | `D:\…\sra\` | Cached `.sra` files (small runs only) |
 | `C:\AlgaePilot\scratch\<job>\` | Working files of the current and next job. Emptied after archiving |
 
-Peak RAM is measured for the whole process tree of each step (Job Object accounting on Windows), so the first few jobs give the measured memory figure that plan section 7 risk 2 asks for. On Linux and macOS it is the peak of the step's own tool and the processes that tool waited for, not of other jobs.
+Peak RAM is measured for the whole process tree of each step (Job Object accounting on Windows), so the first few jobs give the measured memory figure that plan section 7 risk 2 asks for. On Linux and macOS it is the peak of the step's own tool and the processes that tool waited for, not of other jobs. It starts from the runner's own memory at the moment the tool starts (the tool is a copy of the runner until it loads), so a very small step can show about the runner's size rather than its own.
 
-When a step is redone, the old `results\<job>\` is first renamed to `results\<job>.old`. It is deleted only after the new folder is in place. If a file in the old folder is open (Excel, antivirus), the rename fails, the step fails, and the old results stay whole. A `.old` folder left by a crash is put back or deleted when the runner next starts.
+When a step is redone, the old `results\<job>\` is first renamed to `results\<job>.old`. It is deleted only after the new folder is in place. If a file in the old folder is open (Excel, antivirus), the rename fails, the step fails, and the old results stay whole. A job's `.old` folder left by a crash is put back or deleted when the runner next starts; other folders in `results\` are never touched. If a stale `.old` cannot be deleted when a step is redone, it is renamed to `<job>.old.<date-time>` with a warning in the log, and the step goes on; delete that folder by hand later.
 
-Job names must be unique, ignoring case: a duplicate shortlist row, or two co-assembly sets whose names become the same (`pond a` and `pond_a` both become `co_pond_a`), is refused.
+Job names must be unique, ignoring case: a duplicate shortlist row, or two co-assembly sets whose names become the same (`pond a` and `pond_a` both become `co_pond_a`), is refused. So is a co-assembly name ending in `.old` or `.partial` (the runner's own folder endings) or in a dot or space (Windows drops these).
 
 ## The results report
 

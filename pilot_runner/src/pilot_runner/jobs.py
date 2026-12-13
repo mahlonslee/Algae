@@ -81,10 +81,17 @@ def build_jobs(cfg: Config) -> list[Job]:
                             (row.get("habitat") or "").strip()))
         name = "co_" + re.sub(r"[^A-Za-z0-9_.-]", "_", str(co["name"]))
         jobs.append(Job(name, runs, 100000 + i, "coassembly", {"runs": ",".join(accs)}))
-    # Each job owns a state file and folders named after it; Windows disks ignore case.
+    # Each job owns a state file and folders named after it; Windows disks ignore case and
+    # drop trailing dots and spaces, and '<job>.old' / '<job>.partial' are the runner's own.
     seen: dict[str, str] = {}
     for j in jobs:
-        key = j.name.lower()
+        if j.name != j.name.rstrip(". "):
+            raise ConfigError(f"job name {j.name!r} ends in a dot or space, which Windows drops: "
+                              "rename the co-assembly set")
+        if j.name.lower().endswith((".old", ".partial")):
+            raise ConfigError(f"job name {j.name!r} ends in '.old' or '.partial', which the runner "
+                              "uses for its own folders: rename the co-assembly set")
+        key = j.name.rstrip(". ").lower()
         if key in seen:
             raise ConfigError(f"two jobs would share the name {j.name!r} (also {seen[key]!r}; names are "
                               "compared ignoring case): remove the duplicate shortlist row or rename "

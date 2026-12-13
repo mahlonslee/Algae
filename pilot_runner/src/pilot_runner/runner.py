@@ -29,8 +29,8 @@ from .report import write_summary
 from .stages import (STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb,
                      read_archive_stamps)
 from .state import INPUTS, STAGES, StateStore, now
-from .system import (RunnerLock, Stopped, dir_size, free_gb, prevent_sleep, promote_dir, recover_aside,
-                     remove_tree)
+from .system import (RunnerLock, Stopped, aside_dir, dir_size, free_gb, prevent_sleep, promote_dir,
+                     recover_aside, remove_tree)
 from .transfer import export_dir, export_graph, is_exported
 
 log = logging.getLogger("pilot_runner")
@@ -390,13 +390,14 @@ class Runner:
             except OSError as exc:
                 # run_stage deletes it again before the step reuses the name
                 log.warning("could not delete %s (%s); it is left for now", leftover, exc)
-        for aside in self.cfg.results_dir.glob("*.old"):
-            # an archive moved aside by promote_dir: put back after a crash, or deleted
-            final = aside.with_name(aside.name[:-len(".old")])
+        for job in self.all_jobs:
+            # an archive moved aside by promote_dir: put back after a crash, or deleted.
+            # Only known jobs' own '<job>.old', so another folder is never touched.
+            final = self.cfg.results_dir / job.name
             try:
                 recover_aside(final)
             except OSError as exc:
-                log.warning("could not tidy %s (%s); it is left for now", aside, exc)
+                log.warning("could not tidy %s (%s); it is left for now", aside_dir(final), exc)
 
     def run(self) -> int:
         cfg = self.cfg

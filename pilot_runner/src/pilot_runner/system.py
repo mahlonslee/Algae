@@ -13,6 +13,7 @@ whole process tree, which is recorded for every step.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import socket
@@ -25,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
+log = logging.getLogger("pilot_runner")
 
 
 # --------------------------------------------------------------------------- files
@@ -119,10 +121,24 @@ def promote_dir(partial: Path, final: Path) -> None:
 
     An existing `final` is first renamed to `<final>.old`, and is deleted only once the new
     folder is in place. If the old folder cannot be moved aside (on Windows: a file in it is
-    open), this raises and nothing is deleted."""
+    open), this raises and nothing is deleted. A stale `<final>.old` that cannot be deleted
+    is renamed to `<final>.old.<time>` and left for the user; only if that fails too does
+    this raise."""
     partial, final = Path(partial), Path(final)
-    recover_aside(final)
     old = aside_dir(final)
+    try:
+        recover_aside(final)
+    except OSError as exc:
+        if not (final.exists() and old.exists()):
+            raise
+        stale = old.with_name(f"{old.name}.{time.strftime('%Y%m%d-%H%M%S')}")
+        n = 1
+        while stale.exists():
+            stale = old.with_name(f"{old.name}.{time.strftime('%Y%m%d-%H%M%S')}-{n}")
+            n += 1
+        _replace_retry(old, stale)  # raises if this is refused too
+        log.warning("could not delete the stale %s (%s); moved it to %s, delete it by hand",
+                    old, exc, stale.name)
     if final.exists():
         _replace_retry(final, old)
     try:

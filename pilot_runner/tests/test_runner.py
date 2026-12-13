@@ -743,3 +743,74 @@ def test_coassembly_finds_shortlist_rows_with_stray_spaces(tmp):
     co = {j.name: j for j in build_jobs(cfg)}["co_x"]
     assert [(r.acc, r.gbp_total, r.layout) for r in co.runs] == [("SRR0000003", 2.0, "SINGLE"),
                                                                  ("SRR0000004", 8.0, "PAIRED")]
+
+
+def test_job_names_that_clash_with_runner_folders_are_refused(tmp):
+    """A co-assembly named like another job's '.old' or '.partial' folder, or with a
+    trailing dot that Windows drops, would share that job's folders."""
+    for name, match in (("lake.old", r"\.old"), ("lake.PARTIAL", r"\.partial"),
+                        ("lake.Old", r"\.old"), ("lake.", "dot or space")):
+        cfg = make(tmp, coassembly=[{"name": "lake", "runs": ["SRR0000001"]},
+                                    {"name": name, "runs": ["SRR0000002"]}])
+        with pytest.raises(ConfigError, match=match):
+            build_jobs(cfg)
+    cfg = make(tmp, coassembly=[{"name": "lake.oldest", "runs": ["SRR0000001"]}])
+    assert "co_lake.oldest" in {j.name for j in build_jobs(cfg)}
+
+
+def test_startup_tidies_only_known_jobs_aside_folders(tmp):
+    """Start-up recovery looks only at '<job>.old' for the configured jobs, never at
+    another folder that happens to end in '.old'."""
+    cfg = make(tmp)
+    job = "SRR0000001"
+    other, other_old = cfg.results_dir / "co_lake", cfg.results_dir / "co_lake.old"
+    for d in (other, other_old):
+        d.mkdir(parents=True)
+        (d / "keep.txt").write_text(d.name, encoding="utf-8")
+    assert run(cfg, only=[job]) == 0
+    assert (other_old / "keep.txt").read_text(encoding="utf-8") == "co_lake.old"
+    # a known job's stale aside is still tidied
+    stale = cfg.results_dir / (job + ".old")
+    stale.mkdir()
+    run(cfg, only=[job])
+    assert not stale.exists() and (cfg.results_dir / job).is_dir()
+    assert other_old.is_dir()
+
+
+def test_promote_dir_moves_a_locked_stale_aside_out_of_the_way(tmp, monkeypatch):
+    """A stale '<final>.old' that cannot be deleted does not fail the step: it is renamed
+    to '<final>.old.<time>' and the new folder goes in. If that rename fails too, it raises."""
+    from pilot_runner import system
+    final, partial = tmp / "res" / "job", tmp / "res" / "job.partial"
+    old = system.aside_dir(final)
+    for d, text in ((final, "current"), (old, "stale"), (partial, "new")):
+        d.mkdir(parents=True)
+        (d / "f.txt").write_text(text, encoding="utf-8")
+    real_remove, real_replace = system.remove_tree, os.replace
+
+    def remove_locked(path, retries=5):
+        if Path(path) == old:
+            raise OSError(f"could not delete {path}")
+        return real_remove(path, retries)
+    monkeypatch.setattr(system, "remove_tree", remove_locked)
+    monkeypatch.setattr(system.time, "sleep", lambda s: None)
+    system.promote_dir(partial, final)
+    assert (final / "f.txt").read_text(encoding="utf-8") == "new" and not partial.exists()
+    moved = [p for p in final.parent.iterdir() if p.name.startswith("job.old.")]
+    assert len(moved) == 1 and (moved[0] / "f.txt").read_text(encoding="utf-8") == "stale"
+    # the old archive moved aside during this promote is now stuck too: handled the same way
+    assert not old.exists() or (old / "f.txt").read_text(encoding="utf-8") == "current"
+
+    # both the delete and the rename refused: the step fails and nothing is touched
+    shutil.rmtree(old, ignore_errors=True)
+    old.mkdir()
+    partial.mkdir()
+
+    def replace_locked(src, dst):
+        if Path(src) == old:
+            raise PermissionError("[WinError 5] Access is denied")
+        return real_replace(src, dst)
+    monkeypatch.setattr(system.os, "replace", replace_locked)
+    with pytest.raises(OSError):
+        system.promote_dir(partial, final)
+    assert partial.is_dir() and old.is_dir() and (final / "f.txt").read_text(encoding="utf-8") == "new"
