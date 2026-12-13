@@ -110,6 +110,6 @@ rank,job,slice,complexity,fetch_mode,gbp_assembled,est_distinct_19mers_M,assembl
 109,ERR13834996,E_positive_control,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Nannochloropsis
 110,SRR7526649,E_positive_control,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,Chlamydomonas
 111,ERR10493237,E_positive_control,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,skipped: single-end (runner skips until [commands] assemble_single is set),Chlorella
-100000,PRJNA1233604_hotspring,coassembly,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,"SRR32674778,SRR32674777,SRR32674780"
-100001,PRJNA530373_river,coassembly,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,"SRR31615982,SRR31615984,SRR31615985,SRR31615986"
-100002,PRJNA1403615_hypersaline,coassembly,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,"SRR37523376,SRR37523348,SRR37523393"
+100000,co_PRJNA1233604_hotspring,coassembly,low,stream,10.0,150,2.7,1.8,4.5,0.17,3.48,2.14,6.2,0.83,27.8,24.0,9.2,0.6,0.0,0.0,0.23,6.0,,"SRR32674778,SRR32674777,SRR32674780"
+100001,co_PRJNA530373_river,coassembly,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,"SRR31615982,SRR31615984,SRR31615985,SRR31615986"
+100002,co_PRJNA1403615_hypersaline,coassembly,medium,stream,10.0,400,3.19,2.13,5.32,0.46,4.26,2.61,7.6,0.83,35.3,24.0,9.2,1.7,0.0,0.0,0.61,6.0,,"SRR37523376,SRR37523348,SRR37523393"

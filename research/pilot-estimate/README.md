@@ -38,7 +38,7 @@ Assembly time and memory both follow two things: the bases read, and the number 
 
 The solver took about 4.4 s per Mb of assembly (T2 4.0, T4 4.4) and never more than 2 GB.
 
-**From 3 to 10 Gbp.** No PC run has been bigger than 3.2 Gbp, and every pilot job but a few is 10 Gbp. Power-law fits through the same runs put a 10 Gbp assembly at 1.2 to 2.7 times the straight-line figure, and with `--max-ram-gb 46` bm-graph writes its k-mer buffers to disk (`table.rs`), which costs time. The central forecast is therefore 1.5 times the straight line, with a range of 1 to 2.5 times.
+**From 3 to 10 Gbp.** No PC run has been bigger than 3.2 Gbp, and every pilot job but a few is 10 Gbp. Power-law fits through the same runs put a 10 Gbp assembly at 1.2 to 2.7 times the straight-line figure. (bm-graph also moves its k-mer buffers to disk when they do not fit beside the table under `--max-ram-gb`, but at 10 Gbp that should happen mainly for the flagged jobs in section 3.) The central forecast is therefore 1.5 times the straight line, with a range of 1 to 2.5 times.
 
 **How complex each sample is.** Distinct k-mers are not known before a run, so each run gets a class from its shortlist row, with an assumed k-mer count at 10 Gbp:
 
@@ -83,13 +83,13 @@ bm-graph caps the parts it can spill, but not its k-mer table, so these are like
 
 **Forecast within 15% of the cap (19 jobs).** All are diverse or host-heavy samples at the full 10 Gbp. They should fit but may spill to disk and run slower than forecast: ranks 36, 65, 68, 77, 78, 81, 87 to 92 (the wastewater ponds of slice F), 96 to 99 and 101 to 103 (slice D hosts).
 
-**Everything else** (91 jobs) is forecast at 35 GB or less.
+**Everything else** (91 jobs) is forecast at about 35 GB or less.
 
 **The single-end control.** ERR10493237 (*Chlorella variabilis*, rank 111) is one of the four positive controls in slice E. It is single-end, and the runner skips single-end runs until `[commands] assemble_single` is set, so batch 4a will run three controls, not four.
 
 ## 4. Disk
 
-**NVMe (C:\AlgaePilot\scratch).** The highest point is while one job assembles and the next downloads: the first job's FASTQ (up to 28 GB; 2.4 GB per Gbp, and a prefetched run is converted whole, up to 11.5 Gbp), its spill files (about 9 GB at 10 Gbp), its graph (1 to 4 GB), plus the next job's FASTQ and the `fasterq-dump` temporary copy. Worst case about 90 GB, at ranks 56 and 57. The runner only downloads ahead when 80 GB more than the download is free (60 GB for the assembly plus 20 GB reserve). With **150 GB free on C:**, as the plan says, downloads always overlap; with less, the batch takes about 67 h longer but still works.
+**NVMe (C:\AlgaePilot\scratch).** The highest point is while one job assembles and the next downloads: the first job's FASTQ (up to 28 GB; 2.4 GB per Gbp, and a prefetched run is converted whole, up to 11.5 Gbp), its spill files (up to about 9 GB at 10 Gbp; bm-graph writes them to %TEMP%, which is also on C:), its graph (1 to 4 GB), plus the next job's FASTQ and the `fasterq-dump` temporary copy. Worst case about 90 GB, at ranks 56 and 57. The runner only downloads ahead when 80 GB more than the download is free (60 GB for the assembly plus 20 GB reserve). With **150 GB free on C:**, as the plan says, downloads always overlap; with less, the batch takes about 67 h longer but still works.
 
 **D: (WD Red).**
 
@@ -108,7 +108,7 @@ So under 300 GB on top of the databases already there. `keep_sra = false` would 
 
 - **One assembly at a time, 24 threads**, as configured. Two at once would need about 70 GB for two medium jobs. Whether 48 threads (SMT) beats 24 has not been measured: phase 0 called for timing one sample at 16, 24 and 48 threads, and every PC run so far used 24. Timing the second control at 48 would answer it.
 - **Batch 1, the 3 runnable controls** (`--slice E`): about 10.5 h. Check their recovery before going on.
-- **Batch 2, a memory probe**: one high-class job early, for example rank 87 (`--only SRR26907547`), about 5 h. If its measured peak is above about 42 GB, lower `cap_gbp` to 8 for the rest of the high class before reaching them, as the plan's risk 2 allows.
+- **Batch 2, a memory probe**: one high-class job early, ideally a soil or crust sample such as rank 36 (`--only SRR35626486`) or rank 68 (`--only SRR10948661`), about 5 h each. (The wastewater runs of slice F are classed high for their habitat, but most of their reads are one eukaryote, so they may well come in lower.) If its measured peak is above about 42 GB, lower `cap_gbp` to 8 for the rest of the high class before reaching them, as the plan's risk 2 allows.
 - **Then the rest in rank order** (`run` with no filter). The runner already puts co-assemblies last, and the three over-cap host libraries sit at ranks 104 to 107, near the end.
 
 ## 6. Would 128 GB of RAM matter?

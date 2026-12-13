@@ -37,11 +37,10 @@ A_G, A_D, A_0 = 634.0, 470.0, -562.0
 # peak memory GB   = M_G * Gbp + M_D * distinct19mers(100 M) + M_0
 M_G, M_D, M_0 = 2.27, 2.99, 0.65
 # The fit spans 0.8 to 3.2 Gbp; the pilot runs at up to 10. Power-law fits of the same runs put
-# a 10 Gbp job at 1.2x to 2.7x the linear value, and --max-ram-gb makes bm-graph spill k-mer
-# buffers to disk, which costs time. Central = 1.5x the linear value; range 1x to 2.5x.
+# a 10 Gbp job at 1.2x to 2.7x the linear value. Central = 1.5x the linear value; range 1x to 2.5x.
 ASM_CENTRAL, ASM_LOW, ASM_HIGH = 1.5, 1.0, 2.5
 SOLVER_S_PER_MB = 4.4            # solver seconds per Mb of assembly (T2 4.0, T4 4.4)
-ASM_MB_PER_M_KMERS = 0.95        # assembly Mb ~ 0.95 x distinct 19-mers (M) in every PC run
+ASM_MB_PER_M_KMERS = 0.95        # assembly Mb / distinct 19-mers (M): median of the PC runs (0.8 to 1.5)
 GRAPH_BYTES_PER_BP = 4.5         # bm-graph output folder size per assembled bp (T1, T2)
 SPILL_BYTES_PER_BASE = 2 / 3 + 1 / 4   # super-k-mer spill (table.rs) + quality spill (io.rs)
 MAX_RAM_GB = 46 * 1.073741824    # --max-ram-gb 46 is GiB in bm-graph: 49.4 GB
@@ -163,7 +162,7 @@ def build(rows):
                 classes.append(complexity(r))
         order = list(CLASS_KMERS_10G)
         cls = max(classes, key=order.index) if classes else "medium"
-        jobs.append(job_estimate(name, 100000 + i, "coassembly", cls, runs, "PAIRED", ",".join(accs)))
+        jobs.append(job_estimate("co_" + name, 100000 + i, "coassembly", cls, runs, "PAIRED", ",".join(accs)))
     return jobs
 
 
@@ -173,7 +172,7 @@ def rescale(jobs, summary: Path):
     t_ratio, m_ratio = [], []
     for j in jobs:
         r = done.get(j["job"])
-        if not r:
+        if not r or r.get("status") != "done":
             continue
         try:
             t_ratio.append(float(r["assemble_h"]) / j["assemble_h"])
@@ -235,7 +234,8 @@ def main(argv=None):
     peak, who = nvme_peak(jobs)
     sra = [sum(j[k] for j in jobs if not j["_skip"]) for k in ("sra_kept_gb_low", "sra_kept_gb_high")]
     res = sum(j["results_gb"] for j in jobs if not j["_skip"])
-    print(f"jobs: {len(jobs)} ({len(jobs) - len(todo) - len(finished)} skipped, {len(finished)} finished, {len(todo)} to run)")
+    skipped = sum(1 for j in jobs if j["_skip"])
+    print(f"jobs: {len(jobs)} ({skipped} skipped, {len(finished)} finished, {len(todo)} to run)")
     print(f"wall time: {tot[1]:.0f} h central ({tot[1] / 24:.1f} days), range {tot[0]:.0f} to {tot[2]:.0f} h "
           f"({tot[0] / 24:.1f} to {tot[2] / 24:.1f} days); download stalls {stall:.1f} h")
     by = {}
