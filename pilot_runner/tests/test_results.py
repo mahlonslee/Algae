@@ -579,3 +579,26 @@ def test_real_import_through_markers_src_restores_sys_path(tmp):
     tax = results._markers_taxonomy(cfg)
     assert tax is not None and hasattr(tax, "Thresholds")
     assert sys.path == before
+
+
+def test_reference_sets_built_with_package_defaults(tmp):
+    """thresholds_source 'package_default' means the current algae_markers defaults; an
+    older meta.json without the key keeps custom values but follows the defaults when it
+    stored the old rule of thumb."""
+    from algae_markers import taxonomy as tax
+
+    cfg, store = setup(tmp)
+    refs = Path(cfg.raw["place"]["refs"])
+    write_refs(refs)
+    m18 = json.loads((refs / "18S" / "meta.json").read_text())
+    m18["thresholds_source"] = "package_default"
+    (refs / "18S" / "meta.json").write_text(json.dumps(m18))
+    _, rep = make_report(cfg, store)
+    assert by(rep["rollup"]["thresholds"], marker="18S", set="default")["genus"] == tax.DEFAULT_THRESHOLDS["18S"].genus
+
+    # Older folders: no thresholds_source at all.
+    for values, expected in ((PROVISIONAL["18S"], tax.DEFAULT_THRESHOLDS["18S"].genus),
+                             ((99.0, 95.0, 93.0, 90.0, 85.0), 95.0)):
+        (refs / "18S" / "meta.json").write_text(json.dumps({"marker": "18S", "thresholds": cut(values)}))
+        _, rep = make_report(cfg, store)
+        assert by(rep["rollup"]["thresholds"], marker="18S", set="default")["genus"] == expected

@@ -97,6 +97,16 @@ def _markers_taxonomy(cfg: Config | None = None):
                 pass
 
 
+def _follows_defaults(tax, meta: dict) -> bool:
+    """Whether a reference set's meta.json means "the package defaults", as
+    algae_markers' RefSet.load decides it. An older algae_markers without
+    follows_package_defaults treats a missing thresholds_source as defaults."""
+    fn = getattr(tax, "follows_package_defaults", None)
+    if fn is not None:
+        return fn(meta)
+    return meta.get("thresholds_source", "package_default") == "package_default"
+
+
 @dataclass
 class NoveltyRules:
     """Per-marker identity cut-offs, optionally per algal group.
@@ -165,7 +175,7 @@ class NoveltyRules:
             if not isinstance(meta, dict):
                 log.warning("report: %s is not a JSON object; keeping the recorded %s calls", mp, marker)
                 continue
-            if newer and meta.get("thresholds_source", "package_default") == "package_default":
+            if newer and _follows_defaults(tax, meta):
                 rules.default[marker] = tax.DEFAULT_THRESHOLDS[marker]
                 rules.by_group[marker] = dict(getattr(tax, "DEFAULT_GROUP_THRESHOLDS", {}).get(marker, {}))
                 continue

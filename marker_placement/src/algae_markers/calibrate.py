@@ -374,6 +374,16 @@ def _labelled(trials: Iterable[Trial], rank: str) -> list[tuple[float, bool, str
     return [(t.score, t.truth_depth >= d, t.group) for t in trials if _rank_defined(t, rank)]
 
 
+def _fit_points(trials: Iterable[Trial], rank: str) -> list[tuple[float, bool, str]]:
+    """Points for fitting one rank's cut-off: positives are tests whose closest
+    remaining relative shares exactly this rank (not a finer one), so the
+    cut-off reflects same-rank pairs and not the mix of hiding levels;
+    negatives are tests with no relative at this rank."""
+    d = RANK_INDEX[rank] + 1
+    return [(t.score, t.truth_depth >= d, t.group) for t in trials
+            if _rank_defined(t, rank) and t.truth_depth <= d]
+
+
 def balanced_accuracy(points: list[tuple[float, bool, str]], threshold: float) -> float | None:
     """Balanced accuracy of 'identity >= threshold' with every group weighted
     equally within the positive and within the negative class."""
@@ -455,8 +465,9 @@ def fit_thresholds(trials: list[Trial], objective: str = "conservative", keep: f
     if objective not in OBJECTIVES:
         raise ValueError(f"objective must be one of {OBJECTIVES}")
     vals = {}
+    fitted: set[str] = set()
     for rank in SCORED_RANKS:
-        pts = _labelled(trials, rank)
+        pts = _fit_points(trials, rank)
         n_pos = sum(1 for _, y, _ in pts if y)
         n_neg = len(pts) - n_pos
         if n_pos < MIN_RANK_TESTS or (objective == "balanced" and n_neg < MIN_RANK_TESTS):
@@ -467,14 +478,53 @@ def fit_thresholds(trials: list[Trial], objective: str = "conservative", keep: f
                 notes.append(f"{rank}: too few tests ({n_pos} with a relative, {n_neg} without), kept {vals[rank]}")
         elif objective == "balanced":
             vals[rank], _ = fit_threshold(pts)
+            fitted.add(rank)
         else:
             vals[rank] = fit_conservative(pts, keep)
-    # Keep them strictly decreasing from species to class.
-    prev = 100.1
-    for rank in SCORED_RANKS:
-        vals[rank] = min(vals[rank], round(prev - 0.1, 1))
-        prev = vals[rank]
-    return Thresholds.from_dict(vals)
+            fitted.add(rank)
+    return Thresholds.from_dict(_monotone(vals, fitted))
+
+
+def _monotone(vals: dict[str, float], fitted: set[str], step: float = 0.1) -> dict[str, float]:
+    """Make the cut-offs strictly decrease from species to class.
+
+    Fitted ranks that come out in the wrong order cannot be told apart by
+    this marker; they are pooled to their mean (pool-adjacent-violators)
+    rather than pushed down one by one, which would make the coarsest rank
+    absorb the whole error. A rank that fell back to another set's value is
+    then clipped between its fitted neighbours, so a fallback never drags
+    fitted ranks along with it. Finally ties are spread by `step`."""
+    order = list(SCORED_RANKS)
+    fit_ranks = [r for r in order if r in fitted]
+    # Pool adjacent violators over fitted ranks (non-increasing target).
+    blocks: list[list] = []  # [sum, count, ranks]
+    for r in fit_ranks:
+        blocks.append([vals[r], 1, [r]])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] < blocks[-1][0] / blocks[-1][1]:
+            b = blocks.pop()
+            blocks[-1][0] += b[0]
+            blocks[-1][1] += b[1]
+            blocks[-1][2] += b[2]
+    out = dict(vals)
+    for total, n, ranks in blocks:
+        mean = total / n
+        for k, r in enumerate(ranks):  # centre a ladder of `step` on the mean
+            out[r] = round(mean + step * ((n - 1) / 2 - k), 1)
+    # Clip fallback ranks between their nearest fitted neighbours.
+    for i, r in enumerate(order):
+        if r in fitted:
+            continue
+        finer = [out[x] for x in order[:i] if x in fitted]
+        coarser = [out[x] for x in order[i + 1:] if x in fitted]
+        hi = finer[-1] - step if finer else 100.0
+        lo = coarser[0] + step if coarser else 0.0
+        if lo <= hi:
+            out[r] = round(min(max(out[r], lo), hi), 1)
+    prev = 100.0 + step
+    for r in order:
+        out[r] = round(min(out[r], prev - step), 1)
+        prev = out[r]
+    return out
 
 
 def fit_grouped(trials: list[Trial], min_queries: int = MIN_GROUP_QUERIES, objective: str = "conservative",
@@ -602,6 +652,7 @@ class CalibrationResult:
     n_trials: int
     queries_per_group: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    current_scored: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -617,6 +668,7 @@ class CalibrationResult:
             "cross_validated": self.cross_validated,
             "in_sample": self.in_sample,
             "old_thresholds_scored": self.old,
+            "current_thresholds_scored_in_sample": self.current_scored,
             "other_objective_thresholds": self.other_thresholds,
             "notes": self.notes,
         }
@@ -651,10 +703,11 @@ def calibrate(trials: list[Trial], marker: str, old: Thresholds, n_queries: int,
         "by_group": _pool_cv(held_grouped),
         "old": evaluate([t for f in folds for t in f], old),
     }
+    current_scored = None
     if current is not None:
         # Lineage taken from the query here; the pipeline takes it from the
         # best hit, which is nearly always the same lineage.
-        cv["current"] = evaluate([t for f in folds for t in f], chooser(*current))
+        current_scored = evaluate(trials, chooser(*current))
     # The other objective, for comparison.
     other = "balanced" if objective == "conservative" else "conservative"
     held_other = []
@@ -673,6 +726,7 @@ def calibrate(trials: list[Trial], marker: str, old: Thresholds, n_queries: int,
         cross_validated=cv,
         in_sample=evaluate(trials, chooser(pooled, by_group)),
         old=evaluate(trials, old),
+        current_scored=current_scored,
         old_thresholds=old,
         n_queries=n_queries,
         n_trials=len(trials),

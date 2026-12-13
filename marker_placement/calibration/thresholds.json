@@ -1,110 +1,110 @@
 {
   "18S": {
     "species": 98.6,
-    "genus": 96.2,
-    "family": 92.3,
-    "order": 90.4,
-    "class": 86.8,
+    "genus": 95.2,
+    "family": 84.8,
+    "order": 82.8,
+    "class": 76.0,
     "by_group": {
       "charophytes": {
         "species": 99.6,
-        "genus": 97.7,
-        "family": 92.3,
-        "order": 90.4,
-        "class": 90.3
+        "genus": 97.6,
+        "family": 95.2,
+        "order": 95.1,
+        "class": 95.0
       },
       "cryptophytes": {
         "species": 99.3,
-        "genus": 98.7,
-        "family": 98.1,
-        "order": 98.0,
-        "class": 93.0
+        "genus": 98.6,
+        "family": 97.8,
+        "order": 96.8,
+        "class": 92.2
       },
       "diatoms": {
         "species": 98.3,
-        "genus": 96.6,
-        "family": 94.5,
-        "order": 94.0,
-        "class": 92.5
+        "genus": 96.1,
+        "family": 94.0,
+        "order": 92.2,
+        "class": 90.3
       },
       "dinoflagellates": {
         "species": 99.0,
-        "genus": 96.8,
-        "family": 93.4,
-        "order": 92.6,
-        "class": 91.2
+        "genus": 95.2,
+        "family": 92.5,
+        "order": 89.9,
+        "class": 88.7
       },
       "euglenids": {
         "species": 95.5,
-        "genus": 83.1,
-        "family": 79.5,
-        "order": 77.9,
+        "genus": 81.2,
+        "family": 77.7,
+        "order": 76.6,
         "class": 70.0
       },
       "green_algae": {
         "species": 99.0,
-        "genus": 98.5,
-        "family": 96.8,
-        "order": 96.7,
-        "class": 94.8
+        "genus": 98.3,
+        "family": 96.4,
+        "order": 96.3,
+        "class": 87.2
       },
       "haptophytes": {
         "species": 99.5,
-        "genus": 98.3,
-        "family": 97.7,
-        "order": 96.3,
-        "class": 95.7
+        "genus": 98.2,
+        "family": 95.7,
+        "order": 95.6,
+        "class": 94.8
       },
       "other_ochrophytes": {
         "species": 98.9,
-        "genus": 97.4,
-        "family": 94.1,
-        "order": 94.0,
-        "class": 93.9
+        "genus": 97.0,
+        "family": 93.5,
+        "order": 93.4,
+        "class": 92.6
       },
       "red_algae": {
         "species": 98.6,
-        "genus": 97.2,
-        "family": 93.1,
-        "order": 92.3,
-        "class": 89.7
+        "genus": 97.0,
+        "family": 92.3,
+        "order": 90.4,
+        "class": 86.5
       }
     }
   },
   "16S_plastid": {
     "species": 97.4,
-    "genus": 92.0,
-    "family": 87.6,
-    "order": 86.0,
-    "class": 84.9,
+    "genus": 91.5,
+    "family": 83.3,
+    "order": 80.6,
+    "class": 80.5,
     "by_group": {
       "diatoms": {
-        "species": 97.4,
-        "genus": 97.3,
-        "family": 97.2,
-        "order": 97.1,
-        "class": 97.0
+        "species": 98.0,
+        "genus": 97.9,
+        "family": 97.8,
+        "order": 97.7,
+        "class": 96.1
       },
       "euglenids": {
         "species": 96.1,
-        "genus": 89.7,
-        "family": 85.7,
-        "order": 84.1,
-        "class": 82.6
+        "genus": 88.5,
+        "family": 84.1,
+        "order": 83.0,
+        "class": 81.0
       },
       "green_algae": {
         "species": 94.8,
         "genus": 90.9,
-        "family": 85.9,
-        "order": 85.8,
-        "class": 84.5
+        "family": 85.2,
+        "order": 85.1,
+        "class": 83.1
       },
       "red_algae": {
         "species": 97.4,
         "genus": 96.6,
-        "family": 94.9,
-        "order": 94.3,
-        "class": 93.0
+        "family": 94.7,
+        "order": 93.7,
+        "class": 90.0
       }
     }
   }

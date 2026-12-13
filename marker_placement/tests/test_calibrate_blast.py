@@ -57,8 +57,9 @@ def test_cli_calibrate(ref18s, tmp_path, capsys):
     vals = [th[r] for r in ("species", "genus", "family", "order", "class")]
     assert vals == sorted(vals, reverse=True)
     report = json.loads((out / "calibration_18S.json").read_text(encoding="utf-8"))
-    assert set(report["cross_validated"]) == {"pooled", "by_group", "old", "current", "balanced_by_group"}
+    assert set(report["cross_validated"]) == {"pooled", "by_group", "old", "balanced_by_group"}
     assert (out / "trials_18S.tsv").exists()
+    assert report["current_thresholds_scored_in_sample"] is not None
     # Refit from the saved trials without BLAST.
     assert cli_main(["calibrate", "--refs", str(ref18s), "--marker", "18S", "--out", str(out),
                      "--reuse-trials"]) == 0

@@ -152,14 +152,12 @@ def test_leave_genus_out_is_not_known_species(workspace):
                        refsets={"18S": one["18S"]}, log=LOG)
     p18 = _by_marker(rep, "ostreococcus")["18S"]
     # Bathycoccus (same family) is still in the references, so the right call
-    # is new genus. The calibrated green-algal cut-offs call it new order:
-    # O. tauri's 18S is unusually divergent, and 95.7% to the nearest
-    # Mamiellales is lower than 90% of green-algal same-family pairs. This is
-    # the documented ~8% of calls that are two steps too novel (README,
-    # "Novelty thresholds"); the tree still puts it next to Bathycoccus.
-    assert p18["novelty"] in {"new_species_candidate", "new_genus_candidate", "new_family_candidate",
-                              "new_order_candidate"}
-    assert p18["novelty"] != "known_species"
+    # is new genus. The calibrated green-algal 18S cut-offs (order 96.3%) call
+    # it new order: O. tauri's 18S is unusually divergent, 95.7% to the
+    # nearest Mamiellales. This is one of the ~4% of held-out calls that come
+    # out two steps too novel (calibration/README.md); the tree still puts it
+    # next to Bathycoccus. Pinned so a change in the cut-offs is noticed.
+    assert p18["novelty"] == "new_order_candidate"
     assert "Ostreococcus" not in p18["best_ref_lineage"]
     assert p18["blast_lineage"].split(";")[4] == "Mamiellophyceae"
     assert p18["tree_lineage"].split(";")[4] == "Mamiellophyceae"

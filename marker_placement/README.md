@@ -96,13 +96,13 @@ Outputs:
 
 | Marker | species | genus | family | order | class |
 |---|---|---|---|---|---|
-| 18S | 98.6 | 96.2 | 92.3 | 90.4 | 86.8 |
-| plastid 16S | 97.4 | 92.0 | 87.6 | 86.0 | 84.9 |
+| 18S | 98.6 | 95.2 | 84.8 | 82.8 | 76.0 |
+| plastid 16S | 97.4 | 91.5 | 83.3 | 80.6 | 80.5 |
 | rbcL (not yet calibrated) | 98.5 | 95.0 | 90.0 | 87.0 | 83.0 |
 
-Lineages with enough reference data have their own values, chosen from the lineage of the best hit. For 18S these are green algae, charophytes, red algae, diatoms, other ochrophytes, haptophytes, cryptophytes, dinoflagellates and euglenids. For plastid 16S they are green algae, red algae, diatoms and euglenids. Euglenid 18S, for example, needs a genus cut-off of 83.1%, and green-algal 18S needs 98.5%. The lineages are listed in `ALGAL_GROUPS` and the values in `DEFAULT_GROUP_THRESHOLDS` in `taxonomy.py`.
+Lineages with enough reference data have their own values, chosen from the lineage of the best hit. For 18S these are green algae, charophytes, red algae, diatoms, other ochrophytes, haptophytes, cryptophytes, dinoflagellates and euglenids. For plastid 16S they are green algae, red algae, diatoms and euglenids. Euglenid 18S, for example, needs a genus cut-off of 81.2%, and green-algal 18S needs 98.3%. The marker-wide family to class values are low because they cover every lineage at once; most lineages have their own. The lineages are listed in `ALGAL_GROUPS` and the values in `DEFAULT_GROUP_THRESHOLDS` in `taxonomy.py`.
 
-Each cut-off is set so that 90% of real pairs sharing that rank are at or above it. A "new genus" call is therefore wrong about 10% of the time when a congener is in the references. With these values, 18S identity gets the exact novelty rank right 34% of the time and is within one step 66% of the time, on genera held out of the fit. Treat the call as a candidate rank, to be read with the tree placement and the other marker. `calibration/thresholds_balanced.json` is the alternative that weighs false and missed novelty equally. It gets the exact rank right 42% of the time, but roughly doubles wrong new-genus claims, to 23%.
+Each cut-off is set so that 90% of tests whose closest relative shares exactly that rank are at or above it. A "new genus" call is therefore wrong about 10% of the time when the closest relative is a congener. On genera held out of the fit, 18S identity gets the exact novelty rank right 34% of the time (28% with the old rules of thumb), comes within one step 66% of the time (65%), and is two or more steps too novel 4% of the time (6%). It misses slightly more new genera, 43% against 40%. Treat the call as a candidate rank, to be read with the tree placement and the other marker. `calibration/thresholds_balanced.json` is the alternative that weighs false and missed novelty equally. It gets the exact rank right 43% of the time, but roughly doubles wrong new-genus claims, to 21%.
 
 Reference folders built with the package defaults always follow the current defaults, so a recalibration applies without rebuilding. To use other values, pass a JSON in the format of `calibration/thresholds.json` to any build command with `--thresholds`. To measure them again, for example for rbcL once its reference exists:
 
@@ -146,7 +146,7 @@ The tests check the following:
 |---|---|---|---|
 | *O. tauri* | full PR2 | 100%, known species, genus *Ostreococcus*, tree sister *O. tauri* | 100%, *O. tauri* |
 | *N. oceanica* | full PR2 | 100%, known species. The name stops at family level because *Nannochloropsis* and *Microchloropsis* 18S are identical | 100%, *N. oceanica* |
-| *O. tauri* | PR2 without *Ostreococcus* | 95.7% to *Mantoniella*: **new order candidate**, tree sister *Bathycoccus* (same family, Bathycoccaceae), support 0.95. The right call is new genus. This is one of the roughly 8% of calls that come out two steps too novel. Under the old rule of thumb it was new genus | 95.6% to an unnamed Bathycoccaceae sequence: "known species", flagged `best_hit_unnamed`. The old rule of thumb said new family |
+| *O. tauri* | PR2 without *Ostreococcus* | 95.7% to *Mantoniella*: **new order candidate**, tree sister *Bathycoccus* (same family, Bathycoccaceae), support 0.95. The right call is new genus. This is one of the roughly 4% of calls that come out two steps too novel. Under the old rule of thumb it was new genus | 95.6% to an unnamed Bathycoccaceae sequence: "known species", flagged `best_hit_unnamed`. The old rule of thumb said new family |
 | *N. oceanica* | PR2 without *Nannochloropsis* and *Microchloropsis* | 99.6% to an unnamed environmental eustigmatophyte: "known species", flagged `best_hit_unnamed` | 90.1%: new genus candidate, which is right. The old rule of thumb said new order. Plastid 16S references for this class are sparse |
 
 These were re-run with the calibrated cut-offs. The last two rows show why the flags matter. Against an environmental sequence, a match means the lineage is "seen but never named" rather than known. And a plastid-only novelty call can reflect a gap in the references rather than real novelty.

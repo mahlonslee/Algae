@@ -159,13 +159,14 @@ class Thresholds:
 # Defaults. 18S and plastid 16S were calibrated against PR2 5.1.0 by
 # leave-one-taxon-out tests (calibrate.py; results and method in
 # calibration/ and the README). Each cut-off is the identity above which 90%
-# of real same-rank pairs fall, so a "new <rank>" call is wrong about 10% of
-# the time when a relative at that rank exists. rbcL is still the provisional
+# of tests fall whose closest remaining relative shares exactly that rank, so
+# a "new <rank>" call is wrong about 10% of the time when the nearest
+# relative is at that rank (less often when it is closer). rbcL is still the provisional
 # rule of thumb: its reference must be built from NCBI on the PC first, then
 # `python -m algae_markers calibrate --marker rbcL` measures it the same way.
 DEFAULT_THRESHOLDS: dict[str, Thresholds] = {
-    "18S": Thresholds(species=98.6, genus=96.2, family=92.3, order=90.4, klass=86.8),
-    "16S_plastid": Thresholds(species=97.4, genus=92.0, family=87.6, order=86.0, klass=84.9),
+    "18S": Thresholds(species=98.6, genus=95.2, family=84.8, order=82.8, klass=76.0),
+    "16S_plastid": Thresholds(species=97.4, genus=91.5, family=83.3, order=80.6, klass=80.5),
     "rbcL": Thresholds(species=98.5, genus=95.0, family=90.0, order=87.0, klass=83.0),
 }
 
@@ -182,21 +183,21 @@ RULE_OF_THUMB_THRESHOLDS: dict[str, Thresholds] = {
 # calibration, and anything that is not an alga, use DEFAULT_THRESHOLDS.
 DEFAULT_GROUP_THRESHOLDS: dict[str, dict[str, Thresholds]] = {
     "18S": {
-        "charophytes": Thresholds(species=99.6, genus=97.7, family=92.3, order=90.4, klass=90.3),
-        "cryptophytes": Thresholds(species=99.3, genus=98.7, family=98.1, order=98.0, klass=93.0),
-        "diatoms": Thresholds(species=98.3, genus=96.6, family=94.5, order=94.0, klass=92.5),
-        "dinoflagellates": Thresholds(species=99.0, genus=96.8, family=93.4, order=92.6, klass=91.2),
-        "euglenids": Thresholds(species=95.5, genus=83.1, family=79.5, order=77.9, klass=70.0),
-        "green_algae": Thresholds(species=99.0, genus=98.5, family=96.8, order=96.7, klass=94.8),
-        "haptophytes": Thresholds(species=99.5, genus=98.3, family=97.7, order=96.3, klass=95.7),
-        "other_ochrophytes": Thresholds(species=98.9, genus=97.4, family=94.1, order=94.0, klass=93.9),
-        "red_algae": Thresholds(species=98.6, genus=97.2, family=93.1, order=92.3, klass=89.7),
+        "charophytes": Thresholds(species=99.6, genus=97.6, family=95.2, order=95.1, klass=95.0),
+        "cryptophytes": Thresholds(species=99.3, genus=98.6, family=97.8, order=96.8, klass=92.2),
+        "diatoms": Thresholds(species=98.3, genus=96.1, family=94.0, order=92.2, klass=90.3),
+        "dinoflagellates": Thresholds(species=99.0, genus=95.2, family=92.5, order=89.9, klass=88.7),
+        "euglenids": Thresholds(species=95.5, genus=81.2, family=77.7, order=76.6, klass=70.0),
+        "green_algae": Thresholds(species=99.0, genus=98.3, family=96.4, order=96.3, klass=87.2),
+        "haptophytes": Thresholds(species=99.5, genus=98.2, family=95.7, order=95.6, klass=94.8),
+        "other_ochrophytes": Thresholds(species=98.9, genus=97.0, family=93.5, order=93.4, klass=92.6),
+        "red_algae": Thresholds(species=98.6, genus=97.0, family=92.3, order=90.4, klass=86.5),
     },
     "16S_plastid": {
-        "diatoms": Thresholds(species=97.4, genus=97.3, family=97.2, order=97.1, klass=97.0),
-        "euglenids": Thresholds(species=96.1, genus=89.7, family=85.7, order=84.1, klass=82.6),
-        "green_algae": Thresholds(species=94.8, genus=90.9, family=85.9, order=85.8, klass=84.5),
-        "red_algae": Thresholds(species=97.4, genus=96.6, family=94.9, order=94.3, klass=93.0),
+        "diatoms": Thresholds(species=98.0, genus=97.9, family=97.8, order=97.7, klass=96.1),
+        "euglenids": Thresholds(species=96.1, genus=88.5, family=84.1, order=83.0, klass=81.0),
+        "green_algae": Thresholds(species=94.8, genus=90.9, family=85.2, order=85.1, klass=83.1),
+        "red_algae": Thresholds(species=97.4, genus=96.6, family=94.7, order=93.7, klass=90.0),
     },
 }
 
@@ -205,6 +206,25 @@ DEFAULT_THRESHOLD_STATUS: dict[str, str] = {
     "16S_plastid": "calibrated on PR2 5.1.0, conservative objective (keep 0.9), per lineage",
     "rbcL": "provisional, not yet calibrated",
 }
+
+
+def follows_package_defaults(meta: dict) -> bool:
+    """Whether a reference folder's meta.json means "use the package defaults".
+
+    Folders built since thresholds_source was added say so directly. Older
+    folders don't, but they could still have been built with --thresholds, so
+    they follow the defaults only if what they stored is the rule of thumb
+    that was the default back then; otherwise their stored values stand."""
+    if "thresholds_source" in meta:
+        return meta["thresholds_source"] == "package_default"
+    stored = meta.get("thresholds")
+    marker = meta.get("marker")
+    if not isinstance(stored, dict) or marker not in RULE_OF_THUMB_THRESHOLDS:
+        return True
+    try:
+        return Thresholds.from_dict(stored) == RULE_OF_THUMB_THRESHOLDS[marker] and not stored.get("by_group")
+    except (KeyError, TypeError, ValueError):
+        return True
 
 
 def thresholds_to_dict(pooled: Thresholds, by_group: dict[str, Thresholds] | None = None) -> dict:

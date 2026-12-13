@@ -28,6 +28,7 @@ from .taxonomy import (
     Thresholds,
     lineage_from_str,
     algal_group,
+    follows_package_defaults,
     lineage_to_str,
     parse_pr2_header,
     thresholds_from_dict,
@@ -84,9 +85,9 @@ class RefSet:
         backbone = backbone_file.read_text(encoding="utf-8").split() if backbone_file.exists() else []
         marker = meta["marker"]
         # Folders built with the package defaults follow the current defaults,
-        # so a new calibration applies without rebuilding. Folders built before
-        # thresholds_source existed all used the defaults.
-        if meta.get("thresholds_source", "package_default") == "package_default":
+        # so a new calibration applies without rebuilding; see
+        # follows_package_defaults for folders built before thresholds_source.
+        if follows_package_defaults(meta):
             pooled = DEFAULT_THRESHOLDS[marker]
             by_group = dict(DEFAULT_GROUP_THRESHOLDS.get(marker, {}))
         else:

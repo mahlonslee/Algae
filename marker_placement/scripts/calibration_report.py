@@ -40,7 +40,7 @@ def report(path: Path) -> str:
     cols = ["old", "pooled", "by_group"] + ([f"{other}_by_group"] if other else [])
     heads = ["Rule of thumb", "Calibrated, all lineages", "Calibrated, per lineage"] + ([f"Per lineage, {other} objective"] if other else [])
     out.append(f"Objective: **{d.get('objective', 'balanced')}**"
-               + (f" (keep {d['keep']:.0%} of true relatives above each cut-off)" if d.get("objective") == "conservative" else "")
+               + (f" (keep {d['keep']:.0%} of tests whose closest relative shares exactly that rank above its cut-off)" if d.get("objective") == "conservative" else "")
                + ".")
     out.append("")
     out.append("| Measure | " + " | ".join(heads) + " |")

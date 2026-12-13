@@ -176,8 +176,9 @@ def test_expected_call_ambiguous_with_placeholder():
 def test_conservative_keeps_most_relatives_above():
     trials = _synthetic_trials()
     th = fit_thresholds(trials)  # conservative, keep 0.9
-    # Same-genus tests: about 90% (or more) at or above the genus cut-off.
-    same_genus = [t.score for t in trials if t.truth_depth >= 8]
+    # Tests whose closest relative is a congener (not a conspecific): about
+    # 90% at or above the genus cut-off.
+    same_genus = [t.score for t in trials if t.truth_depth == 8]
     share = sum(s >= th.genus for s in same_genus) / len(same_genus)
     assert 0.88 <= share <= 0.95
     res = evaluate(trials, th)
@@ -195,3 +196,46 @@ def test_rank_without_data_falls_back():
     fb = Thresholds(99.0, 97.0, 95.5, 92.0, 88.0)
     th = fit_thresholds(trials, fallback=fb)
     assert th.family == 95.5
+
+
+def test_monotone_pools_violators_and_clips_fallbacks():
+    from algae_markers.calibrate import _monotone
+
+    # Ranks the marker cannot tell apart come out reversed: pooled to their mean.
+    out = _monotone({"species": 97.4, "genus": 97.8, "family": 98.0, "order": 98.1, "class": 96.1},
+                    {"species", "genus", "family", "order", "class"})
+    vals = [out[r] for r in ("species", "genus", "family", "order", "class")]
+    assert vals == sorted(vals, reverse=True) and len(set(vals)) == 5
+    assert abs(sum(vals[:4]) / 4 - (97.4 + 97.8 + 98.0 + 98.1) / 4) < 0.05
+    # A fallback (family) below a fitted coarser rank is lifted, not the reverse.
+    out = _monotone({"species": 99.0, "genus": 98.3, "family": 84.8, "order": 96.3, "class": 87.2},
+                    {"species", "genus", "order", "class"})
+    assert out["order"] == 96.3 and 96.3 < out["family"] < 98.3
+
+
+def test_follows_package_defaults():
+    from algae_markers.taxonomy import RULE_OF_THUMB_THRESHOLDS, follows_package_defaults
+
+    rot = RULE_OF_THUMB_THRESHOLDS["18S"].as_dict()
+    assert follows_package_defaults({"marker": "18S", "thresholds": rot, "thresholds_source": "package_default"})
+    assert not follows_package_defaults({"marker": "18S", "thresholds": rot, "thresholds_source": "file"})
+    # Older folders without the key: the old default values mean "defaults"...
+    assert follows_package_defaults({"marker": "18S", "thresholds": rot})
+    # ...but values from a custom --thresholds file are kept.
+    custom = dict(rot, genus=95.0)
+    assert not follows_package_defaults({"marker": "18S", "thresholds": custom})
+
+
+def test_refset_load_keeps_custom_thresholds_of_old_folders(tmp_path):
+    import json as _json
+
+    from algae_markers.refdb import RefSet
+    from algae_markers.taxonomy import DEFAULT_THRESHOLDS, RULE_OF_THUMB_THRESHOLDS
+
+    (tmp_path / "taxonomy.tsv").write_text("a\tEukaryota\n", encoding="utf-8")
+    custom = dict(RULE_OF_THUMB_THRESHOLDS["18S"].as_dict(), genus=95.0)
+    (tmp_path / "meta.json").write_text(_json.dumps({"marker": "18S", "thresholds": custom}), encoding="utf-8")
+    assert RefSet.load(tmp_path).thresholds.genus == 95.0
+    old = RULE_OF_THUMB_THRESHOLDS["18S"].as_dict()
+    (tmp_path / "meta.json").write_text(_json.dumps({"marker": "18S", "thresholds": old}), encoding="utf-8")
+    assert RefSet.load(tmp_path).thresholds == DEFAULT_THRESHOLDS["18S"]
