@@ -478,9 +478,8 @@ class Writer:
         self.residues = 0
 
     def add(self, seqid: str, seq: str, taxid: int) -> bool:
-        """Keeps the first protein per accession. DIAMOND keys its taxon map on
-        the accession without its version, so the same protein listed as .1 in
-        one RefSeq file and .2 in another must go in once ('Duplicate keys')."""
+        """Keeps the first protein per accession: the same RefSeq protein listed
+        as .1 in one file and .2 in another goes in once."""
         seq = _clean(seq)
         key = _accession(seqid)
         if not seq or key in self.seen:
@@ -490,7 +489,9 @@ class Writer:
         self.faa.write(f">{seqid}\n")
         for i in range(0, len(seq), 120):
             self.faa.write(seq[i:i + 120] + "\n")
-        self.map.write(f"{_accession(seqid)}\t{seqid}\t{taxid}\t0\n")
+        # makedb runs with --no-parse-seqids, so DIAMOND keys on the whole id (it would
+        # otherwise cut any '.suffix', making EukProt 'g1.t1' and 'g1.t2' collide)
+        self.map.write(f"{seqid}\t{seqid}\t{taxid}\t0\n")
         self.n += 1
         self.residues += len(seq)
         return True
@@ -619,7 +620,7 @@ class Build:
         osub = self.out / "organelle_subjects.tsv"
         marker = self.cache / f"{self.name}.combine.json"
         # reuse a finished combine only when it was made from exactly these inputs
-        fingerprint = {"combine_format": 2,      # 2: one protein per accession (version ignored)
+        fingerprint = {"combine_format": 3,      # 3: one protein per accession; taxon map keyed on full ids
                        "assemblies": sorted(str(p) for _, p in got),
                        "organelles": sorted(str(p) for fs in organelle_files.values() for p in fs),
                        "eukprot": [str(p) for p in eukprot] if eukprot else None,
@@ -641,6 +642,7 @@ class Build:
         # makedb -------------------------------------------------------------------------
         tmp_db = self.out / f"{self.name}.tmp"
         cmd = [self.diamond, "makedb", "--in", str(faa), "-d", str(tmp_db), "--threads", str(self.threads),
+               "--no-parse-seqids",
                "--taxonmap", str(tmap), "--taxonnodes", str(taxfolder / "nodes.dmp"),
                "--taxonnames", str(taxfolder / "names.dmp")]
         log("makedb: " + " ".join(cmd))

@@ -232,6 +232,8 @@ def build_mirror(root: Path, base_url: str, seed: int = 7) -> dict:
             r.update(EukProt_ID=eid, Name_to_Use=name, Genus_UniEuk=genus, Taxonomy_UniEuk=lin)
             rows.append("\t".join(r[c] for c in cols))
             seqs = {f"{eid}_P{i:06d}": protein(rng) for i in range(1, 11)}
+            if eid == "EP00002":       # TransDecoder-style isoforms: DIAMOND's own id parsing would merge them
+                seqs.update({f"{eid}_g1.t1": protein(rng), f"{eid}_g1.t2": protein(rng)})
             truth["eukprot"][eid] = seqs
             data = "".join(f">{k} {eid} {name}\n{v}*\n" for k, v in seqs.items()).encode()
             info = tarfile.TarInfo(f"proteins/{eid}_{name}.fasta")

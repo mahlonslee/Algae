@@ -138,7 +138,7 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
         next(fh)
         for line in fh:
             acc, accv, taxid, _ = line.rstrip("\n").split("\t")
-            assert accv not in tmap and acc not in accs     # DIAMOND: "Duplicate keys"
+            assert acc == accv and accv not in tmap       # full ids, unique: no "Duplicate keys"
             accs.add(acc)
             tmap[accv] = int(taxid)
     coral = truth["proteins"]["GCF_013753865.1"]          # the fallback candidate's proteins
@@ -161,6 +161,7 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
     assert tmap["YP_000000201.1"] == 10298 and tmap["YP_000000202.1"] == 181082
     assert tmap["YP_000000203.1"] == 10239
     assert "YP_000000101.2" not in tmap and build["duplicate_accessions_skipped"] >= 1
+    assert tmap["EP00002_g1.t1"] == tmap["EP00002_g1.t2"] == 227086          # both isoforms kept
 
     osub = (out / "organelle_subjects.tsv").read_text().splitlines()
     kinds = dict(l.split("\t") for l in osub if not l.startswith("#"))
