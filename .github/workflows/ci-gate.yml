@@ -12,6 +12,7 @@ on:
     branches: [main]
 
 permissions:
+  actions: read
   checks: read
   contents: read
 
@@ -31,12 +32,18 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # give the other workflows, started by the same event, time to register
-          sleep 45
+          # Workflow runs are created as soon as the event fires, before their jobs
+          # register as check runs, so both are read: a queued run counts as pending.
+          # The gate also needs two quiet polls in a row before it passes.
+          sleep 30
+          quiet=0
           while true; do
             runs=$(gh api "repos/$REPO/commits/$SHA/check-runs?filter=latest&per_page=100" \
               --jq '[.check_runs[] | select(.name != "ci-gate")]')
-            pending=$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")
+            wfs=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+              --jq '[.workflow_runs[] | select(.name != "ci gate")]')
+            pending=$(( $(jq '[.[] | select(.status != "completed")] | length' <<<"$runs") \
+                      + $(jq '[.[] | select(.status != "completed")] | length' <<<"$wfs") ))
             failed=$(jq -r '.[] | select(.status == "completed")
               | select(.conclusion as $c | ["success","skipped","neutral"] | index($c) | not)
               | "\(.name): \(.conclusion)"' <<<"$runs")
@@ -44,9 +51,15 @@ jobs:
               echo "Failed checks:"; echo "$failed"; exit 1
             fi
             if [ "$pending" -eq 0 ]; then
-              echo "All $(jq length <<<"$runs") other checks passed:"
-              jq -r '.[] | "  \(.name): \(.conclusion)"' <<<"$runs"
-              exit 0
+              quiet=$((quiet + 1))
+              if [ "$quiet" -ge 2 ]; then
+                echo "All $(jq length <<<"$runs") other checks passed:"
+                jq -r '.[] | "  \(.name): \(.conclusion)"' <<<"$runs"
+                exit 0
+              fi
+            else
+              quiet=0
+              echo "$pending check(s) or workflow run(s) still running"
             fi
-            echo "$pending check(s) still running"; sleep 30
+            sleep 30
           done
