@@ -8,6 +8,7 @@ work = 'C:\AlgaePilot\scratch'          # NVMe: FASTQ, graph and intermediate fi
 data = 'D:\Algae_Data\pilot'            # hard disk: .sra cache, results, state, logs, pilot_summary.tsv
 euk_qc_src = 'C:\LLM Projects\Algae_ID\euk_qc\src'              # ADJUST, or leave '' if pip-installed
 markers_src = 'C:\LLM Projects\Algae_ID\marker_placement\src'   # ADJUST, or leave '' if pip-installed
+host_filter_src = 'C:\LLM Projects\Algae_ID\host_filter\src'   # ADJUST, or leave '' if pip-installed
 
 [run]
 cap_gbp = 10              # read cap per job; plan section 7 risk 2: lower to 6-8 if phase 0 says so
@@ -67,6 +68,28 @@ marker_list = ''          # all marker ids of the set, when [commands] markers i
 euk_qc_config = ''        # optional params.json for euk_qc thresholds
 place_tiers = ["HQ", "MQ", "LQ", "unscored"]
 
+[host]
+# Host-genome screen before the eukaryote check (host_filter, see host_filter/README.md).
+# Sketch each host reference once:
+#   python -m host_filter build --fasta <genome.fna.gz> --name human --out 'D:\Algae_Data\db\host\human.hsk' --threads 24
+# Contigs of a job's bins that match one of its hosts are removed as host DNA. Leave
+# [host.sketches] empty to skip the screen (host DNA is then caught only by protein votes).
+default = []              # screened in every job once its sketch exists, e.g. ["human"]
+min_containment = 0.3     # share of a contig's sampled 21-mers in one host genome
+min_hits = 3              # these two override host_kmer_* in euk_qc_config
+
+[host.sketches]
+# human = 'D:\Algae_Data\db\host\human.hsk'              # ADJUST
+# acropora = 'D:\Algae_Data\db\host\acropora.hsk'
+
+[host.by_habitat]
+# shortlist habitat column -> extra hosts, e.g.
+# symbiont_host = ["acropora"]
+
+[host.by_job]
+# job name (accession, or co_<set name>) -> extra hosts, e.g.
+# SRR12345678 = ["acropora"]
+
 [place]
 refs = 'D:\Algae_Data\db\marker_refs'                    # ADJUST: built with python -m algae_markers build-ref
 tool_dir = 'C:\bio\bin'                                  # ADJUST: blastn, makeblastdb, mafft.bat, FastTree.exe
@@ -78,6 +101,7 @@ novelty_thresholds = ''   # '' = algae_markers' own defaults; or the calibrated 
                           # 'C:\LLM Projects\Algae_ID\marker_placement\calibration\thresholds.json'
 count_tiers = ["HQ", "MQ"]  # tiers counted as genomes in the headline numbers
 out = ''                  # '' = <data>\report
+controls_file = ''        # '' = the expected values in controls.py; or a JSON of overrides (CONTROLS.md)
 
 # Co-assembly sets from the shortlist README. The read cap is shared equally between the runs.
 [[coassembly]]

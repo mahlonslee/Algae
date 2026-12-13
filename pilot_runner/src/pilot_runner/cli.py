@@ -6,6 +6,7 @@
   python -m pilot_runner status --config pilot.toml      where every job stands
   python -m pilot_runner reset  --config pilot.toml JOB --from STEP   redo a job from a step
   python -m pilot_runner report --config pilot.toml      per-bin and per-sample results and the roll-up
+  python -m pilot_runner controls --config pilot.toml    pass/fail for the four positive controls
   python -m pilot_runner autostart --config pilot.toml   print the command that restarts the runner at log-on
 """
 
@@ -94,12 +95,28 @@ def cmd_check(cfg: Config, a) -> int:
         notes.append("WARNING: [qc] diamond_db not set; the eukaryote check will run without taxon votes")
     if not q["taxdump"] and not q["lineages"] and q["diamond_db"]:
         problems.append("[qc] needs taxdump or lineages to read DIAMOND hits")
+    hcfg = cfg.raw["host"]
+    used = set(hcfg["default"])
+    for table in ("by_habitat", "by_job"):
+        for names in hcfg[table].values():
+            used |= set(names)
+    for name, path in sorted(hcfg["sketches"].items()):
+        if not Path(path).is_file():
+            (problems if name in used else notes).append(f"[host.sketches] {name}: {path} does not exist")
+    if used:
+        notes.append(f"host genomes screened: {', '.join(sorted(used))} "
+                     f"(default: {', '.join(hcfg['default']) or 'none'})")
+    else:
+        notes.append("WARNING: no [host] sketches in use; host DNA is caught only by protein votes")
     refs = cfg.raw["place"]["refs"]
     if refs and not Path(refs).is_dir():
         problems.append(f"[place] refs: {refs} is not a folder")
     if not refs:
         notes.append("WARNING: [place] refs not set; tree placement will be skipped")
-    for stage, mod in (("qc", "euk_qc"), ("place", "algae_markers"), ("bin", "opus_onephase")):
+    mods = [("qc", "euk_qc"), ("place", "algae_markers"), ("bin", "opus_onephase")]
+    if used:
+        mods.insert(1, ("qc", "host_filter"))
+    for stage, mod in mods:
         env = dict(os.environ)
         env.update(cfg.env_for(stage))
         r = subprocess.run([cfg.tool("python"), "-c", f"import {mod}"], env=env, capture_output=True, text=True)
@@ -186,6 +203,29 @@ def cmd_report(cfg: Config, a) -> int:
     return 0
 
 
+def cmd_controls(cfg: Config, a) -> int:
+    """Refresh the report and print the positive controls' verdict.
+    Exit code 0: pass (warnings allowed), 1: a control failed, 3: no control has finished,
+    5: no control in the selection."""
+    # The whole report is refreshed (as after every job), so it is not cut down to slice E.
+    jobs, sel = _jobs(cfg, a)
+    rep: dict = {}
+    out = write_report(cfg, sel, StateStore(cfg.state_dir), thresholds=a.thresholds, out=a.out, result=rep)
+    cc = rep["rollup"]["control_check"]
+    print(cc["line"])
+    for c in cc["controls"]:
+        print(f"\n{c['job']}  {c['organism']}: {c['verdict']}")
+        for ch in (x for x in cc["checks"] if x["job"] == c["job"]):
+            if ch["result"] == "PASS" and not a.all:
+                continue
+            obs = f"  got {ch['observed']}" if ch["observed"] != "" else ""
+            exp = f"  want {ch['expected']}" if ch["expected"] else ""
+            det = f"  ({ch['detail']})" if ch["detail"] else ""
+            print(f"  {ch['result']:<7} {ch['check']}{exp}{obs}{det}")
+    print(f"\nreport: {out / 'pilot_report.html'}  every check: {out / 'controls_check.tsv'}")
+    return {"PASS": 0, "WARN": 0, "FAIL": 1, "NO_CONTROLS": 5}.get(cc["verdict"], 3)
+
+
 def cmd_autostart(cfg: Config, a) -> int:
     py = cfg.tool("python")
     cfgp = Path(cfg.source).resolve() if cfg.source else Path("pilot.toml")
@@ -232,6 +272,11 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.add_argument("--thresholds", help="novelty thresholds JSON (overrides [report] novelty_thresholds)")
     p.add_argument("--out", help="folder for the report (default [report] out, or <data>/report)")
+    p = sub.add_parser("controls", help="pass/fail for the positive controls (slice E)")
+    common(p)
+    p.add_argument("--thresholds", help="novelty thresholds JSON (overrides [report] novelty_thresholds)")
+    p.add_argument("--out", help="folder for the report (default [report] out, or <data>/report)")
+    p.add_argument("--all", action="store_true", help="list passed checks too")
     common(sub.add_parser("autostart", help="print the Task Scheduler command"), selection=False)
     return ap
 
@@ -249,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
             jobs, sel = _jobs(cfg, a)
             return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs).run()
         return {"check": cmd_check, "plan": cmd_plan, "status": cmd_status, "reset": cmd_reset,
-                "report": cmd_report, "autostart": cmd_autostart}[a.cmd](cfg, a)
+                "report": cmd_report, "controls": cmd_controls,
+                "autostart": cmd_autostart}[a.cmd](cfg, a)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2

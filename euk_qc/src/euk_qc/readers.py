@@ -121,6 +121,37 @@ def read_id_list(path: str | Path) -> set[str]:
     return {first_word(r[0]) for r in _rows(path) if r and r[0].strip()}
 
 
+# --------------------------------------------------------------------------- host screen
+
+@dataclass
+class HostKmerHit:
+    host: str           # name of the host sketch with the highest containment
+    sampled: int        # the contig's sampled k-mers at that sketch's scale
+    hits: int           # of those, how many are in the host genome
+    containment: float
+
+
+def read_host_screen(path: str | Path) -> dict[str, HostKmerHit]:
+    """host_filter screen's per-contig TSV (contig, ..., sampled, host_hits,
+    containment, host, ...). Contigs with no host k-mer are left out."""
+    out: dict[str, HostKmerHit] = {}
+    header = None
+    for row in _rows(path):
+        if header is None:
+            header = {c.strip(): i for i, c in enumerate(row)}
+            missing = [c for c in ("contig", "sampled", "host_hits", "containment", "host") if c not in header]
+            if missing:
+                raise ValueError(f"{path}: not a host_filter screen table (missing columns {missing})")
+            continue
+        get = lambda c: row[header[c]].strip() if header[c] < len(row) else ""
+        hits = _int(get("host_hits"))
+        if hits <= 0 or not get("containment"):
+            continue
+        out[first_word(get("contig"))] = HostKmerHit(get("host") or "host", _int(get("sampled")), hits,
+                                                    float(get("containment")))
+    return out
+
+
 # --------------------------------------------------------------------------- Tiara
 
 @dataclass

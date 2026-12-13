@@ -18,6 +18,7 @@ class Run:
     gbp_total: float | None = None     # None: size unknown (co-assembly extras not in the shortlist)
     layout: str = "PAIRED"
     cap_gbp: float = 10.0              # this run's share of the job's read cap
+    habitat: str = ""                  # shortlist habitat, which picks host genomes to screen
 
 
 @dataclass
@@ -61,7 +62,8 @@ def build_jobs(cfg: Config) -> list[Job]:
         acc = r["acc"].strip()
         if not ACC_RE.match(acc):
             raise ConfigError(f"shortlist: bad accession {acc!r}")
-        run = Run(acc, _float(r.get("gbp_total")), (r.get("librarylayout") or "PAIRED").upper(), cap)
+        run = Run(acc, _float(r.get("gbp_total")), (r.get("librarylayout") or "PAIRED").upper(), cap,
+                  (r.get("habitat") or "").strip())
         info = {k: r.get(k, "") for k in ("organism", "habitat", "dominant_genus", "dominant_class",
                                           "assumed_genome_mb", "est_cov_10gbp", "bioproject")}
         jobs.append(Job(acc, [run], int(r.get("rank") or 0), r.get("slice", ""), info))
@@ -75,10 +77,22 @@ def build_jobs(cfg: Config) -> list[Job]:
         for a in accs:
             row = by_acc.get(a, {})
             runs.append(Run(a, _float(row.get("gbp_total")),
-                            (row.get("librarylayout") or "PAIRED").upper(), share))
+                            (row.get("librarylayout") or "PAIRED").upper(), share,
+                            (row.get("habitat") or "").strip()))
         name = "co_" + re.sub(r"[^A-Za-z0-9_.-]", "_", str(co["name"]))
         jobs.append(Job(name, runs, 100000 + i, "coassembly", {"runs": ",".join(accs)}))
     return jobs
+
+
+def host_names(cfg: Config, job: Job) -> list[str]:
+    """Host genomes to screen this job's bins against: [host] default, plus those
+    for the habitat of any of its runs, plus those named for the job itself."""
+    h = cfg.raw["host"]
+    names = list(h["default"])
+    for run in job.runs:
+        names += h["by_habitat"].get(run.habitat, [])
+    names += h["by_job"].get(job.name, [])
+    return list(dict.fromkeys(names))
 
 
 def select_jobs(jobs: list[Job], cfg: Config, only: list[str] | None = None,

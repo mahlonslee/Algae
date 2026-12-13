@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config, ConfigError
+from .controls import CHECK_COLUMNS, check_controls, genus_names, load_controls
 from .state import STAGES, StateStore, now
 from .system import atomic_write_text
 
@@ -415,7 +416,8 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
              and (alga in ALGAL_CALLS or plastid_seen or group is not None))
     expected = (job.info.get("dominant_genus") or "").strip()
     lineages = [summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", ""), qc.get("lineage", "")]
-    seen = bool(expected) and any(expected in (l or "").replace(";", " ").split() for l in lineages)
+    seen = bool(expected) and any(g in (l or "").replace(";", " ").split()
+                                  for g in genus_names(expected) for l in lineages)
 
     in_bp = _f(qc.get("input_bp"))
     removed = sum(_f(qc.get(k)) or 0 for k in ("removed_prokaryote_bp", "removed_host_bp",
@@ -431,6 +433,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "chimera": qc.get("chimera", ""), "host_veto": qc.get("host_veto", ""),
         "nuclear_mb": f"{_f(qc.get('nuclear_bp')) / 1e6:.2f}" if _f(qc.get("nuclear_bp")) is not None else "",
         "plastid_kb": f"{_f(qc.get('plastid_bp')) / 1e3:.1f}" if _f(qc.get("plastid_bp")) is not None else "",
+        "plastid_circular": qc.get("plastid_circular", ""),
+        "mito_kb": f"{_f(qc.get('mitochondrion_bp')) / 1e3:.1f}" if _f(qc.get("mitochondrion_bp")) is not None else "",
+        "mito_circular": qc.get("mitochondrion_circular", ""),
         "qc_lineage": qc.get("lineage", ""),
         "n_18S": summ.get("n_18S", ""), "n_rbcL": summ.get("n_rbcL", ""),
         "n_16S_plastid": summ.get("n_16S_plastid", ""),
@@ -523,7 +528,7 @@ SAMPLE_COLUMNS = ["rank", "job", "slice", "habitat", "expected_genus", "status",
                   "peak_ram_gb", "outputs"]
 BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind", "tier", "alga_call",
                "completeness", "contamination", "removed_pct", "strict_score", "chimera", "host_veto",
-               "nuclear_mb", "plastid_kb", "qc_lineage", "n_18S", "n_rbcL", "n_16S_plastid",
+               "nuclear_mb", "plastid_kb", "plastid_circular", "mito_kb", "mito_circular", "qc_lineage", "n_18S", "n_rbcL", "n_16S_plastid",
                "nuclear_taxon", "nuclear_identity", "nuclear_best_ref", "nuclear_novelty",
                "nuclear_novelty_recorded", "nuclear_tree", "nuclear_tree_support",
                "plastid_marker", "plastid_taxon", "plastid_identity", "plastid_novelty",
@@ -623,6 +628,7 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
          if r["thresholds_source"] else
          "Novelty calls are as recorded at placement time (no thresholds file, and the reference "
          "sets or algae_markers could not be read)."),
+        "Positive controls: " + r["control_check"]["line"] if r.get("control_check") else "",
         f"Compute: {r['hours_total']} h in total"
         + (f", {r['hours_per_done_job']} h per finished job" if r["hours_per_done_job"] else "")
         + (f", peak RAM {r['peak_ram_gb']} GB." if r["peak_ram_gb"] else "."),
@@ -636,10 +642,17 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
                 ["job", "bin", "tier", "completeness", "contamination", "nuclear_taxon", "nuclear_identity",
                  "plastid_taxon", "plastid_identity", "novelty", "novelty_basis", "nuclear_tree",
                  "nuclear_tree_support", "needs_review"], r["novel"]))
-    sec.append(("Positive controls (slice E)",
-                [] if r["controls"] else ["No slice E jobs in this selection."],
-                ["job", "expected_genus", "status", "best_tier", "best_completeness", "best_taxon",
-                 "best_call", "expected_genus_found"], r["controls"]))
+    cc = r.get("control_check") or {"line": "", "controls": [], "checks": []}
+    sec.append(("Positive controls (slice E): pass or fail",
+                [cc["line"] or "No slice E jobs in this selection.",
+                 "Each control is a culture of a known alga with a reference genome. The checks and their "
+                 "tolerances are in pilot_runner/CONTROLS.md; every check is in controls_check.tsv."]
+                if r["controls"] else ["No slice E jobs in this selection."],
+                ["job", "organism", "verdict", "fails", "warnings", "bin", "tier", "completeness",
+                 "contamination", "nuclear_mb", "nuclear_taxon", "nuclear_novelty", "plastid_taxon",
+                 "first_problem"], cc["controls"]))
+    if cc["checks"]:
+        sec.append(("Positive controls: every check", [], CHECK_COLUMNS, cc["checks"]))
     sec.append((f"Algal genomes ({ct}) by class", [] if r["classes"] else ["None yet."], ["class", "bins"],
                 r["classes"]))
     yield_note = [f"HQ and MQ count bins by QC tier. Algal genomes are the {ct} bins with evidence of being "
@@ -669,7 +682,8 @@ def render_md(r: dict) -> str:
     for head, paras, cols, rows in _sections(r):
         out.append(f"## {head}\n")
         for p in paras:
-            out.append(p + "\n")
+            if p:
+                out.append(p + "\n")
         if cols and rows:
             out.append("| " + " | ".join(cols) + " |")
             out.append("|" + "---|" * len(cols))
@@ -691,7 +705,7 @@ def render_html(r: dict) -> str:
            "sample in <code>pilot_samples.tsv</code> (both open in Excel).</p>"]
     for head, paras, cols, rows in _sections(r):
         out.append(f"<h2>{e(head)}</h2>")
-        out.extend(f"<p>{e(p)}</p>" for p in paras)
+        out.extend(f"<p>{e(p)}</p>" for p in paras if p)
         if cols and rows:
             out.append("<table><tr>" + "".join(f"<th>{e(c)}</th>" for c in cols) + "</tr>")
             for row in rows:
@@ -734,15 +748,28 @@ def build_report(cfg: Config, jobs, store: StateStore, rules: NoveltyRules, coun
         s, b = job_rows(cfg, job, store.load(job.name), rules, count_tiers)
         samples.append(s)
         bins.extend(b)
-    return {"samples": samples, "bins": bins, "rollup": rollup(samples, bins, rules, count_tiers)}
+    controls = load_controls(cfg.raw["report"].get("controls_file"))
+    try:
+        max_ram = float(cfg.raw["run"]["max_ram_gb"])
+    except (KeyError, TypeError, ValueError):
+        max_ram = None
+    cc = check_controls(samples, bins, controls, max_ram)
+    roll = rollup(samples, bins, rules, count_tiers)
+    roll["control_check"] = {k: cc[k] for k in ("verdict", "line", "controls", "checks")}
+    return {"samples": samples, "bins": bins, "controls_check": cc["checks"], "rollup": roll}
 
 
-def write_report(cfg: Config, jobs, store: StateStore, *, thresholds=None, out=None) -> Path:
+def write_report(cfg: Config, jobs, store: StateStore, *, thresholds=None, out=None, result=None) -> Path:
+    """Write the report files to the output folder. With result (a dict), the built report is
+    also put there, for callers that print parts of it."""
     rules, out_dir, tiers = report_settings(cfg, thresholds, out)
     rep = build_report(cfg, jobs, store, rules, tiers)
+    if result is not None:
+        result.update(rep)
     files = {
         "pilot_bins.tsv": _tsv(BIN_COLUMNS, rep["bins"]),
         "pilot_samples.tsv": _tsv(SAMPLE_COLUMNS, rep["samples"]),
+        "controls_check.tsv": _tsv(CHECK_COLUMNS, rep["controls_check"]),
         "pilot_report.md": render_md(rep["rollup"]),
         "pilot_report.html": render_html(rep["rollup"]),
         "pilot_report.json": json.dumps(rep, indent=1, default=str),

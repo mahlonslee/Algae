@@ -7,7 +7,7 @@ Runs the pilot shortlist (`research/pilot-shortlist/algae_pilot_shortlist.csv`, 
 | `fetch` | Runs up to 1.15 × the cap: `prefetch` to the `.sra` cache on D:, then `fasterq-dump` to the NVMe. Bigger runs: `fastq-dump -X N` streams only the first N spots, where N is worked out from a 2,000-spot probe so that the job gets 10 Gbp | FASTQ on the NVMe |
 | `assemble` | `bm-graph` (Xu's assembler, ported) with `--max-bases` at the cap and `--max-ram-gb 46` | Assembly graph |
 | `bin` | The solver, `opus_onephase.run --algae --no-uemb` | `kept_bins/` |
-| `qc` | Bins of 2 Mb or more: DIAMOND blastx (plus Tiara, the marker scanner and an rRNA finder when configured), then `euk_qc` (PR 1) | Tiers HQ / MQ / LQ / rejected, cleaned FASTA, organelle splits |
+| `qc` | Bins of 2 Mb or more: the host-genome screen (`host_filter`, when `[host]` is set), DIAMOND blastx (plus Tiara, the marker scanner and an rRNA finder when configured), then `euk_qc` (PR 1) | Tiers HQ / MQ / LQ / rejected, cleaned FASTA with host DNA removed, organelle splits |
 | `place` | Bins that passed QC plus the solver's closed circles (`ns1circ*`, organelle candidates): `algae_markers run` (PR 3), 18S, plastid 16S and rbcL naming, novelty call and tree | `bins.tsv`, `placements.tsv`, trees |
 | `archive` | Bins, QC and placement results copied to D:, scratch deleted | `D:\…\results\<job>\` |
 
@@ -34,8 +34,9 @@ The next job's reads are downloaded while the current job assembles (`fetch_ahea
 
 1. Copy `pilot.example.toml` to `pilot.toml` and fix the lines marked `ADJUST`: paths to sra-tools, `bm-graph.exe`, the solver's library and marker files, the DIAMOND database and taxonomy, and the marker references built with `python -m algae_markers build-ref`.
 2. Check the solver command in `[commands] bin` against the `windows-port` branch (`--algae` and `--no-uemb` are the flags from the solver plan).
-3. Add Microsoft Defender exclusions for the scratch, data and database folders (plan section 6.4).
-4. Run the checks:
+3. Optional but recommended for host-associated samples: sketch the host genomes once with `python -m host_filter build` (see `host_filter/README.md`) and list them under `[host]`. Every job is screened against `default` (for example human), plus the hosts listed for its habitat or for the job itself.
+4. Add Microsoft Defender exclusions for the scratch, data and database folders (plan section 6.4).
+5. Run the checks:
 
 ```
 cd "C:\LLM Projects\Algae_ID\pilot_runner"
@@ -44,12 +45,13 @@ python -m pilot_runner check --config pilot.toml
 python -m pilot_runner plan --config pilot.toml --slice E
 ```
 
-`check` lists each tool, whether the Python packages import, free space and network. `plan` lists the jobs with their download mode and prints the exact commands for the first one.
+`check` lists each tool, whether the Python packages import, the host sketches in use, free space and network. `plan` lists the jobs with their download mode and prints the exact commands for the first one.
 
 ## Running
 
 ```
 python -m pilot_runner run --config pilot.toml --slice E              # batch 4a: the four positive controls
+python -m pilot_runner controls --config pilot.toml                     # pass or fail for those controls
 python -m pilot_runner run --config pilot.toml --only SRR37784535 SRR29605924
 python -m pilot_runner run --config pilot.toml --limit 20               # the first 20 in rank order
 python -m pilot_runner run --config pilot.toml                          # everything, co-assemblies last
@@ -66,7 +68,7 @@ To start again automatically after a restart, `python -m pilot_runner autostart 
 | Path | Contents |
 |---|---|
 | `D:\…\pilot_summary.tsv` | One row per job: status, failed step and error, bins, QC tiers, placements, hours and peak RAM for assembly and binning. Rewritten after every job |
-| `D:\…\results\<job>\` | `bins\kept_bins\`, solver manifest, `qc\euk_qc\` (summary, per-bin JSON, cleaned and organelle FASTA), `placement\` |
+| `D:\…\results\<job>\` | `bins\kept_bins\`, solver manifest, `qc\host_screen.tsv` and `qc\host_screen.bins.tsv` (host-genome matches per contig and per bin, when `[host]` is set), `qc\euk_qc\` (summary, per-bin JSON, cleaned and organelle FASTA), `placement\` |
 | `D:\…\logs\runner.log`, `logs\<job>\<step>.log` | Runner log, and each tool's full output with the exact command line |
 | `D:\…\state\<job>.json` | Step status, attempts, times, facts, history |
 | `D:\…\sra\` | Cached `.sra` files (small runs only) |
@@ -89,7 +91,10 @@ It is also refreshed after every job, next to `pilot_summary.tsv`. It reads what
 | `pilot_report.md` | The same, as Markdown |
 | `pilot_samples.tsv` | One row per job: status, bins per QC tier, organelle circles, algal genomes, novelty candidates, the best bin and what it is, whether the shortlist's expected genus was found, hours and peak RAM |
 | `pilot_bins.tsv` | One row per checked or placed bin: QC tier, completeness, contamination (effective duplication), bp removed as foreign, chimera and host checks, 18S and plastid naming with identity, novelty and tree sister group and support, the overall call, and flags |
+| `controls_check.tsv` | One row per check on the positive controls: expected, observed, PASS / WARN / FAIL |
 | `pilot_report.json` | All of the above |
+
+**Positive controls.** The report judges the four slice E controls automatically against their reference genomes: genus recovered, QC tier, completeness, contamination, nuclear size, 18S and plastid naming, a known-species novelty call, and the organelles. The verdict is at the top of the report and from `python -m pilot_runner controls` (exit code 0 pass, 1 fail, 3 nothing finished yet, 5 no control selected). [`CONTROLS.md`](CONTROLS.md) is the checklist for the first run: smoke checks, what to watch on the first job, the expected values and tolerances, and what to do when a check fails.
 
 **Novelty calls.** Each marker's call is worked out again from its best identity, with the cut-offs in `[report] novelty_thresholds` (or `--thresholds`), using algae_markers' own code: per algal group when the file has `by_group` sets, picked from the closest reference's lineage. With no file, the cut-offs placement itself used are applied again, read from each reference set's `meta.json` under `[place] refs` exactly as algae_markers reads them (so references built with the package defaults follow the current defaults). So a new calibration applies to finished jobs without placing them again. The call recorded at placement time is kept next to it (`*_novelty_recorded`). An identity within rounding (0.005) of a cut-off keeps the recorded call when the cut-offs are the placement-time ones, because `placements.tsv` rounds identities to two decimals. If algae_markers or the references cannot be read, the recorded calls are used and the report says so. The runner loads algae_markers once, so after updating it restart the runner (or run `report` by hand).
 
@@ -104,7 +109,7 @@ pip install pytest
 python -m pytest
 ```
 
-29 tests, about 30 seconds, with stand-in tools (`tests/fake_tools`, `tests/fake_pkgs`) that write tiny synthetic reads, graphs and bins. They cover a full run of four jobs including a co-assembly; the download-ahead order; a failed step and `--retry-failed`; an interrupted step; deleted scratch; a network outage that is waited out and one that is too long; a hung tool hitting its time limit; a disk shortage that is waited out and one that is not; failed jobs freeing their scratch; download-ahead limited to one job; a corrupt state file; a file Windows will not release, which fails one job but not the batch; a retry after a late failure that keeps the assembly; failed jobs' scratch reclaimed when short; the stop after repeated failures at one step; a second runner; the `STOP` file; and the runner process being killed hard (like a power cut) and by Ctrl+C, then resumed. Twenty more cover the results report, on synthetic euk_qc and algae_markers output written with those packages' own TSV writers, so a renamed column or a change in how lists and empty values are written breaks a test here first: per-bin calls (known species, conservative novelty, host, rejected, unplaced, organelle circle), per-sample rows (including a failed job read from scratch and a job not started), the roll-up, calibrated, per-group and reference-set cut-offs changing calls, rounding at a cut-off, plastid-only novelty, what counts as an algal genome, QC flags in review, a job being redone, bad threshold files, the refresh after each job never stopping the batch, and the command line. CI runs them on Windows and Linux.
+41 tests, about 30 seconds, with stand-in tools (`tests/fake_tools`, `tests/fake_pkgs`) that write tiny synthetic reads, graphs and bins. They cover a full run of four jobs including a co-assembly; the download-ahead order; a failed step and `--retry-failed`; an interrupted step; deleted scratch; a network outage that is waited out and one that is too long; a hung tool hitting its time limit; a disk shortage that is waited out and one that is not; failed jobs freeing their scratch; download-ahead limited to one job; a corrupt state file; a file Windows will not release, which fails one job but not the batch; a retry after a late failure that keeps the assembly; failed jobs' scratch reclaimed when short; the stop after repeated failures at one step; a second runner; the `STOP` file; and the runner process being killed hard (like a power cut) and by Ctrl+C, then resumed. Nine cover the host screen in `qc` with the real `host_filter`: hosts picked by default, habitat and job (co-assemblies take their runs' habitats), a coral contig found and the alga left alone, no screen when no host is set, a missing sketch failing the step, and bad `[host]` settings. Twenty more cover the results report, on synthetic euk_qc and algae_markers output written with those packages' own TSV writers, so a renamed column or a change in how lists and empty values are written breaks a test here first: per-bin calls (known species, conservative novelty, host, rejected, unplaced, organelle circle), per-sample rows (including a failed job read from scratch and a job not started), the roll-up, calibrated, per-group and reference-set cut-offs changing calls, rounding at a cut-off, plastid-only novelty, what counts as an algal genome, QC flags in review, a job being redone, bad threshold files, the refresh after each job never stopping the batch, and the command line. Eighteen more cover the positive-control checks: a full batch with one pass, one warning, one failure (a split *Chlamydomonas*) and the skipped single-end run; a failed job; a known alga called novel; the wrong genus and RAM over the limit; *Microchloropsis* counting as *Nannochloropsis*; a diatom whose 18S stops at class, and a named bin preferred to a better class-only one; overrides and bad override files; the command's exit codes; and the expected values matching the shortlist. CI runs them on Windows and Linux.
 
 The `qc` and `place` steps were also run once by hand with the real `euk_qc` (PR 1) and `algae_markers` (PR 3, with BLAST+, MAFFT and FastTree and its small PR2 test reference) on a synthetic bin carrying *Ostreococcus tauri* 18S and plastid 16S. Placement named it *Ostreococcus*, known species.
 

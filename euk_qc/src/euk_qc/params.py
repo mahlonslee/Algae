@@ -46,6 +46,13 @@ class Params:
     host_min_fraction: float = 0.5      # stage 1: share of a contig's votes inside a host clade
     host_min_pident: float = 70.0       # stage 1: median identity of those host votes
     host_bin_veto_fraction: float = 0.5  # stage 2: host bp share of the input bin that vetoes it
+    # stage 1 by nucleotide match (host_filter's k-mer screen against host reference
+    # genomes, --host-screen). Catches host repeats and non-coding DNA, which carry no
+    # protein votes. Runs before the organelle rules, so the host's own mitochondrion
+    # is not mistaken for the alga's.
+    host_kmer_min_containment: float = 0.3  # share of the contig's sampled k-mers in one host genome
+    host_kmer_min_hits: int = 3              # and at least this many of them
+    host_kmer_algal_guard: bool = True       # keep (and flag) a matching contig whose genes vote algal
 
     # --- marker completeness ----------------------------------------------------
     ploidy_aware: bool = True           # do not count haplotig-like duplicates as contamination
