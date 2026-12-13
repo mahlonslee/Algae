@@ -381,3 +381,49 @@ def test_cli_paths_relative_to_current_folder(pilot, tmp_path, monkeypatch):
     monkeypatch.chdir(work)
     assert main(["build", "--config", str(cfg), "--dry-run", "--out", "pkg"]) == 0
     assert (work / "pkg" / "mags.tsv").exists()
+
+
+def _hq_by_placement(pilot):
+    # euk_qc graded the bin MQ (no rRNA finder in QC, nuclear_rrna empty); the report raised its
+    # `tier` to HQ because placement found a nuclear 18S
+    pilot.run("SRR5000001")
+    pilot.add_bin("SRR5000001", "bin.1", pilot.genome("A"), tier="HQ", qc_tier="MQ", rrna="",
+                  reasons="HQ markers, but no nuclear 18S/28S found | HQ: nuclear 18S found at placement")
+
+
+def _uploader_and_sheet(res, iso):
+    up = {r["genome_name"]: r for r in read_tsv(res.out / "ena" / "genome_uploader.tsv")}[iso]
+    sheet = (res.out / "ena" / "samples_ERC000047.tsv").read_text().splitlines()
+    cols = sheet[2].split("\t")
+    d = {x["sample_alias"]: x for x in (dict(zip(cols, l.split("\t"))) for l in sheet[4:])}[iso]
+    return up, d
+
+
+def test_report_hq_from_placement_is_filed_at_euk_qc_tier(pilot):
+    _hq_by_placement(pilot)
+    res = run_build(pilot.write())
+    m = next(m for m in res.mags if m.job == "SRR5000001")
+    bs = {r["isolate"]: r for r in read_tsv(res.out / "ncbi" / "biosample_MIMAG.6.0.tsv")}
+    assert bs[m.isolate]["assembly_qual"] == "Medium-quality draft genome"
+    up, d = _uploader_and_sheet(res, m.isolate)
+    assert up["rRNA_presence"] == "False"
+    assert d["assembly quality"].startswith("Many fragments")
+    rows = {r["job"]: r for r in read_tsv(res.out / "mags.tsv")}
+    assert rows["SRR5000001"]["tier"] == "MQ"
+
+
+def test_report_without_qc_tier_column_uses_tier(pilot):
+    # a pilot_bins.tsv written before the qc_tier column existed
+    pilot.run("SRR5000002")
+    pilot.add_bin("SRR5000002", "bin.1", pilot.genome("A"))
+    pilot.add_bin("SRR5000002", "bin.2", pilot.genome("B"), tier="LQ", completeness="20")
+    cfg = pilot.write()
+    rep = pilot.data / "report" / "pilot_bins.tsv"
+    rows = read_tsv(rep)
+    cols = [c for c in rows[0] if c != "qc_tier"]
+    write_tsv(rep, cols, [{c: r[c] for c in cols} for r in rows])
+    assert "qc_tier" not in rep.read_text(encoding="utf-8-sig").splitlines()[0]
+    res = run_build(cfg)
+    assert [m.bin for m in res.mags] == ["bin.1"]
+    bs = read_tsv(res.out / "ncbi" / "biosample_MIMAG.6.0.tsv")
+    assert [r["assembly_qual"] for r in bs] == ["High-quality draft genome"]

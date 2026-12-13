@@ -64,8 +64,6 @@ Checks on every control:
 | Expected genus recovered | a bin named as the genus | | none, or only rejected bins |
 | Called an alga | | | the bin is called host or non-algal |
 | QC tier | HQ | MQ | LQ or lower |
-
-The QC step has no rRNA finder, so euk_qc grades a bin that meets the HQ marker targets as MQ ("HQ markers, but no nuclear 18S/28S found"). When that is its only reason and placement found a nuclear 18S in the bin, the report grades it HQ and adds the reason "HQ: nuclear 18S found at placement".
 | Completeness, contamination, nuclear size | inside target | inside tolerance | outside tolerance |
 | 18S names the genus | genus or synonym | name stops above genus, at the class or above it (except *Nannochloropsis*, where stopping at the class passes), or no 18S | another genus |
 | 18S novelty call | known species | new species, or no call | new genus or deeper |
@@ -74,6 +72,8 @@ The QC step has no rRNA finder, so euk_qc grades a bin that meets the HQ marker 
 | Plastid recovered | in the bin plus what the organelle track paired with it, within ±15%; or else an unpaired circle named as the genus (within ±15% when its length is known; with several, the one closest to the reference length) | missing or the wrong size | |
 | Mitochondrion recovered | in the bin plus what the organelle track paired with it, within ±25% | missing or the wrong size | |
 | Other novelty candidates in the sample | listed for a look (INFO), never a failure | | |
+
+The QC step has no rRNA finder, so euk_qc grades a bin that meets the HQ marker targets as MQ ("HQ markers, but no nuclear 18S/28S found"). When that is its only reason and placement found an 18S on a contig euk_qc kept as nuclear (in its `<bin>.nuclear.fa`; a partial 18S counts, as a partial barrnap hit does in euk_qc), the report grades it HQ and adds the reason "HQ: nuclear 18S found at placement". An 18S on a contig euk_qc removed does not count, and without `<bin>.nuclear.fa` the bin stays MQ. The QC tier check uses the report's tier; euk_qc's own tier is in the `qc_tier` column.
 
 A control is **FAIL** if any check fails, **WARN** if any warns, **PASS** otherwise, and **NOT_RUN** until its job finishes. The batch is FAIL if any control failed, otherwise PASS (with warnings, if any), counting only the controls that finished. A failed job is a failed control.
 

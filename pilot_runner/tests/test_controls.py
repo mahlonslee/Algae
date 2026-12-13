@@ -457,8 +457,16 @@ def test_organelles_only_job_is_reported(tmp):
 NO_RRNA = "HQ markers, but no nuclear 18S/28S found"
 
 
-def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA):
-    """The Phaeodactylum control as euk_qc grades it without an rRNA finder: HQ markers, MQ tier."""
+def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA, nuclear=("c1", "c2"), partial=False):
+    """The Phaeodactylum control as euk_qc grades it without an rRNA finder: HQ markers, MQ tier.
+    The 18S locus is on contig c1; `nuclear` are the contigs euk_qc kept (<bin>.nuclear.fa),
+    None for no such file."""
+    qc_dir = cfg.results_dir / "SRR37784535" / "qc" / "euk_qc"
+    if nuclear is not None:
+        qc_dir.mkdir(parents=True, exist_ok=True)
+        (qc_dir / "bin.1.nuclear.fa").write_text("".join(f">{c} len=4\nACGT\n" for c in nuclear),
+                                                encoding="utf-8")
+    loc18 = dict(locus("bin.1:18S_x:1", "bin.1", "18S"), partial=partial, touches_contig_end=partial)
     write_job(cfg.results_dir / "SRR37784535",
               [qc("bin.1", "MQ", 93.4, 1.5, lineage="Bacillariophyceae", nuclear_bp=26_800_000,
                   plastid_bp=117_300, mitochondrion_bp=77_100, reasons=reasons)],
@@ -468,7 +476,7 @@ def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA):
                 "photosynthetic_evidence": True}],
               ([placement("bin.1:18S_x:1", "18S", 100.0, PHAEO, "known_species", support=0.99)] if n18s else [])
               + [placement("bin.1:plas_x:1", "16S_plastid", 100.0, PHAEO, "known_species")],
-              ([locus("bin.1:18S_x:1", "bin.1", "18S")] if n18s else [])
+              ([loc18] if n18s else [])
               + [locus("bin.1:plas_x:1", "bin.1", "16S_plastid")])
     set_state(store, "SRR37784535", "done")
 
@@ -488,17 +496,44 @@ def test_mq_only_for_missing_rrna_is_hq_when_placement_found_18s(tmp):
     assert by["SRR37784535"]["tier"] == "HQ" and by["SRR37784535"]["verdict"] == "PASS"
     with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
         row = next(r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR37784535")
-    assert row["tier"] == "HQ"
+    assert (row["tier"], row["qc_tier"]) == ("HQ", "MQ")
     assert '"tier":"HQ"' in (out / "pilot_dashboard.html").read_text(encoding="utf-8").replace(" ", "")
 
 
-@pytest.mark.parametrize("n18s, reasons", [(0, NO_RRNA), (1, NO_RRNA + " | chimera warning: x")])
-def test_mq_stays_mq_without_18s_or_with_another_reason(tmp, n18s, reasons):
+def test_partial_18s_on_a_nuclear_contig_counts(tmp):
+    # euk_qc counts a partial barrnap hit, so a partial 18S locus counts too
     cfg, store = make_cfg(tmp)
-    _phaeo_mq_no_rrna(cfg, store, n18s=n18s, reasons=reasons)
+    _phaeo_mq_no_rrna(cfg, store, partial=True)
     _, cc, by = run(cfg, store)
+    assert by["SRR37784535"]["tier"] == "HQ"
+
+
+@pytest.mark.parametrize("n18s, reasons, nuclear", [
+    (0, NO_RRNA, ("c1", "c2")),
+    (1, NO_RRNA + " | chimera warning: x", ("c1", "c2")),
+    (1, NO_RRNA, ("c2", "c3")),     # the 18S is on a contig euk_qc removed (e.g. foreign eukaryote)
+    (1, NO_RRNA, None),             # no <bin>.nuclear.fa to check against
+])
+def test_mq_stays_mq_without_18s_or_with_another_reason(tmp, n18s, reasons, nuclear):
+    cfg, store = make_cfg(tmp)
+    _phaeo_mq_no_rrna(cfg, store, n18s=n18s, reasons=reasons, nuclear=nuclear)
+    out, cc, by = run(cfg, store)
     assert by["SRR37784535"]["tier"] == "MQ"
     assert checks(cc, "SRR37784535")["QC tier"]["result"] == "WARN"
+    rep = json.loads((out / "pilot_report.json").read_text(encoding="utf-8"))
+    b = next(r for r in rep["bins"] if r["job"] == "SRR37784535" and r["bin"] == "bin.1")
+    assert (b["tier"], b["qc_tier"], b["reasons"]) == ("MQ", "MQ", reasons)
+
+
+def test_nuclear_18s_loci_counts_only_18s_of_the_bin_on_kept_contigs(tmp):
+    loci = [{"bin": "b", "marker": "18S", "contig": "k1"}, {"bin": "b", "marker": "18S", "contig": "k1"},
+            {"bin": "b", "marker": "18S", "contig": "k9"}, {"bin": "b", "marker": "16S_plastid", "contig": "k2"},
+            {"bin": "x", "marker": "18S", "contig": "k2"}]
+    assert results.nuclear_18s_loci(None, "b", loci) is None
+    assert results.nuclear_18s_loci(tmp, "b", loci) is None          # no b.nuclear.fa
+    (tmp / "b.nuclear.fa").write_text(">k1 depth=3\nACGT\n>k2\nACGT\n", encoding="utf-8")
+    assert results.nuclear_18s_loci(tmp, "b", loci) == 2
+    assert results.nuclear_18s_loci(tmp, "b", []) is None            # no loci.tsv
 
 
 def _nb(name, tier, comp, cont, mb, ntax, ptax="", **kw):
@@ -575,4 +610,20 @@ def test_atomic_write_uses_a_temporary_name_of_its_own(tmp, monkeypatch):
     system.atomic_write_text(target, "x")
     assert target.read_text(encoding="utf-8") == "x"
     assert seen and seen[0] != "pilot_report.md.tmp" and str(os.getpid()) in seen[0]
+    assert not list(target.parent.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("exc", [OSError("disk full"), KeyboardInterrupt()])
+def test_atomic_write_removes_its_temporary_file_on_failure(tmp, monkeypatch, exc):
+    from pilot_runner import system
+    target = tmp / "out" / "pilot_report.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("old", encoding="utf-8")
+
+    def fail(src, dst):
+        raise exc
+    monkeypatch.setattr(system.os, "replace", fail)
+    with pytest.raises(type(exc)):
+        system.atomic_write_text(target, "new")
+    assert target.read_text(encoding="utf-8") == "old"
     assert not list(target.parent.glob("*.tmp"))

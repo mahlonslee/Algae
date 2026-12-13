@@ -61,6 +61,7 @@ def bin_row(job, bin_name, **kw) -> dict:
               "first_genome": "yes", "nuclear_taxon": "Trebouxiophyceae / Chlorella",
               "qc_lineage": "Eukaryota;Viridiplantae;Chlorophyta;Trebouxiophyceae"})
     r.update(kw)
+    r["qc_tier"] = kw.get("qc_tier", r["tier"])     # euk_qc's tier; the report may raise `tier`
     return r
 
 

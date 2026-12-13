@@ -26,6 +26,14 @@ def _path(v: str | None, base: Path | None = None) -> Path | None:
     return p
 
 
+def qc_tier(row: dict) -> str:
+    """The bin's euk_qc tier. pilot_bins.tsv's `tier` can be raised from MQ to HQ by the report
+    when placement found a nuclear 18S that euk_qc could not look for; a submission claims only
+    what euk_qc found (the rRNA presence comes from its nuclear_rrna), so it uses `qc_tier`.
+    Tables written before that column existed have only `tier`."""
+    return row.get("qc_tier") or row.get("tier", "")
+
+
 @dataclass
 class Job:
     name: str

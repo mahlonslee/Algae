@@ -34,20 +34,28 @@ log = logging.getLogger("pilot_runner")
 def atomic_write_text(path: Path, text: str) -> None:
     """Write a file so that a crash leaves either the old or the new version. The temporary
     name is unique to the process and thread, so two writers (the runner refreshing the report
-    and a `controls` command) never write into the same temporary file."""
+    and a `controls` command) never write into the same temporary file. A failed write
+    (including Ctrl+C) removes its temporary file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    for attempt in range(10):
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows: a reader (antivirus, Explorer) holds the target
+                time.sleep(0.2 * (attempt + 1))
+        os.replace(tmp, path)
+    except BaseException:
         try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:  # Windows: a reader (antivirus, Explorer) holds the target
-            time.sleep(0.2 * (attempt + 1))
-    os.replace(tmp, path)
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def atomic_write_json(path: Path, data) -> None:

@@ -31,7 +31,7 @@ Run `build` again whenever the report changes or after editing a table below; it
 
 ### 1. What gets taken
 
-Only nuclear bins in tier HQ or MQ are considered. Of those:
+Only nuclear bins in tier HQ or MQ are considered. The tier is euk_qc's own (the `qc_tier` column of `pilot_bins.tsv`, or `tier` in a report written before that column existed). The pilot report can raise a bin from MQ to HQ when placement found its nuclear 18S, but euk_qc found no rRNA gene in it, so it is submitted as MQ (medium quality, `rRNA_presence` False). Of those:
 
 | Status | When |
 |---|---|
@@ -112,7 +112,7 @@ pip install pytest
 python -m pytest
 ```
 
-29 tests, about 20 seconds, on a synthetic pilot written with pilot_runner's and euk_qc's own column lists (so a renamed column there breaks a test here): which bins are taken, held and left out and why; NCBI-only versus ENA-only by completeness; the NCBI BioSample table, FASTA headers, organelle labels and taxonomy request; the ENA FASTA, manifest, chromosome list, genome_uploader table and sample sheet; the solver's `_circ` circles; the fixed checklist assembly-quality values; isolate names staying the same when the pilot grows; overrides; blocking values (bad coordinates, a genome under 100 kb); dereplication with the real genome_ani by habitat, across habitats and off, and without genome_ani; a mostly short-contig MAG not pairing from its own search; a co-assembly, and one mixing habitats; a metagenome fixed in overrides.tsv; files of a MAG no longer taken removed on rebuild; dereplication keeping the copy an archive accepts; the ENA size floor without organelle fragments; command-line paths; the dry run and exit codes; FASTA cleaning; date and coordinate formats; metagenome names; proposed names; and `fetch-metadata` against a stand-in E-utilities server, keeping hand edits. CI runs them on Windows and Linux.
+32 tests, about 20 seconds, on a synthetic pilot written with pilot_runner's and euk_qc's own column lists (so a renamed column there breaks a test here): which bins are taken, held and left out and why; NCBI-only versus ENA-only by completeness; the NCBI BioSample table, FASTA headers, organelle labels and taxonomy request; the ENA FASTA, manifest, chromosome list, genome_uploader table and sample sheet; the solver's `_circ` circles; the fixed checklist assembly-quality values; a bin the report raised to HQ by its placement 18S submitted at euk_qc's MQ, and an older report without `qc_tier`; isolate names staying the same when the pilot grows; overrides; blocking values (bad coordinates, a genome under 100 kb); dereplication with the real genome_ani by habitat, across habitats and off, and without genome_ani; a mostly short-contig MAG not pairing from its own search; a co-assembly, and one mixing habitats; a metagenome fixed in overrides.tsv; files of a MAG no longer taken removed on rebuild; dereplication keeping the copy an archive accepts; the ENA size floor without organelle fragments; command-line paths; the dry run and exit codes; FASTA cleaning; date and coordinate formats; metagenome names; proposed names; and `fetch-metadata` against a stand-in E-utilities server, keeping hand edits. CI runs them on Windows and Linux.
 
 ## Sources for the rules
 

@@ -309,6 +309,7 @@ class JobOutputs:
     ani: list[dict] = field(default_factory=list)   # genome_ani's ani.tsv
     organelles: list[dict] = field(default_factory=list)    # qc/organelles/organelles.tsv
     paired: list[dict] = field(default_factory=list)        # qc/organelles/paired.tsv
+    qc_dir: Path | None = None                               # the qc/euk_qc folder read (its <bin>.nuclear.fa)
 
 
 def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutputs:
@@ -327,7 +328,7 @@ def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutput
         if qc or bins or (org / "organelles.tsv").is_file():
             return JobOutputs(src, qc, bins, read_tsv(pl_dir / "placements.tsv"), read_tsv(pl_dir / "loci.tsv"),
                               read_tsv(ani_dir / "ani.tsv"), read_tsv(org / "organelles.tsv"),
-                              read_tsv(org / "paired.tsv"))
+                              read_tsv(org / "paired.tsv"), qc_dir)
     return JobOutputs("", [], [], [], [])
 
 
@@ -367,6 +368,35 @@ def _kb(v) -> str:
 NO_RRNA_REASON = "HQ markers, but no nuclear 18S/28S found"
 RRNA_AT_PLACEMENT = "HQ: nuclear 18S found at placement"
 
+
+
+def _fasta_ids(path: Path) -> set[str]:
+    """The contig names (first word of each header) of a FASTA file."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return {line[1:].split(maxsplit=1)[0] for line in fh if line.startswith(">") and line[1:].strip()}
+
+
+def nuclear_18s_loci(qc_dir: Path | None, bin_name: str, loci: list[dict]) -> int | None:
+    """The 18S loci placement found on the contigs euk_qc kept as nuclear (its <bin>.nuclear.fa),
+    or None when that file or loci.tsv is missing. Partial loci count, as euk_qc counts a
+    partial barrnap hit. Loci on contigs euk_qc removed (prokaryote, host, foreign eukaryote,
+    short) or typed as organelle do not count."""
+    nuc = qc_dir / f"{bin_name}.nuclear.fa" if qc_dir is not None else None
+    if nuc is None or not loci or not nuc.is_file():
+        return None
+    try:
+        ids = _fasta_ids(nuc)
+    except OSError:
+        return None
+    return sum(1 for r in loci if r.get("bin") == bin_name and r.get("marker") == "18S"
+               and (r.get("contig") or "").split(maxsplit=1)[0] in ids)
+
+
+def held_back_only_by_rrna(qc: dict | None) -> bool:
+    """euk_qc graded the bin MQ only because it found no nuclear 18S/28S."""
+    return bool(qc) and qc.get("tier") == "MQ" and _flags(qc.get("reasons", ""), "|") == [NO_RRNA_REASON]
+
+
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
                     "low_assessed_fraction")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
@@ -374,7 +404,7 @@ FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
 
 def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[dict],
             rules: NoveltyRules, circular: bool, count_tiers, org: dict | None = None,
-            paired: dict | None = None, ani: dict | None = None) -> dict:
+            paired: dict | None = None, ani: dict | None = None, nuclear_18s: int | None = None) -> dict:
     qc = qc or {}
     summ = summ or {}
     org = org or {}
@@ -382,9 +412,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     ani = ani or {}
     tier = qc.get("tier", "")
     qc_reasons = qc.get("reasons", "")
-    if tier == "MQ" and _flags(qc_reasons, "|") == [NO_RRNA_REASON] and _i(summ.get("n_18S")) >= 1:
-        # euk_qc held the bin at MQ only because QC has no rRNA finder; placement found the
-        # nuclear 18S, which is what euk_qc asks for, so the bin is HQ
+    if held_back_only_by_rrna(qc) and (nuclear_18s or 0) >= 1:
+        # euk_qc held the bin at MQ only because QC has no rRNA finder; placement found an 18S
+        # on a contig euk_qc kept as nuclear, which is what euk_qc asks for, so the bin is HQ
         tier = "HQ"
         qc_reasons = qc_reasons + " | " + RRNA_AT_PLACEMENT
     org_type = org.get("category", "") if org.get("category") in ORGANELLE_TYPES else ""
@@ -496,7 +526,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     return {
         "job": job.name, "rank": job.rank, "slice": job.slice, "habitat": job.info.get("habitat", ""),
         "expected_genus": expected, "bin": bin_name, "kind": kind,
-        "tier": tier, "alga_call": alga,
+        "tier": tier, "qc_tier": qc.get("tier", ""), "alga_call": alga,
         "completeness": qc.get("completeness", ""),
         "contamination": qc.get("duplication_effective", ""),
         "removed_pct": f"{100 * removed / in_bp:.1f}" if in_bp else "",
@@ -577,7 +607,9 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
     for name in list(dict.fromkeys(list(qc_by) + list(bins_by) + org_names)):
         rows.append(bin_row(job, name, qc_by.get(name), bins_by.get(name), pls_by.get(name, []), rules,
                             bool(glob) and fnmatch.fnmatch(name, glob), count_tiers,
-                            org_by.get(name), paired_by.get(name), ani_by.get(name)))
+                            org_by.get(name), paired_by.get(name), ani_by.get(name),
+                            nuclear_18s_loci(out.qc_dir, name, out.loci)
+                            if held_back_only_by_rrna(qc_by.get(name)) else None))
     rows.sort(key=_tier_key)
 
     s = st["stages"]
@@ -623,7 +655,7 @@ SAMPLE_COLUMNS = ["rank", "job", "slice", "habitat", "expected_genus", "status",
                   "ani_known_species", "first_genomes", "best_bin", "best_tier", "best_completeness",
                   "best_contamination", "best_taxon", "best_call", "expected_genus_found", "total_h",
                   "peak_ram_gb", "outputs"]
-BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind", "tier", "alga_call",
+BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind", "tier", "qc_tier", "alga_call",
                "completeness", "contamination", "removed_pct", "strict_score", "chimera", "host_veto",
                "nuclear_mb", "plastid_kb", "plastid_circular", "mito_kb", "mito_circular",
                "organelle_type", "organelle_kb", "paired_bin", "pair_basis", "paired_plastid_kb", "paired_mito_kb",
