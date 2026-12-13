@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 
 from .params import MITO_PROK_CLADES, PLASTID_PROK_CLADES, Params
-from .readers import Contig, MarkerTable, TiaraCall
+from .readers import Contig, HostKmerHit, MarkerTable, TiaraCall
 from .taxonomy import RANKS
 from .votes import ContigVote
 
@@ -24,6 +24,8 @@ class ContigCall:
     tiara: TiaraCall | None = None
     vote: ContigVote | None = None
     depth: float | None = None
+    host_kmer: HostKmerHit | None = None
+    host_conflict: bool = False     # matches a host genome, but its genes vote for an algal lineage
 
 
 @dataclass
@@ -59,19 +61,22 @@ def _domain(vote: ContigVote | None, params: Params) -> str | None:
 
 # --------------------------------------------------------------------------- stage 1: contig classes
 
-def classify_contigs(contigs, tiara, votes, depths, circular_ids, params: Params):
+def classify_contigs(contigs, tiara, votes, depths, circular_ids, params: Params, host_screen=None):
     calls: list[ContigCall] = []
+    host_screen = host_screen or {}
     for c in contigs:
         depth = depths.get(c.id, c.depth)
-        calls.append(ContigCall(c, "", "", tiara.get(c.id), votes.get(c.id), depth))
+        calls.append(ContigCall(c, "", "", tiara.get(c.id), votes.get(c.id), depth, host_screen.get(c.id)))
         if c.id in circular_ids:
             c.circular = True
 
-    # provisional nuclear depth: contigs not labelled prokaryote or organelle by any source
+    # provisional nuclear depth: contigs not labelled prokaryote, organelle or host by any source
     def provisional(call):
         t = call.tiara.first if call.tiara else ""
         d = _domain(call.vote, params)
-        return t not in ("organelle", "bacteria", "archaea", "prokarya") and d not in ("Bacteria", "Archaea")
+        return (t not in ("organelle", "bacteria", "archaea", "prokarya") and d not in ("Bacteria", "Archaea")
+                and not (_host_kmer_match(call, params)
+                         and not (params.host_kmer_algal_guard and _votes_algal(call.vote, params))))
     nuclear_depth = weighted_median((k.depth, k.contig.length) for k in calls if provisional(k))
     if nuclear_depth is None:
         nuclear_depth = weighted_median((k.depth, k.contig.length) for k in calls)
@@ -81,10 +86,34 @@ def classify_contigs(contigs, tiara, votes, depths, circular_ids, params: Params
     return calls, nuclear_depth
 
 
+def _host_kmer_match(call: ContigCall, params: Params) -> bool:
+    h = call.host_kmer
+    return (h is not None and h.hits >= params.host_kmer_min_hits
+            and h.containment >= params.host_kmer_min_containment)
+
+
+def _votes_algal(v, params: Params) -> bool:
+    if v is None or v.n_loci < params.min_loci_for_call:
+        return False
+    frac, _ = v.clade_support(params.algal_clades)
+    return frac >= params.contig_majority
+
+
 def _classify_one(call: ContigCall, nuclear_depth, params: Params) -> tuple[str, str]:
     c, t, v = call.contig, call.tiara, call.vote
     if c.length < params.min_contig_len:
         return "short", f"< {params.min_contig_len} bp"
+
+    # host by nucleotide match to a host reference genome. Before the organelle
+    # rules: the host's mitochondrion (and a host plant's plastid) is in its
+    # reference assembly and must not be kept as the alga's organelle.
+    if _host_kmer_match(call, params):
+        h = call.host_kmer
+        if params.host_kmer_algal_guard and _votes_algal(v, params):
+            call.host_conflict = True       # classified below as usual, and flagged
+        else:
+            return "host", (f"matches host genome {h.host}: {h.hits}/{h.sampled} sampled k-mers "
+                            f"({h.containment:.0%})")
     t1 = t.first if t else None
     t2 = t.second if t else None
     domain = _domain(v, params)
@@ -277,11 +306,11 @@ def purge_foreign(calls, chim: dict, params: Params) -> int:
 
 def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular_ids=None,
                  markers: MarkerTable | None = None, marker_subset=None, rrna=None,
-                 params: Params | None = None) -> BinResult:
+                 host_screen=None, params: Params | None = None) -> BinResult:
     params = params or Params()
     tiara, votes, depths = tiara or {}, votes or {}, depths or {}
     circular_ids, rrna = circular_ids or set(), rrna or {}
-    calls, nuclear_depth = classify_contigs(contigs, tiara, votes, depths, circular_ids, params)
+    calls, nuclear_depth = classify_contigs(contigs, tiara, votes, depths, circular_ids, params, host_screen)
     result = BinResult(name, calls)
 
     bp = lambda cats: sum(k.contig.length for k in calls if k.category in cats)
@@ -304,6 +333,8 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     # prokaryote-labelled bp of the input (unlabelled contigs are neutral)
     euk_fraction = euk_bp / (euk_bp + prok_bp) if (euk_bp + prok_bp) else 0.0
     host_bp = bp(("host",))
+    host_kmer_bp = sum(k.contig.length for k in calls
+                       if k.category == "host" and _host_kmer_match(k, params) and not k.host_conflict)
 
     # stage 2 of the host veto: the bin as a whole
     veto = None
@@ -319,6 +350,14 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
             else:
                 flags.append(f"dominated by {hit} at low identity: divergent host or a "
                              "close relative (for example a streptophyte alga); check by hand")
+
+    conflicts = [k for k in calls if k.host_conflict]
+    if conflicts:
+        names = sorted({k.host_kmer.host for k in conflicts})
+        flags.append(f"host_reference_conflict: {len(conflicts)} contig(s), "
+                     f"{sum(k.contig.length for k in conflicts):,} bp, match host genome "
+                     f"{', '.join(names)} but their genes vote for an algal lineage; kept. "
+                     "The host reference may contain algal (symbiont) sequence")
 
     if comp.get("duplicated") and comp.get("duplication_cross_taxon", 0) >= params.two_eukaryote_cross_taxon_dup:
         flags.append("may_hold_two_eukaryotes: duplicated markers sit on contigs of different taxa")
@@ -385,6 +424,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         "nuclear_depth": nuclear_depth,
         "removed_prokaryote_bp": prok_bp,
         "removed_host_bp": host_bp,
+        "removed_host_kmer_bp": host_kmer_bp,
         "removed_foreign_eukaryote_bp": bp(("foreign_eukaryote",)),
         "removed_short_bp": bp(("short",)),
         "plastid_bp": plastid_bp,

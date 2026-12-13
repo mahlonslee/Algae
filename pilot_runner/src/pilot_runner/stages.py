@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
-from .jobs import Job, Run
+from .jobs import Job, Run, host_names
 from .system import (RunResult, Stopped, available_ram_gb, free_gb, network_up, remove_tree,
                      run_tool)
 
@@ -405,6 +405,23 @@ def stage_qc(ctx: Context, out: Path) -> dict:
             dst.write(b"\n")
 
     args = []
+    hosts = host_names(cfg, ctx.job)
+    if hosts:
+        h = cfg.raw["host"]
+        screen = out / "host_screen.tsv"
+        cmd = ([cfg.tool("python"), "-m", "host_filter", "screen", "--contigs", str(bins_dir),
+                "--sketch"] + [str(h["sketches"][n]) for n in hosts]
+               + ["--out", str(screen), "--threads", str(ctx.threads),
+                  "--min-containment", str(h["min_containment"]), "--min-hits", str(h["min_hits"])])
+        res = ctx.run("qc", cmd)
+        ctx.check("qc", res, "host_filter")
+        args += ["--host-screen", str(screen),
+                 "--host-kmer-min-containment", str(h["min_containment"]),
+                 "--host-kmer-min-hits", str(h["min_hits"])]
+        result["host_genomes"] = hosts
+        host_rows = [r for r in read_tsv(screen) if r.get("call") == "host"]
+        result["host_contigs"] = len(host_rows)
+        result["host_mb"] = round(sum(int(r.get("length") or 0) for r in host_rows) / 1e6, 2)
     if q["diamond_db"]:
         dtsv = out / "diamond.tsv"
         res = ctx.run("qc", cfg.command("diamond", query=query, diamond_db=q["diamond_db"], out=dtsv,

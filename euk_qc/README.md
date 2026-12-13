@@ -13,7 +13,7 @@ It does not touch the solver or the marker scanner. It runs on the bins they pro
 | Contig domain labels | Tiara | Tiara labels and protein taxon votes (DIAMOND), combined per contig |
 | Organelles | Not described | Plastid and mitochondrial contigs are found from Tiara's second stage, from hits to organelle-encoded proteins, or from cyanobacteria- or alphaproteobacteria-like votes on a contig that is circular or at least 3x nuclear depth. They are written to separate FASTA files and are **not** counted as bacterial contamination |
 | Prokaryote decontamination | Not described | Contigs voted Bacteria or Archaea (at least 2 loci), or labelled prokaryote by Tiara without eukaryote votes, are removed |
-| Host veto, stage 1 | "Two-stage animal/plant veto" | Contig level: a contig is host when at least half its vote weight lies in Metazoa, Embryophyta or Fungi **and** the median identity of those hits is at least 70%. Removed from the bin |
+| Host veto, stage 1 | "Two-stage animal/plant veto" | Contig level, two ways. By genes: a contig is host when at least half its vote weight lies in Metazoa, Embryophyta or Fungi **and** the median identity of those hits is at least 70%. By DNA (with `--host-screen` from `host_filter`): a contig is host when at least 30% of its sampled 21-mers occur in a host reference genome. The DNA match catches host repeats and non-coding DNA that have no protein hits, and the host's own mitochondrion, so it is applied before the organelle rules. A DNA match on a contig whose genes vote algal is kept and flagged `host_reference_conflict`, since host assemblies can contain symbiont contigs. Host contigs are removed from the bin |
 | Host veto, stage 2 | | Bin level: rejected when host contigs were at least half the input, or the remaining contigs are still dominated by a host clade at high identity. At low identity it only flags, because that is what a streptophyte alga looks like |
 | Green alga vs land plant | Not described | Each locus votes with the LCA of its hits within 10% of the best bitscore, so a gene that hits *Arabidopsis* and *Chlamydomonas* equally votes Viridiplantae, not Embryophyta. Low-identity land-plant hits never count as host |
 | Completeness and duplication | compleasm, `eukaryota_odb12` | Any BUSCO-style table (BUSCO 5/6, compleasm, or a generic `marker contig start end` table from the Windows scanner), **recomputed after cleaning**, so markers on removed bacterial contigs do not count. Before and after are both reported |
@@ -56,6 +56,7 @@ Inputs, all optional except `--bins`:
 | `--organelle-subjects` | TSV `subject <tab> plastid|mitochondrion` for organelle-encoded reference proteins |
 | `--markers` | One table, or a folder holding `<bin>.full_table.tsv`, `<bin>.tsv` or `<bin>/**/full_table.tsv`. `--markers-format generic` with `--marker-list` for the Windows scanner's hit list |
 | `--rrna` | barrnap GFF3 or `contig <tab> type` |
+| `--host-screen` | `host_filter screen` per-contig TSV (see `host_filter/README.md`). Thresholds: `--host-kmer-min-containment` (0.3), `--host-kmer-min-hits` (3) |
 
 Outputs in `--out`: `summary.tsv` (one row per bin), `<bin>.qc.json` (everything), `<bin>.contigs.tsv` (each contig's class and the reason), `<bin>.nuclear.fa`, `<bin>.plastid.fa`, `<bin>.mitochondrion.fa`, `<bin>.removed.fa`, and `params.json` with the exact thresholds used.
 
@@ -68,7 +69,7 @@ cd euk_qc
 python -m pytest
 ```
 
-34 tests: every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs). CI runs them on Windows and Linux.
+46 tests: every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs), and six for the host-genome screen (non-coding coral contigs removed only with the screen, the host mitochondrion, the algal-genes guard and turning it off, a bin made mostly of sponge, host contigs left out of the nuclear depth, the table reader). CI runs them on Windows and Linux.
 
 ## Not validated yet
 

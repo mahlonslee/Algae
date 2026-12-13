@@ -95,12 +95,28 @@ def cmd_check(cfg: Config, a) -> int:
         notes.append("WARNING: [qc] diamond_db not set; the eukaryote check will run without taxon votes")
     if not q["taxdump"] and not q["lineages"] and q["diamond_db"]:
         problems.append("[qc] needs taxdump or lineages to read DIAMOND hits")
+    hcfg = cfg.raw["host"]
+    used = set(hcfg["default"])
+    for table in ("by_habitat", "by_job"):
+        for names in hcfg[table].values():
+            used |= set(names)
+    for name, path in sorted(hcfg["sketches"].items()):
+        if not Path(path).is_file():
+            (problems if name in used else notes).append(f"[host.sketches] {name}: {path} does not exist")
+    if used:
+        notes.append(f"host genomes screened: {', '.join(sorted(used))} "
+                     f"(default: {', '.join(hcfg['default']) or 'none'})")
+    else:
+        notes.append("WARNING: no [host] sketches in use; host DNA is caught only by protein votes")
     refs = cfg.raw["place"]["refs"]
     if refs and not Path(refs).is_dir():
         problems.append(f"[place] refs: {refs} is not a folder")
     if not refs:
         notes.append("WARNING: [place] refs not set; tree placement will be skipped")
-    for stage, mod in (("qc", "euk_qc"), ("place", "algae_markers"), ("bin", "opus_onephase")):
+    mods = [("qc", "euk_qc"), ("place", "algae_markers"), ("bin", "opus_onephase")]
+    if used:
+        mods.insert(1, ("qc", "host_filter"))
+    for stage, mod in mods:
         env = dict(os.environ)
         env.update(cfg.env_for(stage))
         r = subprocess.run([cfg.tool("python"), "-c", f"import {mod}"], env=env, capture_output=True, text=True)

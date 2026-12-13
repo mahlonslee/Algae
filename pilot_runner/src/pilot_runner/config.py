@@ -22,6 +22,7 @@ DEFAULTS: dict = {
         "sra_cache": "",          # default <data>/sra
         "euk_qc_src": "",         # folder holding the euk_qc package (…/euk_qc/src), if not pip-installed
         "markers_src": "",        # folder holding algae_markers (…/marker_placement/src), if not pip-installed
+        "host_filter_src": "",    # folder holding host_filter (…/host_filter/src), if not pip-installed
     },
     "run": {
         "cap_gbp": 10.0,              # read cap per job (summed over runs in a co-assembly)
@@ -100,6 +101,17 @@ DEFAULTS: dict = {
         "extra_args": [],
         "place_tiers": ["HQ", "MQ", "LQ", "unscored"],
     },
+    "host": {
+        # Host reference genomes, sketched with `python -m host_filter build`. Bins are screened
+        # against the hosts chosen for each job before the eukaryote check, and contigs that
+        # match a host genome are removed as host (euk_qc --host-screen).
+        "sketches": {},               # name -> .hsk file, e.g. human = 'D:\\db\\host\\human.hsk'
+        "default": [],                # hosts screened in every job, e.g. ["human"]
+        "by_habitat": {},             # shortlist habitat -> more hosts, e.g. symbiont_host = ["acropora"]
+        "by_job": {},                 # job name (accession or co_<set>) -> more hosts
+        "min_containment": 0.3,       # share of a contig's sampled k-mers in one host genome
+        "min_hits": 3,
+    },
     "place": {
         "refs": "",
         "tool_dir": "",
@@ -126,7 +138,8 @@ def _merge(base: dict, over: dict, where: str = "") -> dict:
     out = copy.deepcopy(base)
     for k, v in over.items():
         if k not in base and where not in ("env", "stage_env", "stage_env.bin", "stage_env.qc",
-                                             "stage_env.place", "stage_env.assemble", "stage_env.fetch"):
+                                             "stage_env.place", "stage_env.assemble", "stage_env.fetch",
+                                             "host.sketches", "host.by_habitat", "host.by_job"):
             raise ConfigError(f"unknown setting [{where}] {k}" if where else f"unknown section [{k}]")
         if isinstance(v, dict) and isinstance(base.get(k), dict):
             out[k] = _merge(base[k], v, f"{where}.{k}" if where else k)
@@ -210,6 +223,8 @@ class Config:
         extra = []
         if stage == "qc" and self.path("euk_qc_src"):
             extra.append(str(self.path("euk_qc_src")))
+        if stage == "qc" and self.path("host_filter_src"):
+            extra.append(str(self.path("host_filter_src")))
         if stage == "place" and self.path("markers_src"):
             extra.append(str(self.path("markers_src")))
         if extra:
@@ -256,6 +271,25 @@ def validate(cfg: Config) -> None:
     for name in ("prefetch", "fasterq_dump", "probe", "stream", "assemble", "bin"):
         if not cfg.raw["commands"].get(name):
             raise ConfigError(f"commands.{name} must not be empty")
+    h = cfg.raw["host"]
+    if not isinstance(h["sketches"], dict) or not all(isinstance(v, str) and v for v in h["sketches"].values()):
+        raise ConfigError("[host.sketches] must map each host name to a sketch file path")
+    named = [("[host] default", h["default"])]
+    for table in ("by_habitat", "by_job"):
+        if not isinstance(h[table], dict):
+            raise ConfigError(f"[host.{table}] must be a table")
+        named += [(f"[host.{table}] {k}", v) for k, v in h[table].items()]
+    for where, names in named:
+        if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+            raise ConfigError(f"{where} must be a list of host names")
+        unknown = [x for x in names if x not in h["sketches"]]
+        if unknown:
+            raise ConfigError(f"{where}: no sketch for host(s) {unknown}; add them to [host.sketches]")
+    mc, mh = h["min_containment"], h["min_hits"]
+    if isinstance(mc, bool) or not isinstance(mc, (int, float)) or not 0 < mc <= 1:
+        raise ConfigError("[host] min_containment must be a number above 0 and at most 1")
+    if isinstance(mh, bool) or not isinstance(mh, int) or mh < 1:
+        raise ConfigError("[host] min_hits must be a whole number, 1 or more")
     seen = set()
     for co in cfg.raw["coassembly"]:
         if not isinstance(co, dict) or not co.get("name") or not co.get("runs"):
