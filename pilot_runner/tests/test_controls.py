@@ -336,3 +336,31 @@ def test_partial_nested_override_and_bad_ranges(tmp):
     over.write_text(json.dumps({"SRR9": {"genus": "X", "nuclear_mb": {"pass": 5, "warn": [1, 9]}}}))
     with pytest.raises(ConfigError, match="nuclear_mb"):
         controls.load_controls(over)
+
+
+def test_genus_named_bin_beats_a_better_class_only_bin(tmp):
+    # another diatom with a better tier sits next to the real, named Phaeodactylum bin
+    cls_only = "Eukaryota;TSAR;Stramenopiles;Gyrista;Bacillariophyceae"
+    cfg, store = make_cfg(tmp)
+    write_job(cfg.results_dir / "SRR37784535",
+              [qc("bin.1", "HQ", 95.0, 1.0, nuclear_bp=27_000_000),
+               qc("bin.2", "MQ", 80.0, 1.0, nuclear_bp=12_000_000)],
+              [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": cls_only, "nuclear_novelty": "known_species",
+                "nuclear_best_identity": 99.9},
+               {"bin": "bin.2", "n_18S": 1, "nuclear_lineage": PHAEO, "nuclear_novelty": "known_species",
+                "nuclear_best_identity": 100.0}],
+              [placement("bin.1:18S_x:1", "18S", 99.9, cls_only, "known_species"),
+               placement("bin.2:18S_x:1", "18S", 100.0, PHAEO, "known_species")],
+              [locus("bin.1:18S_x:1", "bin.1", "18S"), locus("bin.2:18S_x:1", "bin.2", "18S")])
+    set_state(store, "SRR37784535", "done")
+    _, cc, by = run(cfg, store)
+    assert by["SRR37784535"]["bin"] == "bin.2"
+    p = checks(cc, "SRR37784535")
+    assert p["nuclear size Mb"]["result"] == "FAIL" and by["SRR37784535"]["verdict"] == "FAIL"
+
+
+def test_override_values_must_be_numbers(tmp):
+    over = tmp / "c.json"
+    over.write_text(json.dumps({"SRR37784535": {"completeness": {"pass": "90"}}}))
+    with pytest.raises(ConfigError, match="completeness"):
+        controls.load_controls(over)

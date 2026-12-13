@@ -126,11 +126,16 @@ def load_controls(path: str | Path | None) -> dict[str, dict]:
             v = c.get(k)
             if v is None:
                 continue
+            def num(x):
+                return isinstance(x, (int, float)) and not isinstance(x, bool)
             ok = isinstance(v, dict) and "pass" in v and "warn" in v
             if ok and k == "nuclear_mb":
-                ok = all(isinstance(v[x], list) and len(v[x]) == 2 for x in ("pass", "warn"))
+                ok = all(isinstance(v[x], list) and len(v[x]) == 2 and all(num(y) for y in v[x])
+                         for x in ("pass", "warn"))
+            elif ok:
+                ok = num(v["pass"]) and num(v["warn"])
             if not ok:
-                raise ConfigError(f"[report] controls_file: {acc} {k} needs 'pass' and 'warn'"
+                raise ConfigError(f"[report] controls_file: {acc} {k} needs numbers 'pass' and 'warn'"
                                   + (" as [low, high]" if k == "nuclear_mb" else ""))
     return controls
 
@@ -188,19 +193,23 @@ def _novelty(call: str) -> str:
 
 
 def _target_bin(rows: list[dict], genus: str, cls: str) -> dict | None:
-    """The best nuclear bin of the expected genus: not rejected, best tier, then completeness.
-    A bin whose 18S stops above genus in the expected class also counts; the 18S check then
-    grades it."""
+    """The best nuclear bin of the expected genus: not rejected; a bin named as the genus (by
+    its 18S or plastid marker) before one whose 18S only stops at the expected class; then best
+    tier, then completeness. The 18S check grades a class-only match."""
     tiers = ["HQ", "MQ", "LQ", "unscored"]
 
-    def is_it(r):
-        named = any(names_genus(r.get(k, ""), genus) for k in ("nuclear_taxon", "plastid_taxon", "qc_lineage"))
-        if not named and cls:
-            named = cls in _tokens(r.get("nuclear_taxon", "")) and not r.get("nuclear_taxon", "").count("/")
-        return named
-    cands = [r for r in rows if r.get("kind") == "nuclear_bin" and r.get("tier") != "rejected" and is_it(r)]
-    cands.sort(key=lambda r: (tiers.index(r["tier"]) if r.get("tier") in tiers else 9,
-                              -(_f(r.get("completeness")) or -1)))
+    def match(r) -> int | None:   # 0 named as the genus, 1 class only, None no match
+        if any(names_genus(r.get(k, ""), genus) for k in ("nuclear_taxon", "plastid_taxon")):
+            return 0
+        tax = r.get("nuclear_taxon", "")
+        if cls and cls in _tokens(tax) and "/" not in tax:
+            return 1
+        return None
+    cands = [(m, r) for r in rows if r.get("kind") == "nuclear_bin" and r.get("tier") != "rejected"
+             for m in [match(r)] if m is not None]
+    cands.sort(key=lambda mr: (mr[0], tiers.index(mr[1]["tier"]) if mr[1].get("tier") in tiers else 9,
+                               -(_f(mr[1].get("completeness")) or -1)))
+    cands = [r for _, r in cands]
     return cands[0] if cands else None
 
 
