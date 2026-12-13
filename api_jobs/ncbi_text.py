@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Gather step for the API batch jobs: one text file per SRA run, from NCBI.
+
+For each run in a project table (a CSV with at least acc, biosample and bioproject
+columns), write <out>/<run>.md holding:
+  - the run's row from the table (the numbers the project already has),
+  - the source BioSample: title, organism, description and every attribute,
+  - the source BioProject: title and description.
+
+That file is the whole input of one batch request, so the model never needs to look
+anything up. Nothing here talks to the Claude API and no Claude key is involved.
+
+Standard library only (Python 3.9+), so it runs on the Windows PC as it is:
+
+  py api_jobs\\ncbi_text.py --table api_jobs\\tier5_triage\\tier5_runs.csv ^
+      --runs api_jobs\\tier5_triage\\pilot_runs.txt --out api_jobs\\work\\tier5-pilot
+
+--runs takes a text file of run accessions (one per line, # starts a comment) or the
+word "all" for every row of the table. Files already written are kept unless --refresh,
+so an interrupted fetch can simply be run again.
+
+NCBI asks clients without an NCBI API key to stay under 3 requests a second; this
+script pauses 0.4 s between requests (0.12 s with a key in NCBI_API_KEY). The NCBI key
+is optional and unrelated to the Claude API key.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+# Offline tests only: a stand-in E-utilities server on this machine.
+_TEST_BASE = os.environ.get("NCBI_TEST_EUTILS", "")
+if _TEST_BASE.startswith(("http://127.0.0.1:", "http://localhost:")):
+    EUTILS = _TEST_BASE.rstrip("/")
+CHUNK = 100
+MAX_DESCRIPTION = 4000  # characters of BioProject description kept per run
+MAX_ATTR = 600          # characters per BioSample attribute value
+
+
+class FetchError(RuntimeError):
+    pass
+
+
+class Eutils:
+    """Minimal E-utilities client: POST, polite pause, retries with back-off."""
+
+    def __init__(self, base: str = EUTILS, api_key: str | None = None, pause: float | None = None,
+                 retries: int = 4, timeout: float = 60):
+        self.base = base.rstrip("/")
+        self.api_key = api_key
+        self.pause = (0.12 if api_key else 0.4) if pause is None else pause
+        self.retries = retries
+        self.timeout = timeout
+
+    def get(self, tool: str, **params) -> bytes:
+        params = {k: v for k, v in params.items() if v is not None}
+        params.setdefault("tool", "algae_api_jobs")
+        if self.api_key:
+            params["api_key"] = self.api_key
+        data = urllib.parse.urlencode(params).encode()
+        url = f"{self.base}/{tool}.fcgi"
+        last = None
+        for attempt in range(self.retries + 1):
+            if self.pause:
+                time.sleep(self.pause * (1 + 2 * attempt))
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=self.timeout) as r:
+                    return r.read()
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                last = exc
+        raise FetchError(f"{url}: {last}")
+
+    def search_fetch(self, db: str, term: str, **fetch) -> bytes:
+        j = json.loads(self.get("esearch", db=db, term=term, usehistory="y", retmode="json", retmax="0"))
+        r = j.get("esearchresult", {})
+        if int(r.get("count", 0) or 0) == 0:
+            return b""
+        return self.get("efetch", db=db, WebEnv=r["webenv"], query_key=r["querykey"], **fetch)
+
+
+def _chunks(xs: list[str], n: int):
+    for i in range(0, len(xs), n):
+        yield xs[i:i + n]
+
+
+def _clip(s: str, n: int) -> str:
+    s = " ".join((s or "").split())
+    return s if len(s) <= n else s[: n - 3] + "..."
+
+
+# --------------------------------------------------------------------------- BioSample
+
+def parse_biosamples(xml: bytes) -> dict[str, dict]:
+    """accession -> {title, organism, description, attributes: [(name, value)]}"""
+    out: dict[str, dict] = {}
+    if not xml.strip():
+        return out
+    root = ET.fromstring(xml)
+    for bs in root.iter("BioSample"):
+        acc = bs.get("accession", "")
+        ids = [i.text.strip() for i in bs.iter("Id") if i.text and i.text.strip()]
+        org = bs.find("Description/Organism")
+        organism = ""
+        if org is not None:
+            organism = org.get("taxonomy_name") or (org.findtext("OrganismName") or "")
+        paras = [p.text.strip() for p in bs.iter("Paragraph") if p.text and p.text.strip()]
+        attrs = []
+        for a in bs.iter("Attribute"):
+            name = a.get("harmonized_name") or a.get("attribute_name") or ""
+            val = (a.text or "").strip()
+            if name and val:
+                attrs.append((name, _clip(val, MAX_ATTR)))
+        rec = {"title": (bs.findtext("Description/Title") or "").strip(), "organism": organism,
+               "description": _clip(" ".join(paras), MAX_DESCRIPTION), "attributes": attrs}
+        for key in [acc] + ids:  # SAMEA records are found by their SAMEA id or their ERS alias
+            if key:
+                out.setdefault(key, rec)
+    return out
+
+
+def fetch_biosamples(eu: Eutils, accs: list[str]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for part in _chunks(sorted({a for a in accs if a}), CHUNK):
+        xml = eu.search_fetch("biosample", " OR ".join(f"{a}[accn]" for a in part), retmode="xml")
+        out.update(parse_biosamples(xml))
+    return out
+
+
+# --------------------------------------------------------------------------- BioProject
+
+def parse_bioprojects(xml: bytes) -> dict[str, dict]:
+    """accession -> {title, name, description}"""
+    out: dict[str, dict] = {}
+    if not xml.strip():
+        return out
+    root = ET.fromstring(xml)
+    for doc in root.iter("DocumentSummary"):
+        arch = doc.find(".//ProjectID/ArchiveID")
+        acc = arch.get("accession", "") if arch is not None else ""
+        descr = doc.find(".//ProjectDescr")
+        if not acc or descr is None:
+            continue
+        out[acc] = {"title": (descr.findtext("Title") or "").strip(),
+                    "name": (descr.findtext("Name") or "").strip(),
+                    "description": _clip(descr.findtext("Description") or "", MAX_DESCRIPTION)}
+    return out
+
+
+def fetch_bioprojects(eu: Eutils, accs: list[str]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for part in _chunks(sorted({a for a in accs if a}), CHUNK):
+        xml = eu.search_fetch("bioproject", " OR ".join(f"{a}[PRJA]" for a in part), retmode="xml")
+        out.update(parse_bioprojects(xml))
+    return out
+
+
+# --------------------------------------------------------------------------- output
+
+def render(row: dict, bs: dict | None, bp: dict | None, table_columns: list[str]) -> str:
+    lines = [f"# Run {row['acc']}", "", "## Project table row", ""]
+    for c in table_columns:
+        v = (row.get(c) or "").strip()
+        if v:
+            lines.append(f"- {c}: {v}")
+    lines += ["", f"## Source BioSample {row.get('biosample') or '(none listed)'}", ""]
+    if bs:
+        lines.append(f"- title: {bs['title'] or '(none)'}")
+        lines.append(f"- organism: {bs['organism'] or '(none)'}")
+        if bs["description"]:
+            lines.append(f"- description: {bs['description']}")
+        lines += ["", "Attributes:", ""]
+        lines += [f"- {n}: {v}" for n, v in bs["attributes"]] or ["- (none)"]
+    else:
+        lines.append("(not found at NCBI)")
+    lines += ["", f"## Source BioProject {row.get('bioproject') or '(none listed)'}", ""]
+    if bp:
+        lines.append(f"- title: {bp['title'] or bp['name'] or '(none)'}")
+        lines.append(f"- description: {bp['description'] or '(none)'}")
+    else:
+        lines.append("(not found at NCBI)")
+    return "\n".join(lines) + "\n"
+
+
+def read_runs(spec: str) -> list[str] | None:
+    if spec == "all":
+        return None
+    runs = []
+    for ln in Path(spec).read_text(encoding="utf-8").splitlines():
+        ln = ln.split("#", 1)[0].strip()
+        if ln:
+            runs.append(ln.split()[0])
+    return runs
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--table", required=True, type=Path, help="CSV with acc, biosample, bioproject columns")
+    p.add_argument("--runs", required=True, help='file of run accessions, or "all"')
+    p.add_argument("--out", required=True, type=Path, help="folder for one <run>.md per run")
+    p.add_argument("--columns", help="comma-separated table columns to copy into each file (default: all)")
+    p.add_argument("--refresh", action="store_true", help="rewrite files that already exist")
+    p.add_argument("--pause", type=float, help=argparse.SUPPRESS)
+    a = p.parse_args(argv)
+
+    with open(a.table, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    for need in ("acc", "biosample", "bioproject"):
+        if rows and need not in rows[0]:
+            print(f"error: {a.table} has no '{need}' column", file=sys.stderr)
+            return 2
+    by_acc = {r["acc"]: r for r in rows}
+    wanted = read_runs(a.runs)
+    if wanted is None:
+        wanted = [r["acc"] for r in rows]
+    missing = [r for r in wanted if r not in by_acc]
+    if missing:
+        print(f"error: not in {a.table}: {', '.join(missing[:10])}", file=sys.stderr)
+        return 2
+    cols = [c.strip() for c in a.columns.split(",")] if a.columns else list(rows[0].keys())
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    todo = [r for r in wanted if a.refresh or not (a.out / f"{r}.md").exists()]
+    print(f"{len(wanted)} runs, {len(wanted) - len(todo)} already written, {len(todo)} to fetch")
+    if not todo:
+        return 0
+    eu = Eutils(EUTILS, os.environ.get("NCBI_API_KEY") or None, pause=a.pause)
+    try:
+        bs = fetch_biosamples(eu, [by_acc[r]["biosample"] for r in todo])
+        bp = fetch_bioprojects(eu, [by_acc[r]["bioproject"] for r in todo])
+    except (FetchError, ET.ParseError, json.JSONDecodeError) as exc:
+        print(f"error: NCBI lookup failed: {exc}", file=sys.stderr)
+        return 1
+    written, no_bs, no_bp = 0, [], 0
+    for r in todo:
+        row = by_acc[r]
+        s, j = bs.get(row["biosample"]), bp.get(row["bioproject"])
+        if s is None:
+            no_bs.append(r)  # not written, so the next run tries it again
+            continue
+        no_bp += j is None
+        (a.out / f"{r}.md").write_text(render(row, s, j, cols), encoding="utf-8")
+        written += 1
+    print(f"wrote {written} files to {a.out}; BioProject text not found for {no_bp} of them")
+    if no_bs:
+        print(f"warning: BioSample not found for {len(no_bs)} run(s), no file written: {', '.join(no_bs[:20])}"
+              + (" ..." if len(no_bs) > 20 else ""), file=sys.stderr)
+    if not written:
+        print("error: no BioSample was found at all; check the network or NCBI status", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

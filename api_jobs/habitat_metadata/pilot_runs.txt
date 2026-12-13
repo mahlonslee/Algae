@@ -1,0 +1,5 @@
+# Workflow 2 pilot: 4 pilot-shortlist runs from different habitats.
+SRR29605924   # acid hot spring (rank 1), "hot springs metagenome", Yellowstone
+ERR519459     # marine plankton (rank 9), organism "mixed sample": tests a non-metagenome organism
+SRR28961167   # snow and ice (rank 61), organism "seawater metagenome": tests a habitat conflict
+SRR11456919   # lichen (rank 65), "lichen metagenome"

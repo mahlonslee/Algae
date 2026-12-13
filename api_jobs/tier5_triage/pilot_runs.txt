@@ -1,0 +1,9 @@
+# Workflow 3 pilot: 5 tier-5 runs (STAT names no alga). Picked from the table's numbers only;
+# the true label is not known until someone reads the NCBI text the gather step fetches.
+# Look like hidden algae (aquatic sample, mostly non-animal, non-fungal eukaryote DNA):
+SRR10519165   # pond metagenome, PRJNA465149, 88% non-animal/fungal eukaryote
+SRR12659134   # pond metagenome, PRJNA654248, 54%
+# Look like other protists, a host, or one organism labelled "metagenome":
+ERR16147140   # "metagenome", PRJEB106892, 97%
+SRR11131035   # "metagenome", PRJNA607664, 88%
+SRR28796976   # "metagenome", PRJNA961062 (39 tier-5 runs), 80%

@@ -1,0 +1,4 @@
+# Swap one of these in if a pilot run has no BioSample or BioProject text at NCBI.
+SRR12659330   # pond metagenome, PRJNA654266
+SRR25485497   # "metagenome", PRJNA995622
+SRR26907542   # wastewater metagenome, PRJNA1041048

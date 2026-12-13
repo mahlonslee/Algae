@@ -1,0 +1,30 @@
+name: api-jobs tests
+
+on:
+  push:
+    paths: ["api_jobs/**", "mag_submit/src/mag_submit/metadata.py", "research/pilot-shortlist/**", ".github/workflows/api-jobs.yml"]
+  pull_request:
+    paths: ["api_jobs/**", "mag_submit/src/mag_submit/metadata.py", "research/pilot-shortlist/**", ".github/workflows/api-jobs.yml"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install pytest
+      - run: python -m pytest -q api_jobs/tests
+      - name: PowerShell script parses (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $errs = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\api_jobs\run_pilots.ps1", [ref]$null, [ref]$errs) | Out-Null
+          if ($errs) { $errs; exit 1 }
