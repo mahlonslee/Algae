@@ -303,6 +303,8 @@ class JobOutputs:
     placements: list[dict]
     loci: list[dict]
     ani: list[dict] = field(default_factory=list)   # genome_ani's ani.tsv
+    organelles: list[dict] = field(default_factory=list)    # qc/organelles/organelles.tsv
+    paired: list[dict] = field(default_factory=list)        # qc/organelles/paired.tsv
 
 
 def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutputs:
@@ -317,9 +319,11 @@ def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutput
     for src, qc_dir, pl_dir, ani_dir in cands:
         qc = read_tsv(qc_dir / "summary.tsv")
         bins = read_tsv(pl_dir / "bins.tsv")
-        if qc or bins:
+        org = qc_dir.parent / "organelles"
+        if qc or bins or (org / "organelles.tsv").is_file():
             return JobOutputs(src, qc, bins, read_tsv(pl_dir / "placements.tsv"), read_tsv(pl_dir / "loci.tsv"),
-                              read_tsv(ani_dir / "ani.tsv"))
+                              read_tsv(ani_dir / "ani.tsv"), read_tsv(org / "organelles.tsv"),
+                              read_tsv(org / "paired.tsv"))
     return JobOutputs("", [], [], [], [])
 
 
@@ -346,6 +350,13 @@ REVIEW_FLAGS = ("nuclear_plastid_disagree", "multiple_18S_lineages", "marker_nov
                 "may_hold_two_eukaryotes", "chimera warning", "dominated by")
 HOST_FLAGS = ("host_animal", "host_land_plant", "host_fungus")
 ALGAL_CALLS = ("alga", "algal_lineage_no_plastid", "plastid_bearing_unplaced")   # euk_qc alga_call
+ORGANELLE_TYPES = ("plastid", "mitochondrion", "organelle_untyped")                # euk_qc organelles
+ORGANELLE_KINDS = ("organelle_circle", "organelle_fragment")
+
+
+def _kb(v) -> str:
+    x = _f(v)
+    return f"{x / 1e3:.1f}" if x else ""
 
 
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff")
@@ -353,15 +364,26 @@ FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
 
 
 def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[dict],
-            rules: NoveltyRules, circular: bool, count_tiers, ani: dict | None = None) -> dict:
+            rules: NoveltyRules, circular: bool, count_tiers, org: dict | None = None,
+            paired: dict | None = None, ani: dict | None = None) -> dict:
     qc = qc or {}
     summ = summ or {}
+    org = org or {}
+    paired = paired or {}
     ani = ani or {}
     tier = qc.get("tier", "")
-    if not qc:
-        kind = "organelle_circle" if circular else "not_checked"
-    else:
+    org_type = org.get("category", "") if org.get("category") in ORGANELLE_TYPES else ""
+    if qc:
         kind = "nuclear_bin"
+    elif circular or org.get("kind") == "circle":
+        kind = "organelle_circle"
+    elif org_type:
+        kind = "organelle_fragment"
+    else:
+        kind = "not_checked"
+    if kind in ORGANELLE_KINDS and org_type in ("", "organelle_untyped") \
+            and _i(summ.get("n_rbcL")) + _i(summ.get("n_16S_plastid")) > 0:
+        org_type = "plastid (by marker)"     # rbcL or plastid 16S found on it at placement
     nuc_id = _f(summ.get("nuclear_best_identity"))
     pla_id = _f(summ.get("plastid_best_identity"))
     pn = _primary(pls, ("18S",), nuc_id)
@@ -405,7 +427,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         call = "unplaced"
     else:
         call = novelty
-    if kind == "organelle_circle" and call not in ("host", "unplaced"):
+    if kind in ORGANELLE_KINDS and call not in ("host", "unplaced"):
         call = "organelle:" + call
 
     review = sorted({f for f in p_flags + q_flags for key in REVIEW_FLAGS if key in f})
@@ -470,6 +492,15 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "plastid_circular": qc.get("plastid_circular", ""),
         "mito_kb": f"{_f(qc.get('mitochondrion_bp')) / 1e3:.1f}" if _f(qc.get("mitochondrion_bp")) is not None else "",
         "mito_circular": qc.get("mitochondrion_circular", ""),
+        "organelle_type": org_type,
+        "organelle_kb": _kb(org.get("bp")) if kind in ORGANELLE_KINDS else "",
+        "paired_bin": org.get("paired_bin", ""),
+        "pair_basis": org.get("pair_basis", ""),
+        "paired_plastid_kb": _kb(paired.get("paired_plastid_bp")),
+        "paired_mito_kb": _kb(paired.get("paired_mitochondrion_bp")),
+        "paired_organelles": ",".join(x for k in ("paired_plastid_files", "paired_mitochondrion_files",
+                                                  "paired_untyped_files")
+                                      for x in (paired.get(k) or "").split(",") if x),
         "qc_lineage": qc.get("lineage", ""),
         "n_18S": summ.get("n_18S", ""), "n_rbcL": summ.get("n_rbcL", ""),
         "n_16S_plastid": summ.get("n_16S_plastid", ""),
@@ -520,10 +551,14 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
         pls_by.setdefault(b, []).append(p)
     glob = cfg.raw["place"]["circular_glob"]
     ani_by = {r.get("bin", ""): r for r in out.ani if r.get("bin")}
+    org_by = {r.get("file", ""): r for r in out.organelles if r.get("file")}
+    paired_by = {r.get("bin", ""): r for r in out.paired if r.get("bin")}
+    org_names = [n for n, r in org_by.items() if r.get("category") in ORGANELLE_TYPES]
     rows = []
-    for name in list(dict.fromkeys(list(qc_by) + list(bins_by))):
+    for name in list(dict.fromkeys(list(qc_by) + list(bins_by) + org_names)):
         rows.append(bin_row(job, name, qc_by.get(name), bins_by.get(name), pls_by.get(name, []), rules,
-                            bool(glob) and fnmatch.fnmatch(name, glob), count_tiers, ani_by.get(name)))
+                            bool(glob) and fnmatch.fnmatch(name, glob), count_tiers,
+                            org_by.get(name), paired_by.get(name), ani_by.get(name)))
     rows.sort(key=_tier_key)
 
     s = st["stages"]
@@ -543,6 +578,7 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
         "bins": facts["bin"].get("bins", ""), "checked": len(nuclear),
         **tiers,
         "organelle_circles": sum(1 for r in rows if r["kind"] == "organelle_circle"),
+        "organelles_paired": sum(1 for r in rows if r["kind"] in ORGANELLE_KINDS and r["paired_bin"]),
         "algal_bins": sum(1 for r in nuclear if r["alga_call"] == "alga" and r["tier"] != "rejected"),
         "algal_genomes": sum(1 for r in nuclear if r["tier"] in count_tiers and r["algal"]),
         "novel_candidates": sum(1 for r in rows if r["novel_candidate"]),
@@ -564,13 +600,15 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
 
 SAMPLE_COLUMNS = ["rank", "job", "slice", "habitat", "expected_genus", "status", "failed_step", "error",
                   "bins", "checked", "HQ", "MQ", "LQ", "unscored", "rejected", "organelle_circles",
-                  "algal_bins", "algal_genomes", "novel_candidates", "ani_checked", "ani_known_species",
-                  "first_genomes", "best_bin", "best_tier", "best_completeness",
+                  "organelles_paired", "algal_bins", "algal_genomes", "novel_candidates", "ani_checked",
+                  "ani_known_species", "first_genomes", "best_bin", "best_tier", "best_completeness",
                   "best_contamination", "best_taxon", "best_call", "expected_genus_found", "total_h",
                   "peak_ram_gb", "outputs"]
 BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind", "tier", "alga_call",
                "completeness", "contamination", "removed_pct", "strict_score", "chimera", "host_veto",
-               "nuclear_mb", "plastid_kb", "plastid_circular", "mito_kb", "mito_circular", "qc_lineage", "n_18S", "n_rbcL", "n_16S_plastid",
+               "nuclear_mb", "plastid_kb", "plastid_circular", "mito_kb", "mito_circular",
+               "organelle_type", "organelle_kb", "paired_bin", "pair_basis", "paired_plastid_kb", "paired_mito_kb",
+               "paired_organelles", "qc_lineage", "n_18S", "n_rbcL", "n_16S_plastid",
                "nuclear_taxon", "nuclear_identity", "nuclear_best_ref", "nuclear_novelty",
                "nuclear_novelty_recorded", "nuclear_tree", "nuclear_tree_support",
                "plastid_marker", "plastid_taxon", "plastid_identity", "plastid_novelty",
@@ -642,6 +680,8 @@ def rollup(samples: list[dict], bins: list[dict], rules: NoveltyRules, count_tie
     return {
         "generated": now(), "jobs": len(samples), "status": status, "failed_steps": fail_steps,
         "bins_checked": len(nuclear), "organelle_circles": sum(1 for b in bins if b["kind"] == "organelle_circle"),
+        "organelle_fragments": sum(1 for b in bins if b["kind"] == "organelle_fragment"),
+        "organelles_paired": sum(1 for b in bins if b["kind"] in ORGANELLE_KINDS and b["paired_bin"]),
         "tiers": tiers, "count_tiers": list(count_tiers), "calls": calls,
         "classes": sorted(({"class": k, "bins": v} for k, v in classes.items()), key=lambda r: (-r["bins"], r["class"])),
         "by_slice": groups["slice"], "by_habitat": groups["habitat"],
@@ -673,7 +713,9 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
         f"{r['bins_checked']} bins went through the eukaryote check: {t['HQ']} HQ, {t['MQ']} MQ, "
         f"{t['LQ']} LQ, {t['unscored']} unscored, {t['rejected']} rejected. "
         f"{r['organelle_circles']} closed circle{'' if r['organelle_circles'] == 1 else 's'} "
-        "(organelle candidates) placed on their own.",
+        f"and {r.get('organelle_fragments', 0)} linear organelle bin"
+        f"{'' if r.get('organelle_fragments', 0) == 1 else 's'} placed on their own; "
+        f"{r.get('organelles_paired', 0)} of them paired with a nuclear bin.",
         f"{novel_n} {ct} bins are novelty candidates (new species or deeper on the 18S, and on the more "
         f"conservative of the 18S and plastid calls when both exist; plastid-only calls are listed "
         f"for review instead).",

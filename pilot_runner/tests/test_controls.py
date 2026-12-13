@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import base_config, write_toml
-from test_results import MARKERS_SRC, SRC, locus, placement, qc, write_job, write_refs
+from test_results import MARKERS_SRC, SRC, locus, placement, qc, write_job, write_organelles, write_refs
 from pilot_runner import controls, results
 from pilot_runner.config import ConfigError, config_from_dict
 from pilot_runner.jobs import build_jobs
@@ -129,6 +129,68 @@ def run(cfg, store):
 
 def checks(cc, job):
     return {c["check"]: c for c in cc["checks"] if c["job"] == job}
+
+
+def test_organelles_paired_by_the_organelle_track_count(tmp):
+    # Nannochloropsis with neither organelle in the bin: the organelle track paired a
+    # 116.8 kb plastid circle and a linear 39.5 kb mitochondrion bin with bin.1
+    cfg, store = make_cfg(tmp)
+    root = cfg.results_dir / "ERR13834996"
+    write_job(root,
+              [qc("bin.1", "HQ", 93.0, 2.0, lineage="Eustigmatophyceae", nuclear_bp=29_500_000,
+                  plastid_bp=0, mitochondrion_bp=0)],
+              [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": NANNO_FAMILY,
+                "nuclear_novelty": "known_species", "nuclear_best_identity": 100.0},
+               {"bin": "ns1circ0001", "n_16S_plastid": 1, "plastid_lineage": NANNO,
+                "plastid_novelty": "known_species", "plastid_best_identity": 99.9,
+                "photosynthetic_evidence": True}],
+              [placement("bin.1:18S_x:1", "18S", 100.0, NANNO_FAMILY, "known_species"),
+               placement("ns1circ0001:plas_x:1", "16S_plastid", 99.9, NANNO, "known_species")],
+              [locus("bin.1:18S_x:1", "bin.1", "18S"),
+               locus("ns1circ0001:plas_x:1", "ns1circ0001", "16S_plastid")])
+    write_organelles(root,
+                     [{"file": "ns1circ0001", "kind": "circle", "category": "plastid", "bp": 116_800,
+                       "plastid_bp": 116_800, "circular": True, "paired_bin": "bin.1",
+                       "pair_basis": "lineage agrees to class"},
+                      {"file": "bin.44", "kind": "fragment", "category": "mitochondrion", "bp": 39_500,
+                       "mitochondrion_bp": 39_500, "circular": False, "paired_bin": "bin.1",
+                       "pair_basis": "lineage agrees to class"},
+                      {"file": "bin.45", "kind": "fragment", "category": "prokaryote", "bp": 900_000}],
+                     [{"bin": "bin.1", "tier": "HQ", "paired_plastid_bp": 116_800,
+                       "paired_plastid_files": "ns1circ0001", "paired_mitochondrion_bp": 39_500,
+                       "paired_mitochondrion_files": "bin.44"}])
+    set_state(store, "ERR13834996", "done")
+    out, cc, by = run(cfg, store)
+    n = checks(cc, "ERR13834996")
+    assert n["plastid recovered"]["result"] == "PASS" and "116.8 kb paired" in n["plastid recovered"]["observed"]
+    assert n["mitochondrion recovered"]["result"] == "PASS"
+    assert "39.5 kb paired" in n["mitochondrion recovered"]["observed"]
+
+    def read(name):
+        with open(out / name, newline="", encoding="utf-8-sig") as fh:
+            return list(csv.DictReader(fh, delimiter="\t"))
+    rows = read("pilot_bins.tsv")
+    by_bin = {r["bin"]: r for r in rows if r["job"] == "ERR13834996"}
+    assert by_bin["bin.1"]["paired_plastid_kb"] == "116.8" and by_bin["bin.1"]["paired_mito_kb"] == "39.5"
+    assert by_bin["bin.1"]["paired_organelles"] == "ns1circ0001,bin.44"
+    assert by_bin["ns1circ0001"]["kind"] == "organelle_circle" and by_bin["ns1circ0001"]["organelle_kb"] == "116.8"
+    assert by_bin["ns1circ0001"]["paired_bin"] == "bin.1"
+    assert by_bin["bin.44"]["kind"] == "organelle_fragment" and by_bin["bin.44"]["organelle_type"] == "mitochondrion"
+    assert "bin.45" not in by_bin                    # a bacterial small bin is not listed
+    sample = next(r for r in read("pilot_samples.tsv") if r["job"] == "ERR13834996")
+    assert sample["organelles_paired"] == "2"
+
+
+def test_unpaired_circle_length_is_now_checked(tmp):
+    cfg, store = make_cfg(tmp)
+    full_batch(cfg, store)
+    write_organelles(cfg.results_dir / "ERR13834996",
+                     [{"file": "ns1circ0001", "kind": "circle", "category": "plastid", "bp": 60_000,
+                       "plastid_bp": 60_000, "circular": True,
+                       "pair_basis": "ambiguous: 2 bins agree to class"}])
+    out, cc, by = run(cfg, store)
+    n = checks(cc, "ERR13834996")
+    assert n["plastid recovered"]["result"] == "WARN" and "60 kb" in n["plastid recovered"]["observed"]
 
 
 def test_full_batch(tmp):
@@ -364,3 +426,27 @@ def test_override_values_must_be_numbers(tmp):
     over.write_text(json.dumps({"SRR37784535": {"completeness": {"pass": "90"}}}))
     with pytest.raises(ConfigError, match="completeness"):
         controls.load_controls(over)
+
+
+def test_in_bin_plastid_plus_paired_duplicate_still_passes(tmp):
+    cfg, store = make_cfg(tmp)
+    good_phaeo(cfg, store)                       # 117.3 kb plastid already in the bin
+    write_organelles(cfg.results_dir / "SRR37784535",
+                     [{"file": "ns1circ0001", "kind": "circle", "category": "plastid", "bp": 117_400,
+                       "plastid_bp": 117_400, "circular": True, "paired_bin": "bin.1"}],
+                     [{"bin": "bin.1", "paired_plastid_bp": 117_400, "paired_plastid_files": "ns1circ0001"}])
+    out, cc, by = run(cfg, store)
+    p = checks(cc, "SRR37784535")["plastid recovered"]
+    assert p["result"] == "PASS" and "two copies" in p["detail"]
+
+
+def test_organelles_only_job_is_reported(tmp):
+    cfg, store = make_cfg(tmp)
+    write_organelles(cfg.results_dir / "SRR0000009",
+                     [{"file": "ns1circ0001", "kind": "circle", "category": "plastid", "bp": 80_000,
+                       "plastid_bp": 80_000, "circular": True, "pair_basis": "no nuclear bin in the sample"}])
+    set_state(store, "SRR0000009", "done")
+    out, cc, by = run(cfg, store)
+    with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
+        rows = [r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR0000009"]
+    assert [r["bin"] for r in rows] == ["ns1circ0001"] and rows[0]["organelle_kb"] == "80.0"

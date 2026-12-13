@@ -377,40 +377,56 @@ def _is_circular(cfg: Config, p: Path) -> bool:
 
 
 def stage_qc(ctx: Context, out: Path) -> dict:
+    """The eukaryote check of the nuclear-sized bins (euk_qc run), then the organelle track
+    (euk_qc organelles): closed circles and the bins too small for the check are typed as
+    plastid or mitochondrion and paired with a nuclear bin."""
     cfg = ctx.cfg
     q = cfg.raw["qc"]
     kept = ctx.stage_dir("bin") / "kept_bins"
     min_bp = float(q["min_bin_mb"]) * 1e6
+    org_min_bp = float(q["organelle_min_kb"]) * 1e3
     bins_dir = out / "bins"
     bins_dir.mkdir()
-    candidates = []
+    org_dir = out / "organelle_candidates"
+    candidates, organelle_files = [], []
     for p in list_fasta(kept):
-        if _is_circular(cfg, p):
-            continue
-        if fasta_bp(p) >= min_bp:
+        circ = _is_circular(cfg, p)
+        bp = None if circ else fasta_bp(p)
+        if not circ and bp >= min_bp:
             shutil.copy2(p, bins_dir / p.name)
             candidates.append(p.name)
+        elif q["organelles"] and (circ or bp >= org_min_bp):
+            org_dir.mkdir(exist_ok=True)
+            shutil.copy2(p, org_dir / p.name)
+            organelle_files.append(p.name)
     result = {"candidates": len(candidates), "tiers": {}, "pass": []}
+    if organelle_files:
+        result["organelle_candidates"] = len(organelle_files)
     if not candidates:
         log.info("%s: no bins of %.1f Mb or more; nothing for the eukaryote check", ctx.job.name, q["min_bin_mb"])
-        return result
+        if not organelle_files:
+            return result
 
+    # One query for DIAMOND and Tiara: the nuclear candidates and the organelle candidates.
+    # euk_qc reads only the hits of the contigs it is given, so each run sees its own.
     query = out / "candidates.fa"
     with open(query, "wb") as dst:
-        for name in candidates:
-            src = bins_dir / name
-            opener = gzip.open if name.endswith(".gz") else open
-            with opener(src, "rb") as fh:
-                shutil.copyfileobj(fh, dst)
-            dst.write(b"\n")
+        for folder, names in ((bins_dir, candidates), (org_dir, organelle_files)):
+            for name in names:
+                src = folder / name
+                opener = gzip.open if name.endswith(".gz") else open
+                with opener(src, "rb") as fh:
+                    shutil.copyfileobj(fh, dst)
+                dst.write(b"\n")
 
     args = []
     hosts = host_names(cfg, ctx.job)
     if hosts:
         h = cfg.raw["host"]
         screen = out / "host_screen.tsv"
-        cmd = ([cfg.tool("python"), "-m", "host_filter", "screen", "--contigs", str(bins_dir),
-                "--sketch"] + [str(h["sketches"][n]) for n in hosts]
+        dirs = [str(d) for d, names in ((bins_dir, candidates), (org_dir, organelle_files)) if names]
+        cmd = ([cfg.tool("python"), "-m", "host_filter", "screen", "--contigs"] + dirs +
+               ["--sketch"] + [str(h["sketches"][n]) for n in hosts]
                + ["--out", str(screen), "--threads", str(ctx.threads),
                   "--min-containment", str(h["min_containment"]), "--min-hits", str(h["min_hits"])])
         res = ctx.run("qc", cmd)
@@ -419,54 +435,94 @@ def stage_qc(ctx: Context, out: Path) -> dict:
                  "--host-kmer-min-containment", str(h["min_containment"]),
                  "--host-kmer-min-hits", str(h["min_hits"])]
         result["host_genomes"] = hosts
-        host_rows = [r for r in read_tsv(screen) if r.get("call") == "host"]
+        org_names = {bin_name(Path(n)) for n in organelle_files}
+        host_rows = [r for r in read_tsv(screen) if r.get("call") == "host"
+                     and r.get("bin") not in org_names]
         result["host_contigs"] = len(host_rows)
         result["host_mb"] = round(sum(int(r.get("length") or 0) for r in host_rows) / 1e6, 2)
+    evidence = []                       # what both euk_qc runs read
     if q["diamond_db"]:
         dtsv = out / "diamond.tsv"
         res = ctx.run("qc", cfg.command("diamond", query=query, diamond_db=q["diamond_db"], out=dtsv,
                                         threads=ctx.threads))
         ctx.check("qc", res, "DIAMOND")
-        args += ["--diamond", str(dtsv)]
+        evidence += ["--diamond", str(dtsv)]
     else:
         log.warning("%s: no [qc] diamond_db set; host and contamination checks will be weak", ctx.job.name)
-    for name, flag in (("tiara", "--tiara"), ("markers", "--markers"), ("rrna", "--rrna")):
-        if cfg.has_command(name):
-            dst = out / f"{name}.out"
-            res = ctx.run("qc", cfg.command(name, query=query, out=dst, threads=ctx.threads,
-                                            bins_dir=bins_dir, out_dir=out))
-            ctx.check("qc", res, name)
-            if not dst.exists():
-                raise StageError(f"commands.{name} must write its result to {{out}} ({dst})")
-            args += [flag, str(dst)]
-    if cfg.has_command("markers"):
-        fmt = q["markers_format"]
-        if fmt == "generic" and (out / "markers.out" / "lineages.tsv").is_file():
-            # euk_qc scan-markers writes BUSCO-style tables; read as generic they would
-            # silently score nothing (an older pilot.toml may still say generic).
-            log.warning("%s: [qc] markers_format is 'generic' but the markers command is euk_qc "
-                        "scan-markers; reading its tables as 'busco'", ctx.job.name)
-            fmt = "busco"
-        args += ["--markers-format", fmt]
-        if q["marker_list"]:
-            args += ["--marker-list", q["marker_list"]]
+    if cfg.has_command("tiara"):
+        dst = out / "tiara.out"
+        res = ctx.run("qc", cfg.command("tiara", query=query, out=dst, threads=ctx.threads,
+                                        bins_dir=bins_dir, out_dir=out))
+        ctx.check("qc", res, "tiara")
+        if not dst.exists():
+            raise StageError(f"commands.tiara must write its result to {{out}} ({dst})")
+        evidence += ["--tiara", str(dst)]
     for key, flag in (("taxdump", "--taxdump"), ("lineages", "--lineages"),
                       ("organelle_subjects", "--organelle-subjects"), ("euk_qc_config", "--config")):
         if q[key]:
-            args += [flag, str(q[key])]
-    args += [str(a) for a in q["extra_args"]]
+            evidence += [flag, str(q[key])]
+    evidence += args
+
     qc_out = out / "euk_qc"
-    cmd = [cfg.tool("python"), "-m", "euk_qc", "run", "--bins", str(bins_dir), "--out", str(qc_out)] + args
-    res = ctx.run("qc", cmd)
-    ctx.check("qc", res, "euk_qc")
-    rows = read_tsv(qc_out / "summary.tsv")
-    tiers: dict[str, int] = {}
-    for row in rows:
-        tiers[row.get("tier", "?")] = tiers.get(row.get("tier", "?"), 0) + 1
-    passing = [row["bin"] for row in rows if row.get("tier") in q["place_tiers"]]
+    if candidates:
+        args = list(evidence)
+        for name, flag in (("markers", "--markers"), ("rrna", "--rrna")):
+            if cfg.has_command(name):
+                dst = out / f"{name}.out"
+                res = ctx.run("qc", cfg.command(name, query=query, out=dst, threads=ctx.threads,
+                                                bins_dir=bins_dir, out_dir=out))
+                ctx.check("qc", res, name)
+                if not dst.exists():
+                    raise StageError(f"commands.{name} must write its result to {{out}} ({dst})")
+                args += [flag, str(dst)]
+        if cfg.has_command("markers"):
+            fmt = q["markers_format"]
+            if fmt == "generic" and (out / "markers.out" / "lineages.tsv").is_file():
+                # euk_qc scan-markers writes BUSCO-style tables; read as generic they would
+                # silently score nothing (an older pilot.toml may still say generic).
+                log.warning("%s: [qc] markers_format is 'generic' but the markers command is euk_qc "
+                            "scan-markers; reading its tables as 'busco'", ctx.job.name)
+                fmt = "busco"
+            args += ["--markers-format", fmt]
+            if q["marker_list"]:
+                args += ["--marker-list", q["marker_list"]]
+        args += [str(a) for a in q["extra_args"]]
+        cmd = [cfg.tool("python"), "-m", "euk_qc", "run", "--bins", str(bins_dir), "--out", str(qc_out)] + args
+        res = ctx.run("qc", cmd)
+        ctx.check("qc", res, "euk_qc")
+        rows = read_tsv(qc_out / "summary.tsv")
+        tiers: dict[str, int] = {}
+        for row in rows:
+            tiers[row.get("tier", "?")] = tiers.get(row.get("tier", "?"), 0) + 1
+        passing = [row["bin"] for row in rows if row.get("tier") in q["place_tiers"]]
+        result.update(tiers=tiers, **{"pass": passing})
+
+    if organelle_files:
+        org_out = out / "organelles"
+        cmd = [cfg.tool("python"), "-m", "euk_qc", "organelles", "--seqs", str(org_dir), "--out", str(org_out),
+               "--circular-glob", cfg.raw["place"]["circular_glob"]] + evidence
+        if (qc_out / "summary.tsv").is_file():
+            cmd += ["--bins-summary", str(qc_out / "summary.tsv")]
+        res = ctx.run("qc", cmd)
+        ctx.check("qc", res, "euk_qc organelles")
+        org_rows = read_tsv(org_out / "organelles.tsv")
+        counts: dict[str, int] = {}
+        for r in org_rows:
+            if r.get("category") in ORGANELLE_TYPES:
+                counts[r["category"]] = counts.get(r["category"], 0) + 1
+        result["organelles"] = counts
+        result["organelles_paired"] = sum(1 for r in org_rows if r.get("paired_bin"))
     query.unlink()  # a copy of the bins; no need to keep it
-    result.update(tiers=tiers, **{"pass": passing})
     return result
+
+
+ORGANELLE_TYPES = ("plastid", "mitochondrion", "organelle_untyped")
+
+
+def organelle_files(qc_dir: Path) -> set[str]:
+    """Names of the small bins and circles the organelle track typed as an organelle."""
+    return {r["file"] for r in read_tsv(qc_dir / "organelles" / "organelles.tsv")
+            if r.get("file") and r.get("category") in ORGANELLE_TYPES}
 
 
 def read_tsv(path: Path) -> list[dict]:
@@ -512,6 +568,7 @@ def _place_markers(ctx: Context, out: Path) -> dict:
     except OSError:
         pass
     want = {b for b, row in qc_state.items() if row.get("tier") in cfg.raw["qc"]["place_tiers"]}
+    want |= organelle_files(qc_dir)     # linear organelle bins too, so their rbcL / plastid 16S are named
     inp = out / "input"
     inp.mkdir()
     n = 0
@@ -635,7 +692,8 @@ def stage_archive(ctx: Context, out: Path, stamps: dict | None = None) -> dict:
             shutil.copy2(src, out / "bins" / name)
     q = ctx.stage_dir("qc")
     if q.is_dir():
-        shutil.copytree(q, out / "qc", ignore=shutil.ignore_patterns("bins", "candidates.fa"))
+        shutil.copytree(q, out / "qc", ignore=shutil.ignore_patterns("bins", "candidates.fa",
+                                                                      "organelle_candidates"))
     pl = ctx.stage_dir("place")
     if (pl / "markers").is_dir():
         # markers/work holds a full copy of every placed bin and its BLAST database: as big as

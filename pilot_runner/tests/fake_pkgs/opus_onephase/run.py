@@ -42,6 +42,8 @@ if extra:  # real marker sequences for an end-to-end placement check
         fh.write(Path(extra).read_text())
 (kb / "bin.2.fa").write_text(">c3 depth=12\n" + "ACGT" * 900 + "\n")
 (kb / "bin.3.fa").write_text(">c4\n" + "AC" * 50 + "\n")
+if os.environ.get("FAKE_MITO_BIN"):  # a linear organelle bin, too small for the eukaryote check
+    (kb / "bin.mito.fa").write_text(">c6 depth=900\n" + "GATC" * 500 + "\n")
 (kb / "ns1circ0001.fa").write_text(">c5 circular=true\n" + "ATAT" * 400 + "\n")
 (out / "unified_manifest.json").write_text("{}")
 (out / "unbinned_shards").mkdir(exist_ok=True)

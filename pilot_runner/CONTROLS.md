@@ -69,8 +69,8 @@ Checks on every control:
 | 18S novelty call | known species | new species, or no call | new genus or deeper |
 | Not a novelty candidate | | | the bin is a novelty candidate |
 | Plastid marker, plastid novelty | genus, known species | anything else (advisory only) | |
-| Plastid recovered | in the bin within ±15%, or a closed circle named as the genus (circle length is not measured) | missing or the wrong size | |
-| Mitochondrion recovered | in the bin within ±25% | missing or the wrong size | |
+| Plastid recovered | in the bin plus what the organelle track paired with it, within ±15%; or else an unpaired circle named as the genus (within ±15% when its length is known) | missing or the wrong size | |
+| Mitochondrion recovered | in the bin plus what the organelle track paired with it, within ±25% | missing or the wrong size | |
 | Other novelty candidates in the sample | listed for a look (INFO), never a failure | | |
 
 A control is **FAIL** if any check fails, **WARN** if any warns, **PASS** otherwise, and **NOT_RUN** until its job finishes. The batch is FAIL if any control failed, otherwise PASS (with warnings, if any), counting only the controls that finished. A failed job is a failed control.
@@ -85,7 +85,7 @@ The values are in `src/pilot_runner/controls.py`. To change one without editing 
 - **Genome sizes** come from the reference assemblies. The ranges allow for repeats the assembler collapses (smaller) and for leftover bacterial or organelle contigs (larger).
 - ***Phaeodactylum* is diploid.** Heterozygous regions can assemble twice, so a contamination or size warning on this control alone may be ploidy rather than contamination. Check `needs_review` and euk_qc's haplotig-like duplication before treating it as a problem.
 - **Nannochloropsis has two genus names.** *N. gaditana* is now *Microchloropsis gaditana*, and the two genera's 18S are identical, so the 18S name may stop above genus (the report sees it at class level, Eustigmatophyceae). The report accepts both genera, and the plastid 16S names the species. The aquaculture tank may hold *N. oceanica* rather than *N. gaditana*; only the genus is checked.
-- **Organelle sizes** are the published plastid and mitochondrial genomes (*N. gaditana* strains vary, 115 to 118 kb and 38 to 42 kb). The plastid often comes out as its own closed circle rather than in the nuclear bin; a circle named as the genus also passes, though its length is not measured. A mitochondrion must be in the bin. These checks only warn.
+- **Organelle sizes** are the published plastid and mitochondrial genomes (*N. gaditana* strains vary, 115 to 118 kb and 38 to 42 kb). The plastid often comes out as its own closed circle rather than in the nuclear bin, and the mitochondrion as a small bin of its own; the organelle track (`qc\organelles\`) pairs these with the nuclear bin and their length counts. An unpaired circle named as the genus also passes for the plastid. These checks only warn.
 
 ### What the novelty check does and does not test
 
@@ -105,7 +105,7 @@ The controls test only the easy direction. They cannot test whether a real new g
 | Contamination high, nuclear size large | Two organisms in one bin, or bacteria left in | Check `removed_pct` and `needs_review` for the bin |
 | 18S names another genus | Wrong reference set, or a second alga dominates | Check `nuclear_best_ref` in `pilot_bins.tsv` |
 | 18S novelty call new genus or deeper, or a novelty candidate | References without that genus, or old cut-offs | Check the cut-offs table in the report and that `[place] refs` was built from the full PR2 |
-| Plastid or mitochondrion missing (warning) | Organelle reads filtered, or the organelle left in another bin | Look for `ns1circ*` circles in the job's rows; not a reason to stop the pilot |
+| Plastid or mitochondrion missing (warning) | Organelle reads filtered, or the organelle left in another bin | Look at `qc\organelles\organelles.tsv`: the organelle may be there but unpaired (see `pair_basis`), or untyped because `organelle_subjects` is not set; not a reason to stop the pilot |
 
 After a fix, `python -m pilot_runner reset --config pilot.toml <run> --from <step>` and run again; `controls` then reads the new results.
 
