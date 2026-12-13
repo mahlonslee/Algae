@@ -133,12 +133,13 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
     assert build["assemblies"] == 9
 
     # taxon map: assembly taxids, organelle names, EukProt names
-    tmap = {}
+    tmap, accs = {}, set()
     with gzip.open(out / "_cache" / "algae_ref.taxonmap.tsv.gz", "rt") as fh:
         next(fh)
         for line in fh:
             acc, accv, taxid, _ = line.rstrip("\n").split("\t")
-            assert accv not in tmap
+            assert accv not in tmap and acc not in accs     # DIAMOND: "Duplicate keys"
+            accs.add(acc)
             tmap[accv] = int(taxid)
     coral = truth["proteins"]["GCF_013753865.1"]          # the fallback candidate's proteins
     assert all(tmap[k] == 45264 for k in coral)
@@ -159,6 +160,7 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
     assert "GCF_000859985.2" not in _plan(out)
     assert tmap["YP_000000201.1"] == 10298 and tmap["YP_000000202.1"] == 181082
     assert tmap["YP_000000203.1"] == 10239
+    assert "YP_000000101.2" not in tmap and build["duplicate_accessions_skipped"] >= 1
 
     osub = (out / "organelle_subjects.tsv").read_text().splitlines()
     kinds = dict(l.split("\t") for l in osub if not l.startswith("#"))
