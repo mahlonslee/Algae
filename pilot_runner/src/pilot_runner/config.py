@@ -284,10 +284,11 @@ def validate(cfg: Config) -> None:
         unknown = [x for x in names if x not in h["sketches"]]
         if unknown:
             raise ConfigError(f"{where}: no sketch for host(s) {unknown}; add them to [host.sketches]")
-    if not 0 < float(h["min_containment"]) <= 1:
-        raise ConfigError("[host] min_containment must be above 0 and at most 1")
-    if int(h["min_hits"]) < 1:
-        raise ConfigError("[host] min_hits must be 1 or more")
+    mc, mh = h["min_containment"], h["min_hits"]
+    if isinstance(mc, bool) or not isinstance(mc, (int, float)) or not 0 < mc <= 1:
+        raise ConfigError("[host] min_containment must be a number above 0 and at most 1")
+    if isinstance(mh, bool) or not isinstance(mh, int) or mh < 1:
+        raise ConfigError("[host] min_hits must be a whole number, 1 or more")
     seen = set()
     for co in cfg.raw["coassembly"]:
         if not isinstance(co, dict) or not co.get("name") or not co.get("runs"):

@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .sketch import Sketch, hash_sequence, read_fasta_bytes
+from .sketch import Sketch, hash_sequence, pool_size, read_fasta_bytes
 
 DEFAULT_MIN_CONTAINMENT = 0.3
 DEFAULT_MIN_HITS = 3
@@ -107,6 +107,7 @@ def screen(files, sketches: list[Sketch], *, threads: int = 1,
     per_contig: dict[str, list[int]] = {}
 
     tasks = _groups(files, k, limit, info)
+    threads = pool_size(threads)
     if threads > 1:
         import multiprocessing as mp
         from itertools import islice
@@ -132,7 +133,7 @@ def screen(files, sketches: list[Sketch], *, threads: int = 1,
     for cid, (b, length) in info.items():
         vals = per_contig.get(cid, [])
         r = ContigResult(cid, b, length)
-        best = None
+        best = None             # ((qualifies, containment, hits), name, sampled, hits, containment)
         parts = []
         for s, hits in hits_by_host:
             lim = s.limit
@@ -145,17 +146,20 @@ def screen(files, sketches: list[Sketch], *, threads: int = 1,
             cont = hit / sampled if sampled else None
             if hit:
                 parts.append(f"{s.name}:{hit}/{sampled}")
-            key = (cont if cont is not None else -1.0, hit)
+            # a host that passes the thresholds always beats one that does not: with sketches
+            # at different scales, a coarse sketch can show 2/2 while a fine one shows 17/28
+            ok = bool(sampled) and hit >= min_hits and cont >= min_containment
+            key = (ok, cont if cont is not None else -1.0, hit)
             if best is None or key > best[0]:
                 best = (key, s.name, sampled, hit, cont)
         _, name, sampled, hit, cont = best
         r.sampled, r.host_hits, r.containment = sampled, hit, cont
         r.host = name if hit else ""
         r.all_hosts = ",".join(parts)
-        if not sampled:
-            r.call = "unassessed"
-        elif hit >= min_hits and cont >= min_containment:
+        if best[0][0]:
             r.call = "host"
+        elif not sampled:
+            r.call = "unassessed"
         else:
             r.call = "clean"
         results.append(r)

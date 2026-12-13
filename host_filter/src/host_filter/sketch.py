@@ -41,6 +41,12 @@ _UPPER = bytes.maketrans(b"acgtn", b"ACGTN")
 CHUNK_BP = 4_000_000
 
 
+def pool_size(threads: int) -> int:
+    """Windows' multiprocessing pool waits on at most 63 handles: stay under it."""
+    threads = max(1, int(threads))
+    return min(threads, 60) if sys.platform == "win32" else threads
+
+
 def threshold(scaled: int) -> int:
     """Kept k-mers have CRC-32 below this."""
     if scaled < 1:
@@ -205,6 +211,7 @@ def build(paths, name: str, *, k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED,
 
     t0 = time.time()
     found: set[int] = set()
+    threads = pool_size(threads)
     if threads > 1:
         # Submit a few chunks per worker at a time: Pool.imap would read the
         # whole genome into its task queue at once.

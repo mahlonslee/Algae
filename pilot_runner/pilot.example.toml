@@ -76,7 +76,7 @@ place_tiers = ["HQ", "MQ", "LQ", "unscored"]
 # [host.sketches] empty to skip the screen (host DNA is then caught only by protein votes).
 default = []              # screened in every job once its sketch exists, e.g. ["human"]
 min_containment = 0.3     # share of a contig's sampled 21-mers in one host genome
-min_hits = 3
+min_hits = 3              # these two override host_kmer_* in euk_qc_config
 
 [host.sketches]
 # human = 'D:\Algae_Data\db\host\human.hsk'              # ADJUST

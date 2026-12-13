@@ -212,3 +212,38 @@ def test_cli_errors(tmp_path, contigs, capsys):
     assert "not a host sketch" in capsys.readouterr().err
     assert main(["screen", "--contigs", str(tmp_path / "missing.fa"), "--sketch", str(tmp_path / "bad.hsk"),
                  "--out", str(tmp_path / "o.tsv")]) == 2
+
+
+def test_qualifying_host_beats_a_coarse_sketch_with_a_tiny_sample(tmp_path, host_genome):
+    # the same genome sketched coarsely (A) and finely (B): A can show 2/2 on a short contig,
+    # which must not hide B's qualifying 17/28
+    coarse = build([write_fasta(tmp_path / "a.fa", [("a", host_genome)])], "A", scaled=1000)
+    fine = build([write_fasta(tmp_path / "b.fa", [("b", host_genome)])], "B", scaled=100)
+    recs, i = [], 0
+    for start in range(0, 590_000, 3_000):
+        recs.append((f"c{i}", mutate(host_genome[start:start + 3_000], 0.02, i)))
+        i += 1
+    f = write_fasta(tmp_path / "bin.fa", recs)
+    alone = {r.contig: r for r in screen([f], [fine])}
+    both = {r.contig: r for r in screen([f], [coarse, fine])}
+    for cid, r in alone.items():
+        if r.call == "host":
+            assert both[cid].call == "host", (cid, both[cid])
+    assert sum(r.call == "host" for r in alone.values()) > 100
+
+
+def test_clean_dir_never_overwrites_inputs(tmp_path, contigs, host_fasta, capsys):
+    root, bin1, _ = contigs
+    hsk = tmp_path / "c.hsk"
+    assert main(["build", "--fasta", str(host_fasta), "--name", "c", "--out", str(hsk)]) == 0
+    before = bin1.read_bytes()
+    assert main(["screen", "--contigs", str(bin1), "--sketch", str(hsk), "--out", str(tmp_path / "o.tsv"),
+                 "--clean-dir", str(root)]) == 2
+    assert "choose another folder" in capsys.readouterr().err
+    assert bin1.read_bytes() == before
+    other = tmp_path / "other"
+    other.mkdir()
+    write_fasta(other / "bin.1.fa", [("x1", rand_seq(2000, 1))])
+    assert main(["screen", "--contigs", str(bin1), str(other / "bin.1.fa"), "--sketch", str(hsk),
+                 "--out", str(tmp_path / "o.tsv"), "--clean-dir", str(tmp_path / "clean")]) == 2
+    assert "would both be written" in capsys.readouterr().err

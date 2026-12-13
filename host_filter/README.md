@@ -9,7 +9,7 @@ Pure Python standard library (3.9 or newer), so it runs on native Windows like t
 ## How it works
 
 1. **`build`** reads a host reference genome once and keeps a fixed 1-in-100 sample of its 21-letter words (k-mers), chosen by hash so that the same word is always kept or always skipped in every sequence (FracMinHash). Both strands count. Simple repeats such as `ATATAT` or `CAGCAG` are never kept, because unrelated genomes share them. The sample is saved as a `.hsk` sketch file.
-2. **`screen`** samples each contig the same way and counts how many of its sampled words are in each host sketch. That share is the contig's containment in the host genome. A contig is **host** when at least 30% of its sampled words (and at least 3) come from one host.
+2. **`screen`** samples each contig the same way and counts how many of its sampled words are in each host sketch. That share is the contig's containment in the host genome. A contig is **host** when at least 30% of its sampled words (and at least 3) come from one host. When several hosts are screened, a host that passes both thresholds is always reported over one that does not, even if a coarse sketch shows a higher share on a tiny sample.
 3. **`euk_qc --host-screen`** reads the screen's table and classifies those contigs as host before anything else, including the organelle rules. They go to `<bin>.removed.fa`, count towards the bin-level host veto (a bin that is half host or more is rejected), and are reported as `removed_host_kmer_bp`.
 
 Containment falls steeply with sequence divergence. At k = 21, a contig at 99% identity to the reference keeps about 80% of its words, at 97% about 53%, at 95% about 34% and at 90% about 11%. So this screen catches the host species itself, or a very close relative. A host from a different genus than the reference is left to the protein votes, which still catch its genes. The screen therefore works best when the sample's host species has a reference genome, and a sample can be screened against several hosts at once.
@@ -32,13 +32,13 @@ python -m host_filter screen --contigs bins\ --sketch human.hsk acropora.hsk --o
 python -m euk_qc run --bins bins\ --out qc_out --host-screen host_screen.tsv ...
 ```
 
-`screen` options: `--min-containment` (default 0.3), `--min-hits` (default 3), and `--clean-dir DIR`, which writes each input file without its host contigs (headers kept whole, so `depth=` survives) plus `<name>.host.fa`. That makes it usable on its own, for example on an assembly before an outside binner.
+`screen` options: `--min-containment` (default 0.3), `--min-hits` (default 3), and `--clean-dir DIR`, which writes each input file without its host contigs (headers kept whole, so `depth=` survives) plus `<name>.host.fa`. It refuses a folder that holds the inputs, and two inputs with the same file name. That makes it usable on its own, for example on an assembly before an outside binner.
 
 `screen` writes two tables:
 
 | File | Columns |
 |---|---|
-| `host_screen.tsv` | `contig`, `bin` (input file name), `length`, `sampled` (sampled words at the best host's scale), `host_hits`, `containment`, `host` (best host), `call` (`host`, `clean`, or `unassessed` when none of the contig's words was sampled, which happens only to pieces of a few hundred bp), `all_hosts` (`name:hits/sampled` for every host with a hit) |
+| `host_screen.tsv` | `contig`, `bin` (input file name), `length`, `sampled` (sampled words at the best host's scale), `host_hits`, `containment`, `host` (best host), `call` (`host`, `clean`, or `unassessed` when none of the contig's words was sampled: pieces of a few hundred bp at scale 100, but about one 2 kb contig in eight against a scale-1000 sketch alone), `all_hosts` (`name:hits/sampled` for every host with a hit) |
 | `host_screen.bins.tsv` | Per input file: `contigs`, `bp`, `host_contigs`, `host_bp`, `host_fraction`, `top_host` |
 
 In the pilot runner this all happens inside the `qc` step once `[host]` is set in `pilot.toml` (see `pilot_runner/README.md`).
@@ -75,7 +75,7 @@ cd host_filter
 python -m pytest
 ```
 
-15 tests, about 5 seconds, on synthetic genomes with known truth: sketch format round trip, strand and letter case independence, N splits, simple repeats left out, parallel build equal to single-thread build with chunk cuts inside sequences, gzipped references and `--exclude`, bad and truncated sketch files; host contigs at 100%, 99% and 97% identity found and at 90% not, reverse strand, 1 kb host pieces, contigs with N runs, algal contigs with zero hits, a 70/30 alga-host chimera, two hosts at different scales, mixed k and duplicate contig ids refused, parallel screen equal to single-thread; the command line including `--clean-dir`; and one run of the screen feeding the real `euk_qc`, where a coral repeat contig and the coral mitochondrion are removed and the alga is kept. CI runs them on Windows and Linux.
+17 tests, about 6 seconds, on synthetic genomes with known truth: sketch format round trip, strand and letter case independence, N splits, simple repeats left out, parallel build equal to single-thread build with chunk cuts inside sequences, gzipped references and `--exclude`, bad and truncated sketch files; host contigs at 100%, 99% and 97% identity found and at 90% not, reverse strand, 1 kb host pieces, contigs with N runs, algal contigs with zero hits, a 70/30 alga-host chimera, two hosts at different scales (including a coarse sketch that must not hide a qualifying fine one), mixed k and duplicate contig ids refused, parallel screen equal to single-thread; the command line including `--clean-dir` and its refusal to overwrite inputs; and one run of the screen feeding the real `euk_qc`, where a coral repeat contig and the coral mitochondrion are removed and the alga is kept. CI runs them on Windows and Linux.
 
 ## Not validated yet
 

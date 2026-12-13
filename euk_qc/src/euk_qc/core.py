@@ -75,7 +75,8 @@ def classify_contigs(contigs, tiara, votes, depths, circular_ids, params: Params
         t = call.tiara.first if call.tiara else ""
         d = _domain(call.vote, params)
         return (t not in ("organelle", "bacteria", "archaea", "prokarya") and d not in ("Bacteria", "Archaea")
-                and not _host_kmer_match(call, params))
+                and not (_host_kmer_match(call, params)
+                         and not (params.host_kmer_algal_guard and _votes_algal(call.vote, params))))
     nuclear_depth = weighted_median((k.depth, k.contig.length) for k in calls if provisional(k))
     if nuclear_depth is None:
         nuclear_depth = weighted_median((k.depth, k.contig.length) for k in calls)

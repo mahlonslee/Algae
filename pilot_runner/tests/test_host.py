@@ -82,6 +82,9 @@ def test_host_names_by_habitat_and_coassembly(tmp):
     ({"sketches": {"human": ""}}, "must map each host name"),
     ({"sketches": {"human": "h.hsk"}, "by_habitat": {"reef": "human"}}, "must be a list"),
     ({"min_containment": 0}, "min_containment"),
+    ({"min_containment": True}, "min_containment"),
+    ({"min_hits": 2.5}, "min_hits"),
+    ({"min_hits": "3"}, "min_hits"),
     ({"bogus": 1}, "unknown setting"),
 ])
 def test_host_config_errors(tmp, host, msg):

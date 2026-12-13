@@ -171,8 +171,8 @@ def cmd_run(args) -> int:
     rrna = _merge(read_rrna, args.rrna)
     try:
         host_screen = _merge(read_host_screen, args.host_screen)
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        print(f"--host-screen: {exc}", file=sys.stderr)
         return 2
     circular = set()
     for f in args.circular:

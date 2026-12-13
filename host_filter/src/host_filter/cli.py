@@ -115,10 +115,19 @@ def cmd_screen(args) -> int:
     if args.clean_dir:
         cd = Path(args.clean_dir)
         cd.mkdir(parents=True, exist_ok=True)
+        targets = {}
+        for f in files:
+            name = f.name[:-3] if f.name.lower().endswith(".gz") else f.name
+            if cd.resolve() == f.parent.resolve():
+                raise ValueError(f"--clean-dir {cd} holds the input {f.name}; choose another folder")
+            if name in targets:
+                raise ValueError(f"{targets[name]} and {f} would both be written to {cd / name}")
+            targets[name] = f
         for f in files:
             name = f.name[:-3] if f.name.lower().endswith(".gz") else f.name
             stem = name.rsplit(".", 1)[0]
-            with open(cd / name, "wb") as keep, open(cd / f"{stem}.host.fa", "wb") as drop:
+            keep_tmp, drop_tmp = cd / (name + ".tmp"), cd / f"{stem}.host.fa.tmp"
+            with open(keep_tmp, "wb") as keep, open(drop_tmp, "wb") as drop:
                 wrote_drop = False
                 for cid, header, seq in read_fasta_records(f):
                     dst = drop if cid in host else keep
@@ -126,8 +135,11 @@ def cmd_screen(args) -> int:
                     dst.write(b">" + header + b"\n")
                     for j in range(0, len(seq), 80):
                         dst.write(seq[j:j + 80] + b"\n")
-            if not wrote_drop:
-                (cd / f"{stem}.host.fa").unlink()
+            keep_tmp.replace(cd / name)
+            if wrote_drop:
+                drop_tmp.replace(cd / f"{stem}.host.fa")
+            else:
+                drop_tmp.unlink()
     return 0
 
 
@@ -139,7 +151,7 @@ def main(argv=None) -> int:
         if args.cmd == "info":
             return cmd_info(args)
         return cmd_screen(args)
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, OSError) as exc:
         print(f"host_filter: {exc}", file=sys.stderr)
         return 2
 
