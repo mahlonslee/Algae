@@ -289,6 +289,29 @@ def cmd_controls(cfg: Config, a) -> int:
     return {"PASS": 0, "WARN": 0, "FAIL": 1, "NO_CONTROLS": 5}.get(cc["verdict"], 3)
 
 
+def cmd_sightings(cfg: Config, a) -> int:
+    """Write the sightings log of finished jobs from their archived results (jobs archived before
+    the log existed, or again with --redo), then gather pilot_sightings.tsv."""
+    from .sightings import write_all, write_job
+    jobs, sel = _jobs(cfg, a)
+    out = a.out or cfg.raw["report"]["out"]
+    out_dir = Path(os.path.expandvars(os.path.expanduser(str(out)))) if out else cfg.data / "report"
+    done = 0
+    for job in sel:
+        arch = cfg.results_dir / job.name
+        if not (arch / "bins").is_dir():
+            continue
+        if (arch / "sightings" / "sightings.tsv").is_file() and not a.redo:
+            continue
+        n = write_job(job, arch / "bins", arch / "qc", arch / "sightings", {**cfg.raw["sightings"], "enabled": True})
+        if n is not None:
+            done += 1
+            print(f"{job.name}: {n} sightings")
+    path = write_all(cfg.results_dir, sel, out_dir)
+    print(f"{done} job(s) logged; all sightings: {path}")
+    return 0
+
+
 def cmd_ani(cfg: Config, a) -> int:
     """Run the genome ANI check on finished jobs' archived bins (for jobs that finished
     before [ani] db was set, or again after the catalog grew with --redo)."""
@@ -460,6 +483,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ani", help="genome ANI check for finished jobs that do not have one yet")
     common(p)
     p.add_argument("--redo", action="store_true", help="run it again for jobs that already have a result")
+    p = sub.add_parser("sightings", help="log what finished jobs saw but could not finish (out-of-scope finds)")
+    common(p)
+    p.add_argument("--redo", action="store_true", help="write the log again for jobs that already have one")
+    p.add_argument("--out", help="folder for pilot_sightings.tsv (default [report] out, or <data>/report)")
     common(sub.add_parser("autostart", help="print the Task Scheduler command"), selection=False)
     p = sub.add_parser("import-graphs", help="take graphs assembled on another machine; jobs start at binning")
     common(p)
@@ -483,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
             return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs,
                           until=a.until, export=a.export).run()
         return {"check": cmd_check, "plan": cmd_plan, "status": cmd_status, "reset": cmd_reset,
-                "report": cmd_report, "controls": cmd_controls, "ani": cmd_ani,
+                "report": cmd_report, "controls": cmd_controls, "ani": cmd_ani, "sightings": cmd_sightings,
                 "autostart": cmd_autostart, "import-graphs": cmd_import_graphs}[a.cmd](cfg, a)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)

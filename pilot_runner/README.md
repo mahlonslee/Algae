@@ -62,11 +62,25 @@ python -m pilot_runner reset --config pilot.toml SRR29605924 --from bin # redo a
 python -m pilot_runner reset --config pilot.toml SRR29605924 --skip     # leave a job out
 python -m pilot_runner run --config pilot.toml --retry-failed
 python -m pilot_runner ani --config pilot.toml                          # genome ANI for finished jobs that lack it (--redo: all again)
+python -m pilot_runner sightings --config pilot.toml                    # sightings log for jobs archived before it existed (--redo: all again)
 ```
 
 **Assembling on another machine.** `python -m pilot_runner run --config cloud.toml --until assemble` downloads and assembles each selected job, exports its graph to `<data>\graphs\<job>\` (or `--export DIR`) with a `graph.json` manifest (runs, read cap, timings, peak memory, SHA-256 of every file) and frees the scratch; nothing after assembly runs. On the PC, `python -m pilot_runner import-graphs --config pilot.toml --from DIR` checks each graph against its manifest, refuses one that is incomplete, damaged, made from other runs or under another read cap (`--force` overrides the last, and replaces a graph already made here), copies it to the job's results folder and marks download and assembly done; `run` then starts those jobs at binning. Run it with the runner stopped. [`cloud/`](../cloud/README.md) has the scripts for a rented Linux machine.
 
 To start again automatically after a restart, `python -m pilot_runner autostart --config pilot.toml` prints a one-line `schtasks` command that starts the runner when you log on. It only prints it; nothing is changed until you run that line.
+
+## The sightings log: what a job saw but could not finish
+
+Organisms outside the pipeline's scope (giant genomes such as dinoflagellates, *Euglena* or kelps at low depth, non-algal eukaryotes, algae too incomplete to keep) are written down from outputs the job already has, with no extra tool runs, so the find can be handed to later work or to other groups. When a job is archived, `results\<job>\sightings\sightings.tsv` gets one row per sighting:
+
+| Sighting | What it is |
+|---|---|
+| `parked_shard` | A bin the solver set aside (at least `min_shard_mb`), with its reason; its contigs are kept in `sightings.fa.gz` |
+| `qc_bin` | A checked bin that is not an in-scope algal genome: `alga_incomplete` (below `keep_tiers`), `non_algal_eukaryote`, `eukaryote_undetermined`, `host`, `mostly_not_eukaryote` |
+| `orphan_organelle` | A plastid or mitochondrion with no nuclear bin paired: its genome was most likely too big, shallow or mixed to assemble |
+| `at_ceiling` | A kept bin within 5% of its size ceiling, possibly cut short |
+
+Each row carries size, contigs, N50, depth, tier, lineage, completeness and duplication where known, and two rough estimates: `est_genome_mb` (nuclear bp over completeness) and `gbp_for_20x` (sequencing of this sample that would give the organism 20x). `pilot_sightings.tsv` beside the report gathers all jobs and is refreshed with the report. Settings are in `[sightings]`.
 
 ## Where things go
 

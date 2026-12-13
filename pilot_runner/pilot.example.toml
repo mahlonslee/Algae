@@ -130,6 +130,16 @@ count_tiers = ["HQ", "MQ"]  # tiers counted as genomes in the headline numbers
 out = ''                  # '' = <data>\report
 controls_file = ''        # '' = the expected values in controls.py; or a JSON of overrides (CONTROLS.md)
 
+[sightings]
+# The sightings log (python -m pilot_runner sightings): what each job saw but could not finish,
+# from outputs it already has. Written to <data>\results\<job>\sightings\ when a job is archived,
+# and gathered into pilot_sightings.tsv beside the report.
+enabled = true
+min_shard_mb = 1.0        # solver's parked shards smaller than this are not listed
+min_organelle_kb = 15.0   # plastids and mitochondria without a nuclear bin, smaller than this, are not listed
+keep_tiers = ["HQ", "MQ"] # algal bins in these tiers are in scope, not sightings
+max_fasta_mb = 500.0      # cap on the parked-shard contigs kept per job (sightings.fa.gz)
+
 # Co-assembly sets from the shortlist README. The read cap is shared equally between the runs.
 [[coassembly]]
 name = "PRJNA1233604_hotspring"

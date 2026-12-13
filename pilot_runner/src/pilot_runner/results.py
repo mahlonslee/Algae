@@ -45,6 +45,7 @@ from pathlib import Path
 
 from .config import Config, ConfigError
 from .dashboard import render_dashboard
+from .sightings import write_all as sightings_all
 from .controls import CHECK_COLUMNS, check_controls, genus_names, load_controls
 from .state import STAGES, StateStore, now
 from .system import atomic_write_text
@@ -907,6 +908,7 @@ def write_report(cfg: Config, jobs, store: StateStore, *, thresholds=None, out=N
         files["pilot_dashboard.html"] = render_dashboard(rep)
     except Exception as exc:  # the charts must never cost the report or the controls verdict
         log.warning("report: could not build pilot_dashboard.html (%s); the other report files are written", exc)
+    sightings_all(cfg.results_dir, jobs, out_dir)
     locked = []
     for name, text in files.items():
         try:

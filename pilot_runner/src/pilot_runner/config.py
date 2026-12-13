@@ -138,6 +138,15 @@ DEFAULTS: dict = {
         "after_each_job": True,       # refresh the report with pilot_summary.tsv
         "controls_file": "",          # JSON overriding the positive controls' expected values (controls.py)
     },
+    "sightings": {
+        # What a job saw but could not finish (sightings.py): parked shards, non-algal or incomplete
+        # eukaryotes, organelles without a nuclear bin, bins at their size ceiling.
+        "enabled": True,
+        "min_shard_mb": 1.0,          # parked shards smaller than this are not listed
+        "min_organelle_kb": 15.0,     # unpaired organelles smaller than this are not listed
+        "keep_tiers": ["HQ", "MQ"],   # algal bins in these tiers are in scope, not sightings
+        "max_fasta_mb": 500.0,        # cap on the parked-shard contigs kept per job (sightings.fa.gz)
+    },
     "coassembly": [],                 # [{name = "...", runs = ["SRR...", ...]}]
 }
 

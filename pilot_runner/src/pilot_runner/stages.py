@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
+from .sightings import write_job as write_sightings
 from .jobs import Job, Run, host_names
 from .system import (RunResult, Stopped, available_ram_gb, free_gb, network_up, remove_tree,
                      run_tool)
@@ -659,7 +660,7 @@ def _top_level(*names):
     return ignore
 
 
-_BIN_KEEP = ("kept_bins", "unified_manifest.json", "readout_ledger.json", "contigs.paths.tsv")
+_BIN_KEEP = ("kept_bins", "unified_manifest.json", "readout_ledger.json", "contigs.paths.tsv", "parked.paths.tsv")
 
 
 ARCHIVE_STAMPS = "archived_from.json"
@@ -714,8 +715,13 @@ def stage_archive(ctx: Context, out: Path, stamps: dict | None = None) -> dict:
         # Redone from bin, qc or place without the graph in scratch: the archived graph is still
         # the current one. Copy it over (not move) so a failed archive leaves the old one whole.
         shutil.copytree(old / "graph", out / "graph")
+    n = write_sightings(ctx.job, out / "bins", out / "qc", out / "sightings",
+                        cfg.raw["sightings"], shards_dir=b / "unbinned_shards")
     (out / ARCHIVE_STAMPS).write_text(json.dumps(stamps, indent=1), encoding="utf-8")
-    return {"results": str(ctx.stage_dir("archive"))}
+    res = {"results": str(ctx.stage_dir("archive"))}
+    if n is not None:
+        res["sightings"] = n
+    return res
 
 
 STAGE_FUNCS = {
