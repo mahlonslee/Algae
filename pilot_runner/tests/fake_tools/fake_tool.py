@@ -25,13 +25,27 @@ def setting(name):
     return out
 
 
-counter = state / f"{tool}.count"
-n = int(counter.read_text()) + 1 if counter.exists() else 1
-counter.write_text(str(n))
-# One file per call: on Windows, appends from two processes at once (the download thread
-# and the main thread both run tools) can interleave within one shared file.
-(state / "calls").mkdir(exist_ok=True)
-(state / "calls" / f"{time.time_ns():020d}-{os.getpid()}.json").write_text(json.dumps({"tool": tool, "args": args, "n": n}))
+# Several fake tools run at once (download ahead), and on Windows concurrent appends and
+# rewrites can tear, so the counter and the call log are updated under a lock file.
+lock = state / "calls.lock"
+deadline = time.monotonic() + 30
+while True:
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        break
+    except (FileExistsError, PermissionError):
+        if time.monotonic() > deadline:
+            raise
+        time.sleep(0.01)
+try:
+    counter = state / f"{tool}.count"
+    n = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(n))
+    with open(state / "calls.jsonl", "a") as fh:
+        fh.write(json.dumps({"tool": tool, "args": args, "n": n}) + "\n")
+finally:
+    os.close(fd)
+    os.unlink(lock)
 
 if tool in setting("FAKE_SLEEP"):
     time.sleep(setting("FAKE_SLEEP")[tool])

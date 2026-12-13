@@ -19,9 +19,13 @@ def hab(t):
         if re.search(p,t): return k
     return 'other'
 X['habitat']=[hab(t) for t in T]
+# virus stocks grown on lab algal cultures (e.g. PBCV-1 on Chlorella) are not field hosts
+labvir=X.organism.fillna('').str.contains(r'virus|phage',case=False)
+X.loc[labvir,'habitat']='lab_culture'
 # culture / phycosphere of a named alga = positive control, not discovery
-X['culture']=T.str.contains(r'host=(?:phaeodactylum|chlorella|chlamydomonas|nannochloropsis|thalassiosira|emiliania|tetraselmis|dunaliella|haematococcus|scenedesmus|microcystis|euglena|isochrysis|porphyridium|skeletonema|chaetoceros|symbiodinium)|phycosphere|xenic|algal culture|culture',regex=True) | ~X.organism.fillna('').str.contains('metagenome|mixed sample|unidentified')&(X.pool=='MG')
-HP={'bloom':3,'snow_ice':3,'lichen':3,'biocrust':3,'symbiont_host':3,'acid_hot':3,'hypersaline':3,'pond_wastewater':3,'polar_marine':3,'marine_plankton':1.5,'freshwater':2,'soil_sediment':0.5,'other':0}
+X['culture']=T.str.contains(r'host=(?:phaeodactylum|chlorella|chlamydomonas|nannochloropsis|thalassiosira|emiliania|tetraselmis|dunaliella|haematococcus|scenedesmus|microcystis|euglena|isochrysis|porphyridium|skeletonema|chaetoceros|symbiodinium)|phycosphere|xenic|algal culture|aquaculture|\bculture',regex=True) | ~X.organism.fillna('').str.contains('metagenome|mixed sample|unidentified|uncultured',case=False)&(X.pool=='MG')
+HP={'bloom':3,'snow_ice':3,'lichen':3,'biocrust':3,'symbiont_host':3,'acid_hot':3,'hypersaline':3,'pond_wastewater':3,'polar_marine':3,'marine_plankton':1.5,'freshwater':2,'soil_sediment':0.5,'other':0,'lab_culture':0}
+X.loc[labvir,'culture']=True
 X['hab_pri']=X.habitat.map(HP)
 X['nuclear_ok']=X.gsize_mb<=150
 X['score']=np.log2(X.cov10.clip(upper=80)+1)+X.hab_pri+np.where(X.dom>=0.7,1,0)-np.where(X.culture,4,0)-np.where(X.nuclear_ok,0,3)

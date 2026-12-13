@@ -58,10 +58,10 @@ def base_config(tmp: Path) -> dict:
 
 
 def calls(tmp: Path) -> list[dict]:
-    d = tmp / "fake_state" / "calls"
-    if not d.is_dir():
+    p = tmp / "fake_state" / "calls.jsonl"
+    if not p.exists():
         return []
-    return [json.loads(f.read_text()) for f in sorted(d.iterdir())]
+    return [json.loads(l) for l in p.read_text().splitlines()]
 
 
 def write_toml(path: Path, cfg: dict) -> None:

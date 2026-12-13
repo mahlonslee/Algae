@@ -72,6 +72,13 @@ refs = 'D:\Algae_Data\db\marker_refs'                    # ADJUST: built with py
 tool_dir = 'C:\bio\bin'                                  # ADJUST: blastn, makeblastdb, mafft.bat, FastTree.exe
 tree = "fasttree"
 
+[report]
+# The results report (python -m pilot_runner report) is refreshed after every job.
+novelty_thresholds = ''   # '' = algae_markers' own defaults; or the calibrated file, e.g.
+                          # 'C:\LLM Projects\Algae_ID\marker_placement\calibration\thresholds.json'
+count_tiers = ["HQ", "MQ"]  # tiers counted as genomes in the headline numbers
+out = ''                  # '' = <data>\report
+
 # Co-assembly sets from the shortlist README. The read cap is shared equally between the runs.
 [[coassembly]]
 name = "PRJNA1233604_hotspring"
