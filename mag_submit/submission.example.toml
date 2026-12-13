@@ -1,0 +1,41 @@
+# mag_submit settings. Copy to submission.toml and fix the lines marked ADJUST.
+# Every setting has a default (src/mag_submit/config.py); leave out what you do not change.
+# Single quotes keep Windows backslashes as they are.
+
+[paths]
+pilot_config = 'C:\LLM Projects\Algae_ID\pilot_runner\pilot.toml'   # ADJUST: the runner's config
+# out = 'D:\Algae_Data\pilot\submission'      # default: <data>\submission
+# genome_ani_src = 'C:\LLM Projects\Algae_ID\genome_ani\src'       # for dereplication, if genome_ani is not pip-installed
+
+[project]
+isolate_prefix = "ALGMAG"          # isolate names ALGMAG0001, ALGMAG0002, ... kept stable in isolates.tsv
+ncbi_bioproject = ""               # ADJUST once registered: your NCBI BioProject for the MAGs (PRJNA...)
+ena_study = ""                     # ADJUST once registered: your ENA study (PRJEB...)
+title = "Eukaryotic algal genomes reconstructed from public metagenomes"
+third_party = true                 # the reads are other people's public SRA data
+
+[methods]
+assembly_software = "bm-graph"
+assembly_software_version = ""     # ADJUST: the version or commit of the Windows port used
+binning_software = "opus_onephase"
+binning_software_version = ""      # ADJUST
+binning_parameters = "--algae --no-uemb"
+completeness_software = "euk_qc with BUSCO odb12 lineage marker sets"
+
+[select]
+tiers = ["HQ", "MQ"]
+ncbi_min_completeness = 90.0       # NCBI: MAGs at least 90% complete
+ena_min_completeness = 50.0        # ENA: MIMAG medium quality or better
+include_known_species = false      # true: also species that already have a published genome
+include_review = false             # true: also bins the pilot report flags for review
+approve = []                       # e.g. ["SRR29605924:bin.12"]: flagged bins you have looked at and accept
+exclude = []                       # e.g. ["SRR29605852:bin.3"]
+exclude_slices = ["E_positive_control"]
+organelles = true                  # in-bin plastid and mitochondrion contigs go in, labelled
+paired_organelles = false          # also organelles the pilot paired with a bin from outside it
+dereplicate = "biome"              # one MAG per species per habitat; "all" across habitats; "none"
+
+# Your own environment terms for a habitat, used when the source BioSample has none:
+# [habitat_env.acid_hot]
+# env_local_scale = "hot spring [ENVO:00000051]"
+# env_medium = "hot spring water"

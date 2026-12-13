@@ -1,0 +1,25 @@
+name: mag-submit tests
+
+on:
+  push:
+    paths: ["mag_submit/**", "pilot_runner/src/**", "euk_qc/src/**", "genome_ani/src/**", ".github/workflows/mag-submit.yml"]
+  pull_request:
+    paths: ["mag_submit/**", "pilot_runner/src/**", "euk_qc/src/**", "genome_ani/src/**", ".github/workflows/mag-submit.yml"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e "mag_submit[test]"
+      - run: python -m pytest -q
+        working-directory: mag_submit
