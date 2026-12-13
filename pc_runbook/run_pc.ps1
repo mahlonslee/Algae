@@ -103,7 +103,11 @@ function Invoke-Native {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
         & $Exe @ArgList 2>&1 | ForEach-Object {
-            $s = "$_"; Write-Host $s; Add-Content -LiteralPath $Log -Value $s -Encoding UTF8
+            # Windows PowerShell 5.1 wraps each stderr line in an ErrorRecord; show its text, not the type name
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $s = $_.Exception.Message } else { $s = "$_" }
+            if ($s -and $s -ne 'System.Management.Automation.RemoteException') {
+                Write-Host $s; Add-Content -LiteralPath $Log -Value $s -Encoding UTF8
+            }
         }
         $code = $LASTEXITCODE
     } finally {
@@ -121,7 +125,12 @@ function Must {
 
 function GitRun([string]$repo, [string[]]$a) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { $out = & git.exe -C $repo @a 2>&1 | ForEach-Object { "$_" }; $code = $LASTEXITCODE }
+    try {
+        $out = & git.exe -C $repo @a 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+        }
+        $code = $LASTEXITCODE
+    }
     finally { $ErrorActionPreference = $old }
     return @{ code = $code; out = ($out -join "`n").Trim() }
 }
@@ -224,7 +233,8 @@ function Ensure-Pytest([string]$log) {
 function Download([string]$url, [string]$dest, [string]$log) {
     if (Test-Path -LiteralPath $dest) { return }
     New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
-    Must -Exe 'curl.exe' -ArgList @('-fL', '--retry', '5', '-C', '-', '-o', "$dest.part", $url) -Log $log -What "download $url"
+    Say "  downloading $url"
+    Must -Exe 'curl.exe' -ArgList @('-fL', '--no-progress-meter', '--retry', '5', '-C', '-', '-o', "$dest.part", $url) -Log $log -What "download $url"
     Move-Item -LiteralPath "$dest.part" -Destination $dest -Force
 }
 
