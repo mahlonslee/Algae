@@ -26,11 +26,17 @@ from pathlib import Path
 from .config import Config
 from .jobs import Job
 from .report import write_summary
-from .stages import STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb
+from .stages import (STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb,
+                     read_archive_stamps)
 from .state import INPUTS, STAGES, StateStore, now
-from .system import RunnerLock, Stopped, free_gb, prevent_sleep, promote_dir, remove_tree
+from .system import RunnerLock, Stopped, dir_size, free_gb, prevent_sleep, promote_dir, remove_tree
 
 log = logging.getLogger("pilot_runner")
+
+
+def _stamp(stage_state: dict) -> str:
+    """Identifies one run of a step: when it finished, and which attempt it was."""
+    return f"{stage_state.get('finished', '')}#{stage_state.get('attempts', 0)}"
 
 
 class Runner:
@@ -87,12 +93,25 @@ class Runner:
         redo the eukaryote check with a new database) would download and assemble the job
         again just to get back the bins that are already on D:.
         """
-        if self.store.load(job.name)["stages"][stage]["status"] != "done":
+        st = self.store.load(job.name)["stages"][stage]
+        if stage not in self._ARCHIVED or st["status"] != "done" or not st.get("finished"):
             return False
         c = self.ctx(job)
-        src = self.cfg.results_dir / job.name / self._ARCHIVED.get(stage, "")
-        if stage not in self._ARCHIVED or not src.is_dir() or \
-                (stage == "bin" and not (src / "kept_bins").is_dir()):
+        archive = self.cfg.results_dir / job.name
+        src = archive / self._ARCHIVED[stage]
+        if not src.is_dir() or (stage == "bin" and not (src / "kept_bins").is_dir()):
+            return False
+        # Only if the archive holds this step's latest output: after a reset the step may have
+        # run again in scratch since (and that scratch may since have been reclaimed).
+        if read_archive_stamps(archive).get(stage) != _stamp(st):
+            log.info("%s: the archived %s output is older than the last %s run; making it again",
+                     job.name, stage, stage)
+            return False
+        need = dir_size(src) / 1e9
+        keep = float(self.cfg.run["min_free_work_gb"])
+        if free_gb(self.cfg.work) < need + keep:
+            log.info("%s: no room on scratch to restore %s (%.0f GB) from the archive; making it again",
+                     job.name, stage, need)
             return False
         final = c.stage_dir(stage)
         partial = final.with_name(final.name + ".partial")
@@ -143,6 +162,9 @@ class Runner:
             if final.exists() and stage != "archive":  # left over from an earlier, reset attempt
                 remove_tree(final)                     # (archived results are only replaced on success)
             partial.mkdir(parents=True)
+            if stage == "archive":
+                stages_now = self.store.load(job.name)["stages"]
+                kwargs = dict(kwargs, stamps={s: _stamp(stages_now[s]) for s in self._ARCHIVED})
             facts = STAGE_FUNCS[stage](c, partial, **kwargs) or {}
             promote_dir(partial, final)
         except NotEnoughDisk as exc:

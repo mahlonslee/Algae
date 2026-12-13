@@ -508,9 +508,26 @@ def _top_level(*names):
 _BIN_KEEP = ("kept_bins", "unified_manifest.json", "readout_ledger.json", "contigs.paths.tsv")
 
 
-def stage_archive(ctx: Context, out: Path) -> dict:
-    """Copy what is worth keeping from scratch to the data disk."""
+ARCHIVE_STAMPS = "archived_from.json"
+
+
+def read_archive_stamps(folder: Path) -> dict:
+    """When the steps in an archive finished, as recorded by stage_archive ({} if unknown)."""
+    try:
+        return json.loads((folder / ARCHIVE_STAMPS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def stage_archive(ctx: Context, out: Path, stamps: dict | None = None) -> dict:
+    """Copy what is worth keeping from scratch to the data disk.
+
+    `stamps` holds when assemble, bin and qc last finished. They are written next to the
+    results so that a later restore from this archive can tell whether it is still current.
+    """
     cfg = ctx.cfg
+    stamps = stamps or {}
+    old = ctx.stage_dir("archive")
     b = ctx.stage_dir("bin")
     (out / "bins").mkdir()
     for name in _BIN_KEEP:
@@ -531,6 +548,12 @@ def stage_archive(ctx: Context, out: Path) -> dict:
         _need_disk(out, sum(f.stat().st_size for f in ctx.stage_dir("assemble").rglob("*") if f.is_file()) / 1e9,
                    float(cfg.run["min_free_data_gb"]), "the assembly graph")
         shutil.copytree(ctx.stage_dir("assemble"), out / "graph")
+    elif cfg.run["keep_graph"] and (old / "graph").is_dir() and stamps.get("assemble") and \
+            read_archive_stamps(old).get("assemble") == stamps.get("assemble"):
+        # Redone from bin, qc or place without the graph in scratch: the archived graph is still
+        # the current one. Copy it over (not move) so a failed archive leaves the old one whole.
+        shutil.copytree(old / "graph", out / "graph")
+    (out / ARCHIVE_STAMPS).write_text(json.dumps(stamps, indent=1), encoding="utf-8")
     return {"results": str(ctx.stage_dir("archive"))}
 
 

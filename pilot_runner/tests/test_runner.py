@@ -325,6 +325,47 @@ def test_reset_of_archived_job_reuses_archived_bins(tmp):
     assert count(tmp, "bm-graph") == 2 and count(tmp, "solver") == 2
 
 
+def test_reset_keeps_the_archived_graph(tmp):
+    cfg = make(tmp, run__keep_graph=True)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    graph = cfg.results_dir / "SRR0000001" / "graph" / "graph.gfa"
+    assert graph.is_file()
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "qc", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert graph.is_file(), "redoing QC must not drop the archived graph"
+    # and binning can then be redone from the archived graph, without assembling again
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "bin", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert count(tmp, "bm-graph") == 1 and count(tmp, "solver") == 2
+    assert graph.is_file()
+
+
+def test_stale_archive_is_not_restored(tmp):
+    """QC redone in scratch, then placement fails and scratch is lost: the old archived QC must not come back."""
+    import shutil
+    cfg = make(tmp)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    marker = cfg.results_dir / "SRR0000001" / "qc" / "OLD_QC"
+    marker.write_text("v1")
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "qc", "test")
+    real = stages.STAGE_FUNCS["place"]
+
+    def boom(ctx, out):
+        raise stages.StageError("placement broke")
+    stages.STAGE_FUNCS["place"] = boom
+    try:
+        run(cfg, only=["SRR0000001"])
+    finally:
+        stages.STAGE_FUNCS["place"] = real
+    assert state(cfg, "SRR0000001")["stages"]["place"]["status"] == "failed"
+    shutil.rmtree(cfg.work / "SRR0000001", ignore_errors=True)    # e.g. reclaimed when short of space
+    assert run(cfg, only=["SRR0000001"], retry_failed=True) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done"
+    assert not (cfg.results_dir / "SRR0000001" / "qc" / "OLD_QC").exists(), "stale QC came back from the archive"
+    assert not any("qc: output restored" in h for h in st["history"])
+
+
 def test_archive_leaves_out_placement_scratch(tmp):
     cfg = make(tmp)
 
