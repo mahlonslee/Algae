@@ -221,11 +221,11 @@ def build_refset(
     backbone = choose_backbone(kept, backbone_rank, max_len=MAX_BACKBONE_LEN.get(marker, 10**9))
     (out_dir / "backbone.txt").write_text("\n".join(backbone) + "\n", encoding="utf-8")
     if thresholds is None:
-        source = "package_default"
+        th_source = "package_default"
         th_dict = thresholds_to_dict(DEFAULT_THRESHOLDS[marker], DEFAULT_GROUP_THRESHOLDS.get(marker))
         status = DEFAULT_THRESHOLD_STATUS[marker]
     else:
-        source = "file"
+        th_source = "file"
         th_dict = thresholds_to_dict(thresholds, group_thresholds)
         status = "given with --thresholds"
     meta = {
@@ -235,7 +235,7 @@ def build_refset(
         "n_backbone": len(backbone),
         "backbone_rank": backbone_rank,
         "thresholds": th_dict,
-        "thresholds_source": source,
+        "thresholds_source": th_source,
         "thresholds_status": status,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

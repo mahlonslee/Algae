@@ -57,16 +57,16 @@ def test_cli_calibrate(ref18s, tmp_path, capsys):
     vals = [th[r] for r in ("species", "genus", "family", "order", "class")]
     assert vals == sorted(vals, reverse=True)
     report = json.loads((out / "calibration_18S.json").read_text(encoding="utf-8"))
-    assert set(report["cross_validated"]) == {"pooled", "by_group", "old"}
+    assert set(report["cross_validated"]) == {"pooled", "by_group", "old", "current", "balanced_by_group"}
     assert (out / "trials_18S.tsv").exists()
     # Refit from the saved trials without BLAST.
     assert cli_main(["calibrate", "--refs", str(ref18s), "--marker", "18S", "--out", str(out),
                      "--reuse-trials"]) == 0
     # A reference built with the calibrated file keeps it.
-    from algae_markers.refdb import iter_pr2 as _it  # noqa: F401
     rc = cli_main(["build-ref", "--pr2", str(DATA / "pr2_mini.fasta.gz"), "--out", str(tmp_path / "r2"),
                    "--markers", "18S", "--thresholds", str(out / "thresholds.json")])
     assert rc == 0
     meta = json.loads((tmp_path / "r2" / "18S" / "meta.json").read_text(encoding="utf-8"))
     assert meta["thresholds_source"] == "file"
+    assert meta["source"].startswith("PR2")
     assert RefSet.load(tmp_path / "r2" / "18S").thresholds.genus == th["genus"]

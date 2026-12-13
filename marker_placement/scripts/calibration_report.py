@@ -27,29 +27,41 @@ def report(path: Path) -> str:
     out += ["", "### Thresholds (percent identity to the closest reference)", ""]
     out.append("| Set | " + " | ".join(RANKS) + " |")
     out.append("|---|" + "---|" * len(RANKS))
-    out.append("| Old rule of thumb | " + " | ".join(f"{d['old_thresholds'][r]}" for r in RANKS) + " |")
+    out.append("| Rule of thumb (before) | " + " | ".join(f"{d['old_thresholds'][r]}" for r in RANKS) + " |")
     out.append("| **Calibrated, all lineages** | " + " | ".join(f"**{d['thresholds'][r]}**" for r in RANKS) + " |")
     for g, th in d["thresholds_by_group"].items():
         out.append(f"| {g.replace('_', ' ')} | " + " | ".join(f"{th[r]}" for r in RANKS) + " |")
+    oth = d.get("other_objective_thresholds")
+    if oth:
+        out.append(f"| *{oth['objective']} objective, all lineages* | " + " | ".join(f"*{oth[r]}*" for r in RANKS) + " |")
     cv = d["cross_validated"]
     out += ["", "### Held-out accuracy (two-fold, split by genus)", ""]
-    out.append("| Measure | Old | Calibrated, all lineages | Calibrated, per lineage |")
-    out.append("|---|---|---|---|")
+    other = d.get("other_objective_thresholds", {}).get("objective")
+    cols = ["old", "pooled", "by_group"] + ([f"{other}_by_group"] if other else [])
+    heads = ["Rule of thumb", "Calibrated, all lineages", "Calibrated, per lineage"] + ([f"Per lineage, {other} objective"] if other else [])
+    out.append(f"Objective: **{d.get('objective', 'balanced')}**"
+               + (f" (keep {d['keep']:.0%} of true relatives above each cut-off)" if d.get("objective") == "conservative" else "")
+               + ".")
+    out.append("")
+    out.append("| Measure | " + " | ".join(heads) + " |")
+    out.append("|---|" + "---|" * len(heads))
     rows = [
         ("Exact novelty call", "exact_call_accuracy"),
         ("Call within one step", "within_one_step"),
+        ("Call two or more steps too novel", "two_or_more_steps_too_novel"),
         ("Congener present, but called new genus or deeper", "false_new_genus_rate"),
         ("No congener left, but called known or new species", "missed_new_genus_rate"),
         ("New-genus-or-deeper calls that are right", "new_genus_claim_precision"),
     ]
     for label, key in rows:
-        out.append(f"| {label} | " + " | ".join(pct(cv[k]["overall"][key]) for k in ("old", "pooled", "by_group")) + " |")
+        out.append(f"| {label} | " + " | ".join(pct(cv[k]["overall"].get(key)) for k in cols) + " |")
     out += ["", "Balanced accuracy of each rank cut-off on its own (held out):", ""]
-    out.append("| Rank | Old | All lineages | Per lineage |")
-    out.append("|---|---|---|---|")
+    out.append("| Rank | " + " | ".join(heads) + " |")
+    out.append("|---|" + "---|" * len(heads))
     for r in RANKS:
-        out.append(f"| {r} | " + " | ".join(pct(cv[k]["ranks"][r]["balanced_accuracy"]) for k in ("old", "pooled", "by_group")) + " |")
-    out += ["", "### Per lineage, held out, with per-lineage thresholds", ""]
+        out.append(f"| {r} | " + " | ".join(pct(cv[k]["ranks"][r]["balanced_accuracy"]) for k in cols) + " |")
+    out += ["", "### Per lineage, held out, with per-lineage thresholds", "",
+            "Lineages without a row of their own in the threshold table use the all-lineage values.", ""]
     out.append("| Lineage | Exact call | Within one step | False new genus | Missed new genus |")
     out.append("|---|---|---|---|---|")
     for g, s in cv["by_group"]["groups"].items():

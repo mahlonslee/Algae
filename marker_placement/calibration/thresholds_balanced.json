@@ -1,0 +1,111 @@
+{
+  "18S": {
+    "species": 99.5,
+    "genus": 98.6,
+    "family": 97.4,
+    "order": 96.8,
+    "class": 94.4,
+    "by_group": {
+      "charophytes": {
+        "species": 99.7,
+        "genus": 98.8,
+        "family": 97.4,
+        "order": 96.8,
+        "class": 96.7
+      },
+      "cryptophytes": {
+        "species": 99.7,
+        "genus": 98.6,
+        "family": 98.5,
+        "order": 97.8,
+        "class": 96.0
+      },
+      "diatoms": {
+        "species": 99.4,
+        "genus": 98.7,
+        "family": 98.2,
+        "order": 98.1,
+        "class": 96.0
+      },
+      "dinoflagellates": {
+        "species": 99.0,
+        "genus": 98.8,
+        "family": 97.6,
+        "order": 92.0,
+        "class": 83.5
+      },
+      "euglenids": {
+        "species": 92.4,
+        "genus": 84.7,
+        "family": 82.9,
+        "order": 77.2,
+        "class": 74.5
+      },
+      "green_algae": {
+        "species": 99.7,
+        "genus": 99.2,
+        "family": 96.4,
+        "order": 96.3,
+        "class": 96.2
+      },
+      "haptophytes": {
+        "species": 99.4,
+        "genus": 98.5,
+        "family": 97.4,
+        "order": 97.3,
+        "class": 93.7
+      },
+      "other_ochrophytes": {
+        "species": 99.1,
+        "genus": 98.5,
+        "family": 97.1,
+        "order": 97.0,
+        "class": 96.9
+      },
+      "red_algae": {
+        "species": 99.5,
+        "genus": 98.8,
+        "family": 93.0,
+        "order": 92.9,
+        "class": 87.1
+      }
+    }
+  },
+  "16S_plastid": {
+    "species": 99.2,
+    "genus": 96.5,
+    "family": 94.5,
+    "order": 94.2,
+    "class": 93.6,
+    "by_group": {
+      "diatoms": {
+        "species": 99.2,
+        "genus": 99.1,
+        "family": 98.4,
+        "order": 98.3,
+        "class": 98.2
+      },
+      "euglenids": {
+        "species": 94.6,
+        "genus": 90.1,
+        "family": 88.1,
+        "order": 86.1,
+        "class": 85.7
+      },
+      "green_algae": {
+        "species": 97.3,
+        "genus": 95.2,
+        "family": 92.2,
+        "order": 92.1,
+        "class": 91.5
+      },
+      "red_algae": {
+        "species": 99.2,
+        "genus": 96.4,
+        "family": 94.7,
+        "order": 93.9,
+        "class": 92.6
+      }
+    }
+  }
+}

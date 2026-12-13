@@ -54,6 +54,7 @@ from .taxonomy import (
     Lineage,
     Thresholds,
     algal_group,
+    thresholds_to_dict,
 )
 from .tools import Toolbox, _needs_staging, run, scratch_root
 
@@ -419,10 +420,55 @@ def fit_threshold(points: list[tuple[float, bool, str]], lo: float = 70.0, hi: f
     return round(longest[len(longest) // 2], 1), best
 
 
-def fit_thresholds(trials: list[Trial]) -> Thresholds:
+def fit_conservative(points: list[tuple[float, bool, str]], keep: float = 0.9, lo: float = 70.0,
+                     step: float = 0.1) -> float:
+    """Highest threshold that still keeps `keep` of the true relatives above
+    it (lineages weighted equally): 'no relative at this rank' is claimed only
+    when the identity is lower than (1 - keep) of real same-rank pairs."""
+    t = 100.0
+    while t >= lo - 1e-9:
+        rate = _group_rate(points, t, True)
+        if rate is None:
+            raise ValueError("need positive examples to fit a threshold")
+        if rate >= keep:
+            return round(t, 1)
+        t = round(t - step, 1)
+    return lo
+
+
+# How thresholds are chosen. 'conservative' (the default) holds the rate of
+# false novelty claims at each rank to about 1 - keep; 'balanced' weighs
+# false and missed novelty equally.
+OBJECTIVES = ("conservative", "balanced")
+
+
+# A rank needs this many tests on each side it uses (relatives present for
+# 'conservative', both sides for 'balanced') to get a value of its own.
+MIN_RANK_TESTS = 20
+
+
+def fit_thresholds(trials: list[Trial], objective: str = "conservative", keep: float = 0.9,
+                   fallback: Thresholds | None = None, notes: list[str] | None = None) -> Thresholds:
+    """Fit every rank. A rank with too few tests (for example when the
+    lineage's orders are all unnamed in the references) takes its value from
+    `fallback`; without a fallback that is an error."""
+    if objective not in OBJECTIVES:
+        raise ValueError(f"objective must be one of {OBJECTIVES}")
     vals = {}
     for rank in SCORED_RANKS:
-        vals[rank], _ = fit_threshold(_labelled(trials, rank))
+        pts = _labelled(trials, rank)
+        n_pos = sum(1 for _, y, _ in pts if y)
+        n_neg = len(pts) - n_pos
+        if n_pos < MIN_RANK_TESTS or (objective == "balanced" and n_neg < MIN_RANK_TESTS):
+            if fallback is None:
+                raise ValueError(f"too few tests to fit the {rank} threshold")
+            vals[rank] = fallback.for_rank(rank)
+            if notes is not None:
+                notes.append(f"{rank}: too few tests ({n_pos} with a relative, {n_neg} without), kept {vals[rank]}")
+        elif objective == "balanced":
+            vals[rank], _ = fit_threshold(pts)
+        else:
+            vals[rank] = fit_conservative(pts, keep)
     # Keep them strictly decreasing from species to class.
     prev = 100.1
     for rank in SCORED_RANKS:
@@ -431,17 +477,20 @@ def fit_thresholds(trials: list[Trial]) -> Thresholds:
     return Thresholds.from_dict(vals)
 
 
-def fit_grouped(trials: list[Trial], min_queries: int = MIN_GROUP_QUERIES) -> tuple[Thresholds, dict[str, Thresholds]]:
-    """Pooled thresholds, plus thresholds of their own for the lineages with
-    at least `min_queries` query species."""
-    pooled = fit_thresholds(trials)
+def fit_grouped(trials: list[Trial], min_queries: int = MIN_GROUP_QUERIES, objective: str = "conservative",
+                keep: float = 0.9, base: Thresholds | None = None,
+                notes: list[str] | None = None) -> tuple[Thresholds, dict[str, Thresholds]]:
+    """Pooled thresholds (ranks without enough tests keep `base`), plus
+    thresholds of their own for the lineages with at least `min_queries`
+    query species (ranks without enough tests take the pooled value)."""
+    pooled = fit_thresholds(trials, objective, keep, fallback=base, notes=notes)
     by_group: dict[str, Thresholds] = {}
     for g in sorted({t.group for t in trials}):
         sub = [t for t in trials if t.group == g]
         if len({t.query for t in sub}) < min_queries:
             continue
         try:
-            by_group[g] = fit_thresholds(sub)
+            by_group[g] = fit_thresholds(sub, objective, keep, fallback=pooled)
         except ValueError:
             continue
     return pooled, by_group
@@ -491,7 +540,7 @@ def evaluate(trials: list[Trial], choose: Chooser | Thresholds) -> dict:
 
 
 def _call_stats(trials: list[Trial], choose: Chooser) -> dict:
-    exact = n = within_one = 0
+    exact = n = within_one = over_two = 0
     # Over-calling: a genus-mate remains but the call says new genus or deeper.
     over_n = over = 0
     # Under-calling: nothing in the genus remains but the call says known or new species.
@@ -508,6 +557,7 @@ def _call_stats(trials: list[Trial], choose: Chooser) -> dict:
             ei = NOVELTY_ORDER.index(exp)
             exact += ci == ei
             within_one += abs(ci - ei) <= 1
+            over_two += ci - ei >= 2
         if t.truth_depth >= g:
             over_n += 1
             over += ci >= ng
@@ -521,6 +571,7 @@ def _call_stats(trials: list[Trial], choose: Chooser) -> dict:
         "trials": len(trials),
         "exact_call_accuracy": _r(exact / n if n else None),
         "within_one_step": _r(within_one / n if n else None),
+        "two_or_more_steps_too_novel": _r(over_two / n if n else None),
         "false_new_genus_rate": _r(over / over_n if over_n else None),
         "missed_new_genus_rate": _r(under / under_n if under_n else None),
         "new_genus_claim_precision": _r(claims_ok / claims if claims else None),
@@ -538,6 +589,9 @@ def genus_fold(t: Trial) -> int:
 @dataclass
 class CalibrationResult:
     marker: str
+    objective: str
+    keep: float
+    other_thresholds: dict
     thresholds: Thresholds
     by_group: dict[str, Thresholds]
     cross_validated: dict
@@ -547,10 +601,13 @@ class CalibrationResult:
     n_queries: int
     n_trials: int
     queries_per_group: dict[str, int] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "marker": self.marker,
+            "objective": self.objective,
+            "keep": self.keep,
             "thresholds": self.thresholds.as_dict(),
             "thresholds_by_group": {g: th.as_dict() for g, th in self.by_group.items()},
             "old_thresholds": self.old_thresholds.as_dict(),
@@ -560,6 +617,8 @@ class CalibrationResult:
             "cross_validated": self.cross_validated,
             "in_sample": self.in_sample,
             "old_thresholds_scored": self.old,
+            "other_objective_thresholds": self.other_thresholds,
+            "notes": self.notes,
         }
 
     def threshold_file_entry(self) -> dict:
@@ -570,15 +629,21 @@ class CalibrationResult:
 
 
 def calibrate(trials: list[Trial], marker: str, old: Thresholds, n_queries: int,
-              min_group_queries: int = MIN_GROUP_QUERIES) -> CalibrationResult:
-    pooled, by_group = fit_grouped(trials, min_group_queries)
+              min_group_queries: int = MIN_GROUP_QUERIES, objective: str = "conservative",
+              keep: float = 0.9,
+              current: tuple[Thresholds, dict[str, Thresholds]] | None = None) -> CalibrationResult:
+    """Fit and score thresholds. `old` is the baseline compared against (the
+    rule of thumb) and fills ranks without enough tests; `current`, if given,
+    is what the reference uses now, scored as well."""
+    notes: list[str] = []
+    pooled, by_group = fit_grouped(trials, min_group_queries, objective, keep, base=old, notes=notes)
     # Two-fold cross-validation, split by genus, of three schemes: the old
     # thresholds, one pooled set, and pooled plus per-lineage sets.
     folds = [[t for t in trials if genus_fold(t) == k] for k in (0, 1)]
     held_pooled, held_grouped = [], []
     for k in (0, 1):
         train, test = folds[k], folds[1 - k]
-        p_k, g_k = fit_grouped(train, min_group_queries)
+        p_k, g_k = fit_grouped(train, min_group_queries, objective, keep, base=old)
         held_pooled.append((test, chooser(p_k), p_k))
         held_grouped.append((test, chooser(p_k, g_k), p_k))
     cv = {
@@ -586,8 +651,23 @@ def calibrate(trials: list[Trial], marker: str, old: Thresholds, n_queries: int,
         "by_group": _pool_cv(held_grouped),
         "old": evaluate([t for f in folds for t in f], old),
     }
+    if current is not None:
+        # Lineage taken from the query here; the pipeline takes it from the
+        # best hit, which is nearly always the same lineage.
+        cv["current"] = evaluate([t for f in folds for t in f], chooser(*current))
+    # The other objective, for comparison.
+    other = "balanced" if objective == "conservative" else "conservative"
+    held_other = []
+    for k in (0, 1):
+        p_k, g_k = fit_grouped(folds[k], min_group_queries, other, keep, base=old)
+        held_other.append((folds[1 - k], chooser(p_k, g_k), p_k))
+    cv[f"{other}_by_group"] = _pool_cv(held_other)
+    other_pooled, other_groups = fit_grouped(trials, min_group_queries, other, keep, base=old)
     return CalibrationResult(
         marker=marker,
+        objective=objective,
+        keep=keep,
+        other_thresholds={"objective": other, **thresholds_to_dict(other_pooled, other_groups)},
         thresholds=pooled,
         by_group=by_group,
         cross_validated=cv,
@@ -596,6 +676,7 @@ def calibrate(trials: list[Trial], marker: str, old: Thresholds, n_queries: int,
         old_thresholds=old,
         n_queries=n_queries,
         n_trials=len(trials),
+        notes=notes,
         queries_per_group={g: len({t.query for t in trials if t.group == g}) for g in sorted({t.group for t in trials})},
     )
 

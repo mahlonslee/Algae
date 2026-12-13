@@ -156,22 +156,53 @@ class Thresholds:
         )
 
 
-# Provisional defaults, to be calibrated against the reference sets (see
-# README, "Calibrating the thresholds"). They follow the usual rule of thumb
-# that near-full-length 18S separates genera but often not species, plastid
-# 16S is slower still, and rbcL evolves several times faster than either.
+# Defaults. 18S and plastid 16S were calibrated against PR2 5.1.0 by
+# leave-one-taxon-out tests (calibrate.py; results and method in
+# calibration/ and the README). Each cut-off is the identity above which 90%
+# of real same-rank pairs fall, so a "new <rank>" call is wrong about 10% of
+# the time when a relative at that rank exists. rbcL is still the provisional
+# rule of thumb: its reference must be built from NCBI on the PC first, then
+# `python -m algae_markers calibrate --marker rbcL` measures it the same way.
 DEFAULT_THRESHOLDS: dict[str, Thresholds] = {
+    "18S": Thresholds(species=98.6, genus=96.2, family=92.3, order=90.4, klass=86.8),
+    "16S_plastid": Thresholds(species=97.4, genus=92.0, family=87.6, order=86.0, klass=84.9),
+    "rbcL": Thresholds(species=98.5, genus=95.0, family=90.0, order=87.0, klass=83.0),
+}
+
+# The rules of thumb used before calibration, kept as the baseline that
+# `calibrate` reports against.
+RULE_OF_THUMB_THRESHOLDS: dict[str, Thresholds] = {
     "18S": Thresholds(species=99.0, genus=97.0, family=95.0, order=92.0, klass=88.0),
     "16S_plastid": Thresholds(species=99.5, genus=98.0, family=96.0, order=93.0, klass=90.0),
     "rbcL": Thresholds(species=98.5, genus=95.0, family=90.0, order=87.0, klass=83.0),
 }
 
-# Per-lineage overrides of DEFAULT_THRESHOLDS: marker -> algal group -> thresholds.
-DEFAULT_GROUP_THRESHOLDS: dict[str, dict[str, Thresholds]] = {}
+# Per-lineage values (see ALGAL_GROUPS), used when the best reference hit is
+# in that lineage. Lineages with too little reference data for their own
+# calibration, and anything that is not an alga, use DEFAULT_THRESHOLDS.
+DEFAULT_GROUP_THRESHOLDS: dict[str, dict[str, Thresholds]] = {
+    "18S": {
+        "charophytes": Thresholds(species=99.6, genus=97.7, family=92.3, order=90.4, klass=90.3),
+        "cryptophytes": Thresholds(species=99.3, genus=98.7, family=98.1, order=98.0, klass=93.0),
+        "diatoms": Thresholds(species=98.3, genus=96.6, family=94.5, order=94.0, klass=92.5),
+        "dinoflagellates": Thresholds(species=99.0, genus=96.8, family=93.4, order=92.6, klass=91.2),
+        "euglenids": Thresholds(species=95.5, genus=83.1, family=79.5, order=77.9, klass=70.0),
+        "green_algae": Thresholds(species=99.0, genus=98.5, family=96.8, order=96.7, klass=94.8),
+        "haptophytes": Thresholds(species=99.5, genus=98.3, family=97.7, order=96.3, klass=95.7),
+        "other_ochrophytes": Thresholds(species=98.9, genus=97.4, family=94.1, order=94.0, klass=93.9),
+        "red_algae": Thresholds(species=98.6, genus=97.2, family=93.1, order=92.3, klass=89.7),
+    },
+    "16S_plastid": {
+        "diatoms": Thresholds(species=97.4, genus=97.3, family=97.2, order=97.1, klass=97.0),
+        "euglenids": Thresholds(species=96.1, genus=89.7, family=85.7, order=84.1, klass=82.6),
+        "green_algae": Thresholds(species=94.8, genus=90.9, family=85.9, order=85.8, klass=84.5),
+        "red_algae": Thresholds(species=97.4, genus=96.6, family=94.9, order=94.3, klass=93.0),
+    },
+}
 
 DEFAULT_THRESHOLD_STATUS: dict[str, str] = {
-    "18S": "provisional, not yet calibrated",
-    "16S_plastid": "provisional, not yet calibrated",
+    "18S": "calibrated on PR2 5.1.0, conservative objective (keep 0.9), per lineage",
+    "16S_plastid": "calibrated on PR2 5.1.0, conservative objective (keep 0.9), per lineage",
     "rbcL": "provisional, not yet calibrated",
 }
 

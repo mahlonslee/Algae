@@ -112,7 +112,7 @@ def _synthetic_trials(n=300, seed=3):
 
 
 def test_fit_thresholds_recovers_gaps():
-    th = fit_thresholds(_synthetic_trials())
+    th = fit_thresholds(_synthetic_trials(), objective="balanced")
     assert 98.0 < th.species < 99.6
     assert 95.0 < th.genus < 97.5
     assert 92.0 < th.family < 94.5
@@ -130,14 +130,15 @@ def test_thresholds_monotonic():
 
 
 def test_calibrate_reports_cv_and_old():
-    res = calibrate(_synthetic_trials(), "18S", DEFAULT_THRESHOLDS["18S"], 300)
+    res = calibrate(_synthetic_trials(), "18S", DEFAULT_THRESHOLDS["18S"], 300, objective="balanced")
     d = res.to_dict()
     cv = d["cross_validated"]
-    assert set(cv) == {"pooled", "by_group", "old"}
+    assert set(cv) == {"pooled", "by_group", "old", "conservative_by_group"}
     assert set(cv["pooled"]["ranks"]) == {"species", "genus", "family", "order", "class"}
     assert cv["pooled"]["overall"]["exact_call_accuracy"] > 0.85
     # The old 18S thresholds sit at the wrong places for this synthetic data.
     assert cv["old"]["overall"]["exact_call_accuracy"] < cv["pooled"]["overall"]["exact_call_accuracy"]
+    assert d["other_objective_thresholds"]["objective"] == "conservative"
     assert set(d["thresholds_by_group"]) == {"g1", "g2"}
 
 
@@ -170,3 +171,27 @@ def test_expected_call_ambiguous_with_placeholder():
     assert expected_call(t2) == "new_genus_candidate"
     t3 = Trial(query="q", group="g", genus="E;S;D;D_X;C;O;F;G", hidden="self", truth_depth=9, best_identity=100.0)
     assert expected_call(t3) == "known_species"
+
+
+def test_conservative_keeps_most_relatives_above():
+    trials = _synthetic_trials()
+    th = fit_thresholds(trials)  # conservative, keep 0.9
+    # Same-genus tests: about 90% (or more) at or above the genus cut-off.
+    same_genus = [t.score for t in trials if t.truth_depth >= 8]
+    share = sum(s >= th.genus for s in same_genus) / len(same_genus)
+    assert 0.88 <= share <= 0.95
+    res = evaluate(trials, th)
+    assert res["overall"]["false_new_genus_rate"] <= 0.1
+
+
+def test_rank_without_data_falls_back():
+    trials = [t for t in _synthetic_trials() if t.truth_depth != 6]  # no 'shares order only' tests
+    for t in trials:  # make every family unnamed, so no family tests are defined
+        parts = t.genus.split(";")
+        parts[6] = parts[5] + "_X"
+        t.genus = ";".join(parts)
+    with pytest.raises(ValueError):
+        fit_thresholds(trials)
+    fb = Thresholds(99.0, 97.0, 95.5, 92.0, 88.0)
+    th = fit_thresholds(trials, fallback=fb)
+    assert th.family == 95.5

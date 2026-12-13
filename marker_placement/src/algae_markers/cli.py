@@ -119,11 +119,14 @@ def cmd_calibrate(a, tools: Toolbox) -> int:
         n_queries = len(queries)
         trials = run_trials(ref, queries, tools, a.out / f"work_{a.marker}", p)
         write_trials(trials_file, trials, ref)
-    result = calibrate(trials, a.marker, ref.thresholds, n_queries)
+    from .taxonomy import RULE_OF_THUMB_THRESHOLDS
+
+    result = calibrate(trials, a.marker, RULE_OF_THUMB_THRESHOLDS[a.marker], n_queries, objective=a.objective,
+                       keep=a.keep, current=(ref.thresholds, ref.group_thresholds))
     save_result(a.out, result, trials)
     cv = result.cross_validated
     print(_json.dumps({"thresholds": result.threshold_file_entry(),
-                       "held_out_accuracy": {k: cv[k]["overall"] for k in ("old", "pooled", "by_group")}},
+                       "held_out_accuracy": {k: v["overall"] for k, v in cv.items()}},
                       indent=2))
     print(f"details in {a.out}; pass {a.out / 'thresholds.json'} to build-ref --thresholds to use them")
     return 0
@@ -187,6 +190,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--reuse-trials", action="store_true", help="refit from an earlier trials_<marker>.tsv")
+    p.add_argument("--objective", choices=["conservative", "balanced"], default="conservative",
+                   help="conservative: claim novelty at a rank only below the identity of --keep of real "
+                        "same-rank pairs; balanced: weigh false and missed novelty equally")
+    p.add_argument("--keep", type=float, default=0.9, help="for --objective conservative (default 0.9)")
 
     a = ap.parse_args(argv)
     tools = Toolbox(a.tool_dir)
