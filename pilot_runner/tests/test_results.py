@@ -585,7 +585,13 @@ def test_reference_sets_built_with_package_defaults(tmp):
     """thresholds_source 'package_default' means the current algae_markers defaults; an
     older meta.json without the key keeps custom values but follows the defaults when it
     stored the old rule of thumb."""
-    from algae_markers import taxonomy as tax
+    # algae_markers is not installed in this package's CI: load it from the
+    # repository, as the report does through [paths] markers_src.
+    sys.path.insert(0, str(MARKERS_SRC))
+    try:
+        import algae_markers.taxonomy as tax
+    finally:
+        sys.path.remove(str(MARKERS_SRC))
 
     cfg, store = setup(tmp)
     refs = Path(cfg.raw["place"]["refs"])
