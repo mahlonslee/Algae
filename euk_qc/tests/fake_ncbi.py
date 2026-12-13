@@ -202,7 +202,9 @@ def build_mirror(root: Path, base_url: str, seed: int = 7) -> dict:
           "YP_000000102.1": ("Acropora millepora", protein(rng))}
     vir = {"YP_000000201.1": ("Human alphaherpesvirus 1", protein(rng)),
            "YP_000000202.1": ("Chlorella virus PBCV1", protein(rng)),
-           "YP_000000203.1": ("Unnamed phage X", protein(rng))}
+           "YP_000000203.1": ("Unnamed phage X", protein(rng)),
+           # the same accession as a mitochondrial protein, a later version: must go in once
+           "YP_000000101.2": ("Homo sapiens", protein(rng))}
     truth["viral"] = vir
     for div, prots, k in (("plastid", pl, 1), ("mitochondrion", mt, 1), ("viral", vir, 1)):
         _gz(root / "refseq" / "release" / div / f"{div}.{k}.protein.faa.gz",
@@ -230,6 +232,8 @@ def build_mirror(root: Path, base_url: str, seed: int = 7) -> dict:
             r.update(EukProt_ID=eid, Name_to_Use=name, Genus_UniEuk=genus, Taxonomy_UniEuk=lin)
             rows.append("\t".join(r[c] for c in cols))
             seqs = {f"{eid}_P{i:06d}": protein(rng) for i in range(1, 11)}
+            if eid == "EP00002":       # TransDecoder-style isoforms: DIAMOND's own id parsing would merge them
+                seqs.update({f"{eid}_g1.t1": protein(rng), f"{eid}_g1.t2": protein(rng)})
             truth["eukprot"][eid] = seqs
             data = "".join(f">{k} {eid} {name}\n{v}*\n" for k, v in seqs.items()).encode()
             info = tarfile.TarInfo(f"proteins/{eid}_{name}.fasta")

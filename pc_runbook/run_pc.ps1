@@ -577,7 +577,7 @@ Add-Step 'qc-db' 'prep' 'Build the QC protein database: DIAMOND .dmnd, taxdump, 
     With-LowPriority {
         $c = Invoke-Native -Exe $ps -ArgList ($common + @('-Threads', "$PrepThreads")) -Log $log -Cwd $AL
         if ($c -eq 3) { throw "some RefSeq downloads failed after retries (build_qc_db.ps1 exit 3); run again to resume. See $log" }
-        if ($c -ne 0) { throw "build_qc_db.ps1 failed (exit code ${c}; 1 self-test failed, 2 DIAMOND or Python not found); see $log" }
+        if ($c -ne 0) { throw "build_qc_db.ps1 failed (exit code ${c}; 1 self-test failed, 2 DIAMOND or Python not found, 4 diamond makedb failed); see $log" }
     }
 }
 

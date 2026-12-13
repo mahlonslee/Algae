@@ -473,18 +473,25 @@ class Writer:
         self.map = gzip.open(taxonmap, "wt", encoding="ascii", errors="replace", compresslevel=1, newline="\n")
         self.map.write("accession\taccession.version\ttaxid\tgi\n")
         self.seen: set[str] = set()
+        self.dupes = 0
         self.n = 0
         self.residues = 0
 
     def add(self, seqid: str, seq: str, taxid: int) -> bool:
+        """Keeps the first protein per accession: the same RefSeq protein listed
+        as .1 in one file and .2 in another goes in once."""
         seq = _clean(seq)
-        if not seq or seqid in self.seen:
+        key = _accession(seqid)
+        if not seq or key in self.seen:
+            self.dupes += bool(seq)
             return False
-        self.seen.add(seqid)
+        self.seen.add(key)
         self.faa.write(f">{seqid}\n")
         for i in range(0, len(seq), 120):
             self.faa.write(seq[i:i + 120] + "\n")
-        self.map.write(f"{_accession(seqid)}\t{seqid}\t{taxid}\t0\n")
+        # makedb runs with --no-parse-seqids, so DIAMOND keys on the whole id (it would
+        # otherwise cut any '.suffix', making EukProt 'g1.t1' and 'g1.t2' collide)
+        self.map.write(f"{seqid}\t{seqid}\t{taxid}\t0\n")
         self.n += 1
         self.residues += len(seq)
         return True
@@ -613,7 +620,8 @@ class Build:
         osub = self.out / "organelle_subjects.tsv"
         marker = self.cache / f"{self.name}.combine.json"
         # reuse a finished combine only when it was made from exactly these inputs
-        fingerprint = {"assemblies": sorted(str(p) for _, p in got),
+        fingerprint = {"combine_format": 3,      # 3: one protein per accession; taxon map keyed on full ids
+                       "assemblies": sorted(str(p) for _, p in got),
                        "organelles": sorted(str(p) for fs in organelle_files.values() for p in fs),
                        "eukprot": [str(p) for p in eukprot] if eukprot else None,
                        "eukprot_size": eukprot[1].stat().st_size if eukprot else None,
@@ -634,13 +642,14 @@ class Build:
         # makedb -------------------------------------------------------------------------
         tmp_db = self.out / f"{self.name}.tmp"
         cmd = [self.diamond, "makedb", "--in", str(faa), "-d", str(tmp_db), "--threads", str(self.threads),
+               "--no-parse-seqids",
                "--taxonmap", str(tmap), "--taxonnodes", str(taxfolder / "nodes.dmp"),
                "--taxonnames", str(taxfolder / "names.dmp")]
         log("makedb: " + " ".join(cmd))
         res = subprocess.run(cmd)
         if res.returncode != 0:
             log(f"diamond makedb failed with exit code {res.returncode}")
-            return res.returncode
+            return 4
         tmp_dmnd = self.out / f"{self.name}.tmp.dmnd"
         stats["dmnd_gb"] = round(tmp_dmnd.stat().st_size / 1e9, 2)
         stats["self_test"] = self._self_test(tmp_dmnd, faa, stats["proteins"])
@@ -774,7 +783,9 @@ class Build:
             w.close()
         for tmp, final in ((tmp_faa, faa), (tmp_map, tmap), (tmp_osub, osub)):
             os.replace(tmp, final)
-        log(f"combine: {w.n:,} proteins, {w.residues / 1e9:.2f} G residues")
+        stats["duplicate_accessions_skipped"] = w.dupes
+        log(f"combine: {w.n:,} proteins, {w.residues / 1e9:.2f} G residues "
+            f"({w.dupes:,} repeats of an accession already written were skipped)")
         return stats
 
     def _write_all(self, w, tax, got, organelle_files, eukprot, rows, name_taxid, tmp_osub, stats, viral_files=()):
