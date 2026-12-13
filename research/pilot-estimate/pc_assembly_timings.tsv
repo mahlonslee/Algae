@@ -1,0 +1,10 @@
+tier	sample	read_len	reads	gbp	distinct_19mers_M	assembly_s	max_footprint_gb	contigs_mb	solver_s	solver_peak_gb	source
+T3c	simulated Ostreococcus pair	150	3524864	0.529	NA	60	1.82	NA	137	0.26	work/tiers/T3c/asm.log
+T3a	simulated two Ostreococcus 1:1	150	5247534	0.787	28.1	137	2.62	25.7	205	0.31	work/tiers/T3a/asm.log
+T3s	simulated two Ostreococcus	150	6081954	0.912	20.6	192	2.97	31.4	117	0.51	work/tiers/T3s/asm.log
+T1	O. tauri culture SRR38913340	151	8333334	1.258	19.3	210	5.47	15.8	102	0.25	work/tiers/T1/asm.log
+T2	Hawaii pond metagenome SRR10519209	151	9400902	1.420	72.7	629	5.35	65.7	265	0.51	work/tiers/T2/asm.log
+T5	T1 reads plus 2x Arabidopsis	151	9928916	1.498	74.0	665	7.12	69.0	113	0.84	work/tiers/T5/asm.log
+T6	gut mock community DRR466867	250	10180190	2.545	63.7	1563	7.59	64.7	306	0.33	work/tiers/T6/asm.log
+T7	hold-out algal culture	250	11449506	2.862	44.4	1354	8.31	38.8	NA	NA	work/tiers/T7/asm.log
+T4	simulated Chlamydomonas 25x plus 3 bacteria	150	21493292	3.224	114.6	2016	11.73	118.4	522	1.02	work/tiers/T4/asm.log
