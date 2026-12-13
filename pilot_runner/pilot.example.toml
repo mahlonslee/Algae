@@ -67,9 +67,11 @@ markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "
 
 [qc]
 min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)
+# These three come from one build (see euk_qc/README.md, "Reference database"):
+#   .\euk_qc\scripts\build_qc_db.ps1 -DbDir 'D:\Algae_Data\db' -Diamond 'C:\bio\bin\diamond.exe'
 diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'           # ADJUST
-taxdump = 'D:\Algae_Data\db\taxdump'                     # ADJUST: holds nodes.dmp and names.dmp
-organelle_subjects = ''
+taxdump = 'D:\Algae_Data\db\taxdump'                     # ADJUST: holds nodes.dmp and names.dmp (the copy the .dmnd was built with)
+organelle_subjects = 'D:\Algae_Data\db\organelle_subjects.tsv'   # ADJUST
 markers_format = "busco"  # what [commands] markers writes; "generic" (+ marker_list) for a marker<TAB>contig list
 marker_list = ''          # all marker ids of the set, only with markers_format = "generic"
 euk_qc_config = ''        # optional params.json for euk_qc thresholds

@@ -78,6 +78,43 @@ Outputs of `run` in `--out`: `summary.tsv` (one row per bin), `<bin>.qc.json` (e
 
 Memory: the full NCBI taxonomy takes about 1 GB in Python; DIAMOND hits are held only for contigs in the given bins. Well within 64 GB.
 
+## Reference database (build-db)
+
+`[qc] diamond_db`, `taxdump` and `organelle_subjects` all come from one build. On the PC, after DIAMOND is installed:
+
+```
+.\euk_qc\scripts\build_qc_db.ps1 -PlanOnly                     # a few minutes: picks the genomes, prints the size estimate
+.\euk_qc\scripts\build_qc_db.ps1 -DbDir 'D:\Algae_Data\db' -Diamond 'C:\bio\bin\diamond.exe'
+```
+
+The script is a wrapper for `python -m euk_qc build-db --out D:\Algae_Data\db --diamond C:\bio\bin\diamond.exe` (standard library only, so no setup beyond Python). It is resumable: run the same command again after a network error, a reboot or Ctrl+C, and it skips finished downloads and steps. It refuses to overwrite a finished `algae_ref.dmnd`; delete that file to rebuild. If any RefSeq protein file still fails after retries, it stops before `makedb` (exit code 3) so a rerun can fetch it; `--allow-missing` builds without it and lists it in `algae_ref.build.json`. If the final self-test fails, the database is left as `algae_ref.tmp.dmnd` and not put in place.
+
+What goes in (the plan's "EukProt plus RefSeq algae, protists and representative plants, animals, fungi and bacteria"):
+
+| Source | Chosen how | Taxid of each protein |
+|---|---|---|
+| RefSeq annotated assemblies, from NCBI's `assembly_summary_refseq.txt` | First matching rule: every alga and protist (one assembly per species); land plants one per family; lichen-forming fungi (Lecanoromycetes, Eurotiomycetes) one per genus; other fungi one per order; corals and sponges one per genus; vertebrates one per class; other animals one per order; cyanobacteria one per genus; other bacteria and archaea one per family; giant viruses one per genus; other viruses one per family. A lineage without that rank is grouped at the next rank up. Within a group: NCBI reference genome first, then the most complete assembly level, then the newest. If its protein file is missing the next one is tried | The assembly's taxid |
+| RefSeq release `plastid` and `mitochondrion` protein files | All | From the `[Organism]` in the header (via names.dmp, including synonyms; a name not found falls back to its genus, then to Eukaryota) |
+| EukProt v3 (figshare, 5.5 GB archive) | Every data set except animals, fungi and land plants (RefSeq covers those) and species that RefSeq already gave. `--eukprot-all` keeps them all; `--no-eukprot` leaves EukProt out | From the species name, then the genus, then the deepest UniEuk clade NCBI knows |
+| NCBI taxdump | | |
+
+Outputs in `--out` (`-DbDir`):
+
+| File | Use |
+|---|---|
+| `algae_ref.dmnd` | `[qc] diamond_db`. Built with `--taxonmap`, `--taxonnodes` and `--taxonnames`, so hits carry `staxids` |
+| `taxdump\` (`nodes.dmp`, `names.dmp`, `merged.dmp`, `delnodes.dmp`) | `[qc] taxdump`. The same copy the database was built with; keep them together |
+| `organelle_subjects.tsv` | `[qc] organelle_subjects`: every plastid- and mitochondrion-encoded reference protein |
+| `algae_ref.plan.tsv` | The RefSeq assemblies chosen, by rule |
+| `algae_ref.build.json` | Protein counts per source, EukProt and organelle name matches, DIAMOND version, and a self-test result |
+| `_cache\` | Downloads. Delete after the build, or pass `-Clean` |
+
+Size and time (estimates; `-PlanOnly` prints the real figure for the day's RefSeq): roughly 8 to 15 GB of RefSeq protein FASTA, under 1 GB of organelle proteins and up to about 7 GB from EukProt, so a `.dmnd` of roughly 12 to 25 GB. Peak disk use, with the cache, is about twice that. Most of the time is download (about 2,000 NCBI files and the EukProt archive, a few hours on a home connection); `makedb` takes well under an hour on 24 threads.
+
+The build ends with a self-test: it searches a sample of the database's own proteins and fails unless they come back with a taxid. Rules can be replaced with `--rules rules.json` (a list like `DEFAULT_RULES` in `src/euk_qc/refdb.py`), and `--max-assemblies 30` makes a small trial database.
+
+Known limits: proteins from one RefSeq non-redundant `WP_` accession found in two picked bacteria get the first one's taxid (this only blurs taxa within a picked family). EukProt transcriptome data sets carry some contaminant proteins under the protist's name, as all such collections do; the per-locus LCA and the 2-locus minimum blunt this, and `--no-eukprot` is there to compare.
+
 ## Tests
 
 ```
@@ -85,7 +122,7 @@ cd euk_qc
 python -m pytest
 ```
 
-55 tests: every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs), and six for the host-genome screen (non-coding coral contigs removed only with the screen, the host mitochondrion, the algal-genes guard and turning it off, a bin made mostly of sponge, host contigs left out of the nuclear depth, the table reader), and nine for `scan-markers` with a stand-in scanner that takes the real one's arguments and writes its hits table (tables mapped back to bins whose contig ids clash, every marker listed, `run` scoring the tables, the kept list reaching the scanner and matching versioned ids, a relative scanner path, the best lineage per bin, a missing scanner, and HMMER rescoring with real profiles built by pyhmmer, including a scanner build without `--emit-aa`). CI runs them on Windows and Linux.
+66 tests: every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs), and six for the host-genome screen (non-coding coral contigs removed only with the screen, the host mitochondrion, the algal-genes guard and turning it off, a bin made mostly of sponge, host contigs left out of the nuclear depth, the table reader), and nine for `scan-markers` with a stand-in scanner that takes the real one's arguments and writes its hits table (tables mapped back to bins whose contig ids clash, every marker listed, `run` scoring the tables, the kept list reaching the scanner and matching versioned ids, a relative scanner path, the best lineage per bin, a missing scanner, and HMMER rescoring with real profiles built by pyhmmer, including a scanner build without `--emit-aa`), and eleven for `build-db` against a local mirror of the NCBI and EukProt files in their real formats (the genome picks, fallback to the next assembly when a protein file is missing, stopping when one cannot be fetched, merged taxids, resumed, complete-but-unrenamed and corrupt downloads, a stale taxdump checksum, a rebuild with other options not reusing the old combined FASTA, bracketed organism names, organelle and EukProt taxids including a genus name shared with an animal, and, with a DIAMOND binary, the full build followed by the pilot's own `diamond blastx` and `euk_qc run`). CI runs them on Windows and Linux with the official DIAMOND builds, and runs `build_qc_db.ps1` in Windows PowerShell 5.1.
 
 ## Not validated yet
 
