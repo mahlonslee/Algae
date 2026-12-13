@@ -175,7 +175,20 @@ def make_bin(rng, name, genus, tier=None, comp=None, nuc_mb=None, other_genus=No
     return qc, summ, pls, loci, ani
 
 
+def refuse_real_report(out: Path) -> None:
+    """Never write made-up results over a real report folder."""
+    existing = out / "pilot_report.json"
+    if existing.is_file():
+        try:
+            synthetic = json.loads(existing.read_text(encoding="utf-8-sig")).get("synthetic") is True
+        except (OSError, ValueError, AttributeError):
+            synthetic = False
+        if not synthetic:
+            raise SystemExit(f"{out} holds a real pilot_report.json; pick an empty folder for the synthetic demo")
+
+
 def build(out: Path, seed: int, n_jobs: int) -> Path:
+    refuse_real_report(out)
     rng = random.Random(seed)
     write_ani_tsv, ani_cols = ani_writer()
     work = Path(tempfile.mkdtemp(prefix="dash_demo_"))
@@ -274,6 +287,16 @@ def build(out: Path, seed: int, n_jobs: int) -> Path:
         rep_json["synthetic"] = True
         (out_dir / "pilot_report.json").write_text(json.dumps(rep_json, indent=1), encoding="utf-8")
         (out_dir / "pilot_dashboard.html").write_text(render_dashboard(rep_json, synthetic=True), encoding="utf-8")
+        # mark the report's other files too, so none of them passes for real results
+        note = "SYNTHETIC DATA: made-up pilot results from dryrun/dashboard_demo.py. No real sample is shown."
+        md = out_dir / "pilot_report.md"
+        md.write_text(f"> **{note}**\n\n" + md.read_text(encoding="utf-8"), encoding="utf-8")
+        page = out_dir / "pilot_report.html"
+        page.write_text(page.read_text(encoding="utf-8").replace(
+            "<body>", f"<body><p style='background:#fff4d6;padding:8px;font-weight:600'>{note}</p>", 1), encoding="utf-8")
+        for tsv in out_dir.glob("*.tsv"):
+            tsv.rename(tsv.with_name("SYNTHETIC_" + tsv.name))
+        (out_dir / "SYNTHETIC_DATA.txt").write_text(note + "\n", encoding="utf-8")
         return out_dir
     finally:
         shutil.rmtree(work, ignore_errors=True)

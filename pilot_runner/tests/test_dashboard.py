@@ -55,3 +55,14 @@ def test_dashboard_command_from_a_saved_json(tmp):
     r = subprocess.run([sys.executable, "-m", "pilot_runner.dashboard", str(out / "pilot_report.json")],
                        env=dict(os.environ, PYTHONPATH=SRC), capture_output=True, text=True)
     assert r.returncode == 0 and (out / "pilot_dashboard.html").is_file()
+
+
+def test_a_broken_dashboard_never_costs_the_report(tmp, monkeypatch):
+    cfg, store = setup(tmp)
+
+    def boom(rep, synthetic=False):
+        raise RuntimeError("template lost")
+    monkeypatch.setattr("pilot_runner.results.render_dashboard", boom)
+    out, rep = make_report(cfg, store)
+    assert (out / "pilot_bins.tsv").is_file() and (out / "pilot_report.html").is_file()
+    assert not (out / "pilot_dashboard.html").exists()

@@ -409,7 +409,7 @@ function renderHeader() {
   const tiles = [
     ["Jobs finished", `${done}<span class="sub"> / ${r.jobs ?? SAMPLES.length}</span>`,
       failed ? `${failed} failed` + (r.hours_total ? ` · ${r.hours_total} h compute` : "") : (r.hours_total ? `${r.hours_total} h compute` : "")],
-    [`${ct} bins`, `${(t.HQ || 0) + (t.MQ || 0)}`, `${t.HQ || 0} HQ · ${t.MQ || 0} MQ · ${t.LQ || 0} LQ`],
+    [`${ct} bins`, `${(r.count_tiers || ["HQ", "MQ"]).reduce((a, k) => a + (num(t[k]) || 0), 0)}`, `${t.HQ || 0} HQ · ${t.MQ || 0} MQ · ${t.LQ || 0} LQ`],
     ["Algal genomes", `${algal}`, `${ct} bins with evidence of being an alga`],
     ["Novelty candidates", `${novel}`, "new species or deeper, with a named 18S"],
     ["First genomes", aniRun ? `${(r.first_genomes || []).length}` : "–",
@@ -495,7 +495,7 @@ function renderCalls() {
       const r = el("path", {d: barPath(m.l + x(acc), y0, w, h, last ? 4 : 0), fill: tierColor(t), class: "mark"}, s);
       r.addEventListener("mousemove", (e) => showTip(e, `<b>${esc(callLabel(c))}</b><br>${esc(t === "other" ? "Unscored / rejected" : t)}: ${v} bin${v === 1 ? "" : "s"}`));
       r.addEventListener("mouseleave", hideTip);
-      r.addEventListener("click", () => { $("search").value = F.q = ""; renderTable(c, t); $("bins").scrollIntoView({behavior: "smooth", block: "nearest"}); });
+      r.addEventListener("click", () => { $("search").value = F.q = ""; tableExtra = {call: c, tier: t}; renderAll(); $("bins").scrollIntoView({behavior: "smooth", block: "nearest"}); });
       acc += v;
     });
     txt(s, m.l + x(acc) + 6, y0 + h / 2 + 4, acc, {class: "ink"});
@@ -535,7 +535,7 @@ function renderIdentity() {
   }
   const marker = sel.value || "18S";
   const host = $("identity");
-  const bins = BINS.filter((b) => binOk(b) && (b.kind === "nuclear_bin" || F.tiers.has("other")));
+  const bins = BINS.filter((b) => binOk(b));
   const pts = bins.map((b) => ({b, ...MARKER_FIELDS[marker](b)})).filter((p) => p.id !== null);
   setLegend("n-legend", NOVELTY.map((c) => [legendSwatch("circle", novColor(c)), NOV_LABEL[c]])
     .concat([[legendSwatch("circle", "var(--text-secondary)", true), "Organelle bin"]]));
@@ -567,7 +567,7 @@ function renderIdentity() {
   }
   const g = el("g", {class: "grid"}, s);
   const step = (100 - lo) > 25 ? 5 : (100 - lo) > 10 ? 2 : 1;
-  for (let v = lo; v <= 100; v += step) txt(s, x(v), H - m.b + 16, v, {"text-anchor": "middle"});
+  for (let v = Math.ceil(lo / step) * step; v <= 100; v += step) txt(s, x(v), H - m.b + 16, v, {"text-anchor": "middle"});
   txt(s, (m.l + W - m.r) / 2, H - 4, `${marker === "16S_plastid" ? "Plastid 16S" : marker} identity to the closest reference (%)`, {"text-anchor": "middle"});
   rows.forEach((t, i) => {
     const yc = m.t + i * rowH + rowH / 2;
@@ -614,16 +614,16 @@ function renderTree() {
   const root = {name: "Eukaryota", rank: 0, kids: new Map(), bins: []};
   for (const b of bins) {
     const {parts} = lineageOf(b);
-    let node = root, cut = false;
+    let node = root, named = 0;
     for (let r = 1; r <= depth && r < parts.length; r++) {
       const n = parts[r];
       if (!n) break;
+      named = r;                   // PR2 placeholders (..._X) count as named: only their label is hidden
       if (/_X+$/.test(n) || /_X+_/.test(n)) continue;
       if (!node.kids.has(n)) node.kids.set(n, {name: n, rank: r, kids: new Map(), bins: []});
       node = node.kids.get(n);
     }
-    const deepest = Math.min(depth, parts.filter(Boolean).length - 1);
-    b._attachFull = node.rank >= Math.min(depth, 7) || deepest > depth; // named all the way to the shown depth
+    if (named >= Math.min(depth, 7)) node.fullBins = (node.fullBins || 0) + 1;
     node.bins.push(b);
   }
   // layout: one row per "tip" (a node's own bins form a tip row; leaves too)
@@ -663,7 +663,7 @@ function renderTree() {
       draw(k);
     }
     if (node.tipRow !== null) {
-      const full = node.rank >= Math.min(depth, 7);
+      const full = node.fullBins === node.bins.length;
       if (node.kids.size) el("path", {class: "link dash", d: `M${nx},${node.y} V${node.tipY} H${tipX}`}, gl);
       else el("path", {class: "link" + (full ? "" : " dash"), d: `M${nx},${node.y} H${tipX}`}, gl);
     }
@@ -682,7 +682,7 @@ function renderTree() {
   })(root);
   for (const node of rows) {
     const y = node.tipY;
-    const full = node.rank >= Math.min(depth, 7) && !node.kids.size;
+    const full = node.fullBins === node.bins.length && !node.kids.size;
     const label = node.rank === 0 ? "Eukaryota (unplaced below)" : (full ? node.name : `${node.name} — unnamed ${node.rank < 7 ? "below " + RANKS[node.rank] : ""}`);
     const sorted = node.bins.slice().sort((a, b) => novIndex(a.call) - novIndex(b.call));
     const maxDots = Math.floor((W - tipX - 220) / 11);
@@ -699,7 +699,6 @@ function renderTree() {
     const t = txt(s, lx, y + 4, `${label} (${sorted.length}${more > 0 ? ", " + more + " not drawn" : ""})`, {class: "ink"});
     if (full) t.setAttribute("font-style", "italic");
   }
-  for (const b of bins) delete b._attachFull;
 }
 
 // ------------------------------------------------------------------ chart 5: ANI
@@ -839,8 +838,10 @@ function renderAll() {
 }
 function load(rep, source) {
   if (!rep || typeof rep !== "object" || !Array.isArray(rep.bins) || !rep.rollup) {
-    $("banner").innerHTML = `<div class="notice">${source ? esc(source) + " is" : "This page has"} no pilot report in it. ` +
-      `Open a <code>pilot_report.json</code> written by <code>pilot_runner report</code> (button above, or drop it on the page).</div>`;
+    if (REP) renderHeader();      // keep the shown report's banners (SYNTHETIC included)
+    $("banner").innerHTML += `<div class="notice">${source ? esc(source) + " has" : "This page has"} no pilot report in it. ` +
+      `Open a <code>pilot_report.json</code> written by <code>pilot_runner report</code> (button above, or drop it on the page).` +
+      (REP ? " The report shown below is unchanged." : "") + `</div>`;
     return false;
   }
   REP = rep; BINS = rep.bins; SAMPLES = rep.samples || []; ROLL = rep.rollup || {};

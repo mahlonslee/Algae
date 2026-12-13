@@ -902,8 +902,11 @@ def write_report(cfg: Config, jobs, store: StateStore, *, thresholds=None, out=N
         "pilot_report.md": render_md(rep["rollup"]),
         "pilot_report.html": render_html(rep["rollup"]),
         "pilot_report.json": json.dumps(rep, indent=1, default=str),
-        "pilot_dashboard.html": render_dashboard(rep),
     }
+    try:
+        files["pilot_dashboard.html"] = render_dashboard(rep)
+    except Exception as exc:  # the charts must never cost the report or the controls verdict
+        log.warning("report: could not build pilot_dashboard.html (%s); the other report files are written", exc)
     locked = []
     for name, text in files.items():
         try:
