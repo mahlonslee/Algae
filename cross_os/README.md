@@ -9,8 +9,9 @@ checks, from cheapest to most complete.
 `.github/workflows/cross-os.yml` builds `bm-graph`, the solver library and the marker scanner
 from [`mag-research-algae/`](../mag-research-algae/README.md) on a Linux and a Windows runner,
 runs the Rust and Python unit tests that need no external data on both, assembles the same
-simulated reads on both (three genomes at 40x, 15x and 6x that share a repeat, 1% errors), and
-fails unless every output file is the same bytes on both systems, and at 2 and 4 threads.
+simulated reads on both (three genomes at 40x, 15x and 6x that share a repeat, with base
+qualities that vary as on a real run and about 1% errors), and fails unless every output file is
+the same bytes on both systems, and at 2 and 4 threads.
 
 ```
 python cross_os/simulate.py sim                       # the reads: same bytes on every system
@@ -19,25 +20,46 @@ python cross_os/fingerprint.py make sim/graph linux.json --ref sim/ref.fa
 python cross_os/fingerprint.py compare linux.json windows.json
 ```
 
-On Linux the assembly is 42 contigs, 539,929 bp of the 550,000 bp simulated, N50 117,104, and
-identical at 2 and 4 threads (2026-12-13).
+Result on 2026-12-13: the Windows and Linux builds give the same bytes in all twelve output
+files (76 contigs, 534,895 bp of the 550,000 bp simulated, N50 117,084), at 2 and at 4 threads.
 
-## 2. Real samples the PC has already assembled (next)
+## 2. A real sample the PC has already assembled (first try: close, not yet like for like)
 
-The PC's test tiers were assembled under Windows during the solver work, and their graphs are
-kept in `C:\LLM Projects\Algae_ID\work\tiers\T*`. Assemble the same reads on Linux and compare:
+T1 (*O. tauri* culture, SRR38913340, 8,333,334 reads, 1.26 Gbp) was assembled on Linux from the
+SRA copy on AWS and compared with the graph the PC made under Windows
+(`C:\LLM Projects\Algae_ID\work\tiers\T1\asm`):
 
-| Tier | Sample | Input | Compare |
-|---|---|---|---|
-| T1 | *O. tauri* culture | 1.26 Gbp | graph fingerprint |
-| T2 | Hawaii pond metagenome | 1.42 Gbp | graph fingerprint |
-| T4 | *Chlamydomonas* plus 3 bacteria | 3.22 Gbp | graph fingerprint, then the solver's bins |
+| | PC, Windows, 24 threads | Linux, 4 threads |
+|---|---|---|
+| Reads and bases loaded | 8,333,334 / 1,258,333,434 | the same |
+| Solid 19-mers | 19,088,946 | the same |
+| Bases changed by error correction | 2,177,907 | 2,206,710 |
+| Contigs | 3,268 | 3,320 |
+| Assembly | 15,807,132 bp | 15,763,063 bp |
+| N50 | 126,456 | 124,539 |
+| Wall time | 210 s | 277 s |
 
-`fingerprint.py make` on each folder, on each system, then `compare`. If the graphs are
-identical, the solver sees the same input on both systems and nothing more is needed for
-assembly. If they differ, `compare` shows which files and by how much, and the difference is
-measured where it matters: the same solver run on both graphs, bins compared by size, tier and
-ANI between the two.
+The two assemblies agree to within 0.3% in size and 1.5% in N50 but are not the same bytes. The
+thread count is not the reason: on Linux, a 1.2 M read subset of the same sample gives identical
+files at 2 and at 4 threads. The first difference is in error correction, which reads the base
+qualities, while the bases themselves agree (same solid k-mer count). That points at the input:
+the PC's reads for the test tiers came from ENA's FASTQ files and these came from an SRA dump,
+which can carry different quality values for the same bases. This is not confirmed, because the
+PC's read files are on D: and the PC was left alone while its tests run.
+
+To settle it, compare like for like: `sha256sum` of the PC's two T1 FASTQ files against the
+Linux ones, or assemble on Linux from a copy of the PC's files. Section 3 does the same at full
+size with reads that both systems fetch the same way. The graphs of T2 and T4 can be compared
+the same way afterwards:
+
+```
+python cross_os/fingerprint.py make <graph folder> pc_T1.json --label pc
+python cross_os/fingerprint.py compare pc_T1.json linux_T1.json
+```
+
+If graphs made from identical reads are identical, the solver sees the same input on both
+systems and assembly needs nothing more. If they differ, the difference is measured where it
+matters: the same solver on both graphs, bins compared by size, tier and ANI between the two.
 
 ## 3. The three positive controls, in the cloud (the $5 test session)
 

@@ -40,7 +40,7 @@ Checked on Linux on 2026-12-13 (Rust 1.97, x86-64): all three crates build; `car
 `bm-onephase` passes (5 tests); `test_overlaps` (11), `test_bucket_solver` (6), `test_euk_join`
 and `test_gc_exposure` (8) pass. `test_engine`, `test_rust_parity` and `test_modules` need
 graphs and marker HMM files that are only on the PC, so they were not run here.
-[`cross_os/`](../cross_os/README.md) compares Linux and Windows builds on the same reads.
+[`cross_os/`](../cross_os/README.md) compares Linux and Windows builds on the same reads: in CI both give byte-identical assemblies.
 
 ## Updating this copy
 
