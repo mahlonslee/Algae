@@ -1,0 +1,101 @@
+"""Jobs: what to assemble. One shortlist row is one job; a co-assembly set is one job of several runs."""
+
+from __future__ import annotations
+
+import csv
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import Config, ConfigError
+
+ACC_RE = re.compile(r"^[SDE]RR\d+$")
+
+
+@dataclass
+class Run:
+    acc: str
+    gbp_total: float | None = None     # None: size unknown (co-assembly extras not in the shortlist)
+    layout: str = "PAIRED"
+    cap_gbp: float = 10.0              # this run's share of the job's read cap
+
+
+@dataclass
+class Job:
+    name: str
+    runs: list[Run]
+    rank: int = 0
+    slice: str = ""
+    info: dict = field(default_factory=dict)
+
+    @property
+    def is_coassembly(self) -> bool:
+        return len(self.runs) > 1 or self.name.startswith("co_")
+
+    @property
+    def cap_gbp(self) -> float:
+        return sum(r.cap_gbp for r in self.runs)
+
+
+def read_shortlist(path: Path) -> list[dict]:
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rows = list(csv.DictReader(fh))
+    if rows and "acc" not in rows[0]:
+        raise ConfigError(f"{path}: no 'acc' column; is this the pilot shortlist?")
+    return rows
+
+
+def _float(v) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def build_jobs(cfg: Config) -> list[Job]:
+    rows = read_shortlist(cfg.path("shortlist"))
+    cap = float(cfg.run["cap_gbp"])
+    by_acc = {r["acc"]: r for r in rows}
+    jobs: list[Job] = []
+    for r in sorted(rows, key=lambda r: int(r.get("rank") or 10**9)):
+        acc = r["acc"].strip()
+        if not ACC_RE.match(acc):
+            raise ConfigError(f"shortlist: bad accession {acc!r}")
+        run = Run(acc, _float(r.get("gbp_total")), (r.get("librarylayout") or "PAIRED").upper(), cap)
+        info = {k: r.get(k, "") for k in ("organism", "habitat", "dominant_genus", "dominant_class",
+                                          "assumed_genome_mb", "est_cov_10gbp", "bioproject")}
+        jobs.append(Job(acc, [run], int(r.get("rank") or 0), r.get("slice", ""), info))
+    for i, co in enumerate(cfg.raw["coassembly"]):
+        accs = [a.strip() for a in co["runs"]]
+        bad = [a for a in accs if not ACC_RE.match(a)]
+        if bad:
+            raise ConfigError(f"coassembly {co['name']}: bad accession(s) {bad}")
+        share = cap / len(accs)
+        runs = []
+        for a in accs:
+            row = by_acc.get(a, {})
+            runs.append(Run(a, _float(row.get("gbp_total")),
+                            (row.get("librarylayout") or "PAIRED").upper(), share))
+        name = "co_" + re.sub(r"[^A-Za-z0-9_.-]", "_", str(co["name"]))
+        jobs.append(Job(name, runs, 100000 + i, "coassembly", {"runs": ",".join(accs)}))
+    return jobs
+
+
+def select_jobs(jobs: list[Job], cfg: Config, only: list[str] | None = None,
+                slices: list[str] | None = None, limit: int | None = None,
+                no_coassembly: bool = False) -> list[Job]:
+    out = jobs
+    if only:
+        want = set(only)
+        unknown = want - {j.name for j in jobs}
+        if unknown:
+            raise ConfigError(f"not in the shortlist or co-assembly sets: {', '.join(sorted(unknown))}")
+        out = [j for j in out if j.name in want]
+    slices = slices or cfg.run.get("include_slices") or []
+    if slices:
+        out = [j for j in out if any(j.slice.startswith(s) for s in slices)]
+    if no_coassembly:
+        out = [j for j in out if j.slice != "coassembly"]
+    if limit is not None:
+        out = out[:limit]
+    return out

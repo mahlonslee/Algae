@@ -48,7 +48,7 @@ F['fscore']=np.log10(F.use_mbp*F.euk_free)+F.hab_pri*0.3
 F=F.sort_values('fscore',ascending=False).groupby('organism').head(4)
 take(F,'F_unassigned_eukaryote',14,per_proj=2,why=lambda r: f"{r.euk_free*100:.0f}% of reads are eukaryotic but STAT names almost none as a known alga ({r.alg_share*100:.2f}%), with bacteria at {r.bact_share*100:.0f}%; habitat {r.habitat}. Could be an unreferenced alga, or a non-algal protist; pre-screen decides")
 # D symbiont hosts
-D=X[(X.habitat=='symbiont_host')|(X.pool=='HOSTGEN')].copy()
+D=X[((X.habitat=='symbiont_host')|(X.pool=='HOSTGEN'))&~X.culture].copy()
 D=D[D.alg>=2000]; D['host_genus']=D.organism.str.split().str[0]
 D['dscore']=np.log10(D.use_mbp*D.alg_share.fillna(0)+1e-9)
 D=D.sort_values('dscore',ascending=False)
