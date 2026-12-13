@@ -53,6 +53,26 @@ def network_ok(monkeypatch):
 
 # --------------------------------------------------------------------------- happy path
 
+def test_linear_organelle_bin_is_typed_and_placed(tmp):
+    cfg = make(tmp, env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_MITO_BIN": "1"}, qc__organelle_min_kb=1.0)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    qc = state(cfg, "SRR0000001")["stages"]["qc"]["facts"]
+    assert qc["organelle_candidates"] == 2
+    assert qc["organelles"] == {"plastid": 1, "mitochondrion": 1}
+    placed = (cfg.results_dir / "SRR0000001" / "placement" / "bins.tsv").read_text()
+    assert "bin.mito" in placed and "ns1circ0001" in placed
+
+
+def test_organelle_track_off(tmp):
+    cfg = make(tmp, qc__organelles=False)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    qc = state(cfg, "SRR0000001")["stages"]["qc"]["facts"]
+    assert "organelles" not in qc and "organelle_candidates" not in qc
+    assert not (cfg.results_dir / "SRR0000001" / "qc" / "organelles").exists()
+    # circles are still placed, as before
+    assert "ns1circ0001" in (cfg.results_dir / "SRR0000001" / "placement" / "bins.tsv").read_text()
+
+
 def test_full_run(tmp):
     cfg = make(tmp, coassembly=[{"name": "pond set", "runs": ["SRR0000001", "SRR0000004", "SRR0000099"]}])
     assert run(cfg) == 0
@@ -93,6 +113,14 @@ def test_full_run(tmp):
     assert qc["candidates"] == 2 and qc["tiers"] == {"HQ": 1, "rejected": 1} and qc["pass"] == ["bin.1"]
     placed = (cfg.results_dir / "SRR0000001" / "placement" / "bins.tsv").read_text()
     assert "bin.1" in placed and "ns1circ0001" in placed and "bin.2" not in placed
+
+    # the organelle track: the circle is typed and paired; bin.3 (100 bp) is too small to be a candidate
+    assert qc["organelle_candidates"] == 1 and qc["organelles"] == {"plastid": 1} and qc["organelles_paired"] == 1
+    org = (cfg.results_dir / "SRR0000001" / "qc" / "organelles" / "organelles.tsv").read_text()
+    assert "ns1circ0001\tcircle\tplastid" in org and "bin.3" not in org
+    assert not (cfg.results_dir / "SRR0000001" / "qc" / "organelle_candidates").exists()
+    org_call = [c for c in calls(tmp) if c["tool"] == "diamond"]
+    assert org_call, "DIAMOND ran once per job on nuclear and organelle candidates together"
 
     summary = (cfg.data / "pilot_summary.tsv").read_text().splitlines()
     assert len(summary) == 1 + 5

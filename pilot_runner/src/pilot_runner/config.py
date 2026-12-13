@@ -91,6 +91,8 @@ DEFAULTS: dict = {
     "stage_env": {"bin": {}, "qc": {}, "place": {}, "assemble": {}, "fetch": {}},
     "qc": {
         "min_bin_mb": 2.0,            # bins below this skip the eukaryote check (bacteria-sized or fragments)
+        "organelles": True,           # type circles and small bins as plastid/mitochondrion, pair with a nuclear bin
+        "organelle_min_kb": 5.0,      # smaller non-circular bins are not organelle candidates
         "diamond_db": "",
         "taxdump": "",
         "lineages": "",

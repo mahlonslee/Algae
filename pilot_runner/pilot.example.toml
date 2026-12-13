@@ -69,12 +69,14 @@ markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "
            "--lineage", 'D:\Algae_Data\busco\chlorophyta_odb12', 'D:\Algae_Data\busco\stramenopiles_odb12']   # ADJUST
 
 [qc]
-min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)
+min_bin_mb = 2.0          # smaller bins skip the eukaryote check; they and the circles go to the organelle track
+organelles = true         # type circles and small bins as plastid / mitochondrion and pair them with a nuclear bin
+organelle_min_kb = 5      # smaller non-circular bins are ignored
 # These three come from one build (see euk_qc/README.md, "Reference database"):
 #   .\euk_qc\scripts\build_qc_db.ps1 -DbDir 'D:\Algae_Data\db' -Diamond 'C:\bio\bin\diamond.exe'
 diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'           # ADJUST
 taxdump = 'D:\Algae_Data\db\taxdump'                     # ADJUST: holds nodes.dmp and names.dmp (the copy the .dmnd was built with)
-organelle_subjects = 'D:\Algae_Data\db\organelle_subjects.tsv'   # ADJUST
+organelle_subjects = 'D:\Algae_Data\db\organelle_subjects.tsv'   # ADJUST: also types organelles outside the bins
 markers_format = "busco"  # what [commands] markers writes; "generic" (+ marker_list) for a marker<TAB>contig list
 marker_list = ''          # all marker ids of the set, only with markers_format = "generic"
 euk_qc_config = ''        # optional params.json for euk_qc thresholds

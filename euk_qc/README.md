@@ -76,6 +76,30 @@ python -m euk_qc run --bins bins\ --out qc_out --markers markers\ ...
 
 Outputs of `run` in `--out`: `summary.tsv` (one row per bin), `<bin>.qc.json` (everything), `<bin>.contigs.tsv` (each contig's class and the reason), `<bin>.nuclear.fa`, `<bin>.plastid.fa`, `<bin>.mitochondrion.fa`, `<bin>.removed.fa`, and `params.json` with the exact thresholds used.
 
+### Organelles outside the bins: `euk_qc organelles`
+
+Plastids and mitochondria sit at 10 to 1,000 times nuclear depth, so a depth binner often puts them in small bins of their own or emits them as closed circles, away from their nucleus. `run` only sees organelle contigs that stayed inside a nuclear bin. `organelles` handles the rest of a sample:
+
+```
+python -m euk_qc organelles --seqs small_bins_and_circles/ --out org_out \
+    --bins-summary qc_out/summary.tsv --circular-glob "ns1circ*" \
+    --diamond hits.tsv --taxdump taxdump/ --organelle-subjects organelle_proteins.tsv --tiara tiara_out.txt
+```
+
+1. **Typing.** Each contig gets the same rules as inside a bin (host DNA first, then organelle-protein hits, Tiara, cyanobacteria- or alphaproteobacteria-like votes on a circular or deep contig). "Deep" here means at least 3x the deepest nuclear bin in the sample. A circular or deep contig whose DIAMOND votes say eukaryote (Tiara alone is not enough: deep nuclear repeats have no genes) but name no organelle is `organelle_untyped`: an organelle, type unknown. A linear file over 1 Mb is never untyped organelle. A file is a plastid, mitochondrion or untyped organelle when organelle contigs make up most of its length.
+2. **Pairing with a nuclear bin.** By lineage first: the consensus of the organelle genes' *eukaryote* hits (cyanobacterial and alphaproteobacterial hits say nothing about which alga it is) against each non-rejected bin's lineage in `summary.tsv`, domain to class. The bin agreeing to the deepest rank, at least phylum, wins; a tie is left unpaired and the candidates listed. A bin naming a different taxon at a shared rank is never a candidate, so a coral mitochondrion is not paired with a green alga. An untyped organelle is paired only by lineage. A plastid or mitochondrion with no lineage to phylum or deeper is paired only when the sample has exactly one candidate (one algal bin for a plastid) and the organelle is deeper than that nucleus; that pairing is flagged when the only evidence is bacteria-like votes, since a bacterial plasmid looks the same.
+
+Outputs: `organelles.tsv` (one row per file: type, size, depth, circular, lineage, paired bin and why), `organelle_contigs.tsv` (each contig's class and reason), `paired.tsv` (per nuclear bin: paired plastid, mitochondrion and untyped bp and files), `<bin>.paired_plastid.fa`, `<bin>.paired_mitochondrion.fa`, `<bin>.paired_untyped.fa`, and `unpaired.<type>.fa`.
+
+Pairing across samples by co-occurrence is not done: it needs the same organelle in many samples.
+
+**The organelle protein list.** Typing works best with `--organelle-subjects`, a list of the organelle-encoded proteins in the DIAMOND database. Without it, a plastid whose genes hit the alga itself is only `organelle_untyped` (the placement step can still call it a plastid from its rbcL or plastid 16S). To make one, add the RefSeq organelle proteins to the database and list them:
+
+```
+# from https://ftp.ncbi.nlm.nih.gov/refseq/release/plastid/ and .../mitochondrion/
+python -m euk_qc organelle-subjects --plastid plastid.1.protein.faa.gz --mitochondrion mitochondrion.1.protein.faa.gz --out organelle_proteins.tsv
+```
+
 Memory: the full NCBI taxonomy takes about 1 GB in Python; DIAMOND hits are held only for contigs in the given bins. Well within 64 GB.
 
 ## Reference database (build-db)
@@ -122,7 +146,7 @@ cd euk_qc
 python -m pytest
 ```
 
-66 tests: every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs), and six for the host-genome screen (non-coding coral contigs removed only with the screen, the host mitochondrion, the algal-genes guard and turning it off, a bin made mostly of sponge, host contigs left out of the nuclear depth, the table reader), and nine for `scan-markers` with a stand-in scanner that takes the real one's arguments and writes its hits table (tables mapped back to bins whose contig ids clash, every marker listed, `run` scoring the tables, the kept list reaching the scanner and matching versioned ids, a relative scanner path, the best lineage per bin, a missing scanner, and HMMER rescoring with real profiles built by pyhmmer, including a scanner build without `--emit-aa`), and eleven for `build-db` against a local mirror of the NCBI and EukProt files in their real formats (the genome picks, fallback to the next assembly when a protein file is missing, stopping when one cannot be fetched, merged taxids, resumed, complete-but-unrenamed and corrupt downloads, a stale taxdump checksum, a rebuild with other options not reusing the old combined FASTA, bracketed organism names, organelle and EukProt taxids including a genus name shared with an animal, and, with a DIAMOND binary, the full build followed by the pilot's own `diamond blastx` and `euk_qc run`). CI runs them on Windows and Linux with the official DIAMOND builds, and runs `build_qc_db.ps1` in Windows PowerShell 5.1.
+84 tests (5 skip without DIAMOND or pyhmmer): every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs), and six for the host-genome screen (non-coding coral contigs removed only with the screen, the host mitochondrion, the algal-genes guard and turning it off, a bin made mostly of sponge, host contigs left out of the nuclear depth, the table reader), eighteen for `organelles` (two algae each getting their own plastid circle and a linear mitochondrion, ties, conflicting and shallow lineages, host mitochondria, deep repeats not called organelles, and the protein-list helper), nine for `scan-markers` with a stand-in scanner that takes the real one's arguments and writes its hits table (tables mapped back to bins whose contig ids clash, every marker listed, `run` scoring the tables, the kept list reaching the scanner and matching versioned ids, a relative scanner path, the best lineage per bin, a missing scanner, and HMMER rescoring with real profiles built by pyhmmer, including a scanner build without `--emit-aa`), and eleven for `build-db` against a local mirror of the NCBI and EukProt files in their real formats (the genome picks, fallback to the next assembly when a protein file is missing, stopping when one cannot be fetched, merged taxids, resumed, complete-but-unrenamed and corrupt downloads, a stale taxdump checksum, a rebuild with other options not reusing the old combined FASTA, bracketed organism names, organelle and EukProt taxids including a genus name shared with an animal, and, with a DIAMOND binary, the full build followed by the pilot's own `diamond blastx` and `euk_qc run`). CI runs them on Windows and Linux with the official DIAMOND builds, and runs `build_qc_db.ps1` in Windows PowerShell 5.1.
 
 ## Not validated yet
 
