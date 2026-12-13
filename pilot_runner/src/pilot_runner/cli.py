@@ -189,7 +189,8 @@ def cmd_report(cfg: Config, a) -> int:
 
 def cmd_controls(cfg: Config, a) -> int:
     """Refresh the report and print the positive controls' verdict.
-    Exit code 0: pass (warnings allowed), 1: a control failed, 3: no control has finished."""
+    Exit code 0: pass (warnings allowed), 1: a control failed, 3: no control has finished,
+    5: no control in the selection."""
     # The whole report is refreshed (as after every job), so it is not cut down to slice E.
     jobs, sel = _jobs(cfg, a)
     rep: dict = {}
@@ -206,7 +207,7 @@ def cmd_controls(cfg: Config, a) -> int:
             det = f"  ({ch['detail']})" if ch["detail"] else ""
             print(f"  {ch['result']:<7} {ch['check']}{exp}{obs}{det}")
     print(f"\nreport: {out / 'pilot_report.html'}  every check: {out / 'controls_check.tsv'}")
-    return {"PASS": 0, "WARN": 0, "FAIL": 1}.get(cc["verdict"], 3)
+    return {"PASS": 0, "WARN": 0, "FAIL": 1, "NO_CONTROLS": 5}.get(cc["verdict"], 3)
 
 
 def cmd_autostart(cfg: Config, a) -> int:

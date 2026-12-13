@@ -1,6 +1,6 @@
 # First pilot run: control-run checklist
 
-Batch 4a runs the four positive controls (shortlist slice E) before anything else. Each is a culture of a known alga with a reference genome, so the right answer is known in advance. If the workflow recovers all of them, the other 107 runs can start. If it does not, the failure points at a setup problem, not at the samples.
+Batch 4a runs the four positive controls (shortlist slice E) before anything else. Each is a culture or near-monoculture of a known alga with a reference genome, so the right answer is known in advance. If the workflow recovers all of them, the other 107 runs can start. If it does not, the failure points at a setup problem, not at the samples.
 
 The report judges the controls automatically. Run it, read the verdict, and use this page for what each check means and what to do when one fails.
 
@@ -9,13 +9,13 @@ python -m pilot_runner controls --config pilot.toml          # verdict, plus eve
 python -m pilot_runner controls --config pilot.toml --all    # every check
 ```
 
-Exit code 0 means pass (warnings allowed), 1 means a control failed, and 3 means no control has finished yet. The same verdict is at the top of `pilot_report.html`, and every check is a row of `controls_check.tsv` next to it. Both are refreshed after every job.
+Exit code 0 means pass (warnings allowed), 1 means a control failed, 3 means no control has finished yet, and 5 means none was selected. The same verdict is at the top of `pilot_report.html`, and every check is a row of `controls_check.tsv` next to it. Both are refreshed after every job.
 
 ## 1. Before the run: smoke checks
 
 Tick these in order. All of them run on the PC in a normal Command Prompt.
 
-- [ ] **The runner's tests pass.** `cd pilot_runner`, then `python -m pytest`. 70 tests, about 30 seconds.
+- [ ] **The runner's tests pass.** `cd pilot_runner`, then `python -m pytest`. All tests pass, in about 30 seconds.
 - [ ] **The dry run passes.** `python pilot_runner/dryrun/dryrun.py "C:\LLM Projects\Algae_ID dryrun" --bio-bin C:\bio\bin`. About five minutes. It runs real sra-tools, DIAMOND, euk_qc and algae_markers on small data, with stand-ins for the assembler and solver.
 - [ ] **`check` reports no problems.** `python -m pilot_runner check --config pilot.toml` lists every tool, the Python packages, free space and network. Exit code 0.
 - [ ] **`plan` shows the right four jobs.** `python -m pilot_runner plan --config pilot.toml --slice E` lists the four controls in rank order (SRR37784535, ERR13834996, SRR7526649, ERR10493237) with their download mode, and prints the exact commands for the first one. ERR10493237 is single-end: the runner marks it skipped when it reaches it, unless you enable it (below).
@@ -37,13 +37,13 @@ The assembler (`bm-graph`) and the solver were stand-ins in every test so far. T
 
 ## 3. Expected results
 
-The report finds, in each control's results, the best bin named as the expected genus (by its 18S, its plastid marker or euk_qc's lineage; not rejected; best tier, then completeness) and checks it against the values below. **Target** passes; between target and **fail line** warns; past the fail line fails.
+The report finds, in each control's results, the best bin named as the expected genus (by its 18S or its plastid marker, or an 18S that stops at the expected class; not rejected; best tier, then completeness) and checks it against the values below. **Target** passes; between target and **fail line** warns; past the fail line fails.
 
 | | *Phaeodactylum tricornutum* | *Nannochloropsis* | *Chlamydomonas reinhardtii* | *Chlorella variabilis* |
 |---|---|---|---|---|
 | Run | SRR37784535, about 260x | ERR13834996, about 130x | SRR7526649, about 75x | ERR10493237, about 60x, single-end |
-| Sample | Phycosphere culture | Aquaculture tank, *N. gaditana* or *N. oceanica* | Culture | Culture, 58% bacterial reads |
-| Reference genome | CCAP 1055/1: 27.4 Mb | *N. gaditana* about 29 Mb; *N. oceanica* about 29 to 31 Mb, about 30 chromosomes | CC-503 v6: about 111 to 114 Mb, 64% GC | NC64A: 46.2 Mb, 67% GC |
+| Sample | Phycosphere sample dominated by the alga (labelled metagenome) | Aquaculture tank, *N. gaditana* or *N. oceanica* | Culture | Culture, 58% bacterial reads |
+| Reference genome | CCAP 1055/1: 27.4 Mb | *N. gaditana* about 29 Mb; *N. oceanica* about 29 to 31 Mb, about 30 chromosomes | CC-503 v5 / CC-4532 v6: about 111 to 114 Mb, 64% GC | NC64A: 46.2 Mb, 67% GC |
 | QC tier | HQ (MQ warns) | HQ (MQ warns) | HQ (MQ warns) | HQ (MQ warns) |
 | Completeness, % | target 85, fail below 60 | target 90, fail below 70 | target 90, fail below 70 | target 90, fail below 70 |
 | Contamination (effective duplication), % | target 5, fail above 10 | target 5, fail above 10 | target 5, fail above 10 | target 5, fail above 10 |
@@ -68,7 +68,7 @@ Checks on every control:
 | 18S novelty call | known species | new species, or no call | new genus or deeper |
 | Not a novelty candidate | | | the bin is a novelty candidate |
 | Plastid marker, plastid novelty | genus, known species | anything else (advisory only) | |
-| Plastid recovered | in the bin within ±15%, or a closed circle named as the genus | missing or the wrong size | |
+| Plastid recovered | in the bin within ±15%, or a closed circle named as the genus (circle length is not measured) | missing or the wrong size | |
 | Mitochondrion recovered | in the bin within ±25% | missing or the wrong size | |
 | Other novelty candidates in the sample | listed for a look (INFO), never a failure | | |
 
@@ -82,8 +82,9 @@ The values are in `src/pilot_runner/controls.py`. To change one without editing 
 - ***Phaeodactylum* is a diatom.** The diploid diatom solver test (T7) reached only 79.6% completeness, so its target is 85% with the fail line at 60%. Plastid 16S barely separates diatom ranks, so its plastid naming is advisory.
 - ***Chlamydomonas* needs the 150 Mb cap.** Under Xu's original 45 Mb cap its best bin held only 45.9% of the genome. A *Chlamydomonas* control that fails with a bin of about 45 Mb means the `--algae` profile, or the build with the raised cap, is not in use.
 - **Genome sizes** come from the reference assemblies. The ranges allow for repeats the assembler collapses (smaller) and for leftover bacterial or organelle contigs (larger).
-- **Nannochloropsis has two genus names.** *N. gaditana* is now *Microchloropsis gaditana*, and the two genera's 18S are identical, so the 18S name may stop at family or class. The report accepts both genera, and the plastid 16S names the species. The aquaculture tank may hold *N. oceanica* rather than *N. gaditana*; only the genus is checked.
-- **Organelle sizes** are the published plastid and mitochondrial genomes (*N. gaditana* strains vary, 115 to 118 kb and 38 to 42 kb). Organelles are often in their own closed circle rather than in the nuclear bin, which also passes. These checks only warn.
+- ***Phaeodactylum* is diploid.** Heterozygous regions can assemble twice, so a contamination or size warning on this control alone may be ploidy rather than contamination. Check `needs_review` and euk_qc's haplotig-like duplication before treating it as a problem.
+- **Nannochloropsis has two genus names.** *N. gaditana* is now *Microchloropsis gaditana*, and the two genera's 18S are identical, so the 18S name may stop above genus (the report sees it at class level, Eustigmatophyceae). The report accepts both genera, and the plastid 16S names the species. The aquaculture tank may hold *N. oceanica* rather than *N. gaditana*; only the genus is checked.
+- **Organelle sizes** are the published plastid and mitochondrial genomes (*N. gaditana* strains vary, 115 to 118 kb and 38 to 42 kb). The plastid often comes out as its own closed circle rather than in the nuclear bin; a circle named as the genus also passes, though its length is not measured. A mitochondrion must be in the bin. These checks only warn.
 
 ### What the novelty check does and does not test
 

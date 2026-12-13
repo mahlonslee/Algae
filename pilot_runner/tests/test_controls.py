@@ -307,3 +307,32 @@ def test_known_alga_as_novelty_candidate_fails(tmp):
     assert p["not a novelty candidate"]["result"] == "FAIL"
     assert p["plastid marker names the genus"]["result"] == "WARN"
     assert by["SRR37784535"]["verdict"] == "FAIL"
+
+
+def test_class_level_18s_still_finds_the_bin(tmp):
+    # a Phaeodactylum bin whose 18S stops at the class and whose plastid names nothing:
+    # the bin is still found, and the 18S check only warns
+    cls_only = "Eukaryota;TSAR;Stramenopiles;Gyrista;Bacillariophyceae"
+    cfg, store = make_cfg(tmp)
+    write_job(cfg.results_dir / "SRR37784535",
+              [qc("bin.1", "HQ", 93.0, 1.0, nuclear_bp=27_000_000, plastid_bp=117_000, mitochondrion_bp=77_000)],
+              [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": cls_only, "nuclear_novelty": "known_species",
+                "nuclear_best_identity": 99.9}],
+              [placement("bin.1:18S_x:1", "18S", 99.9, cls_only, "known_species")],
+              [locus("bin.1:18S_x:1", "bin.1", "18S")])
+    set_state(store, "SRR37784535", "done")
+    _, cc, by = run(cfg, store)
+    p = checks(cc, "SRR37784535")
+    assert p["expected genus recovered"]["result"] == "PASS"
+    assert p["18S names the genus"]["result"] == "WARN"
+    assert by["SRR37784535"]["verdict"] == "WARN"
+
+
+def test_partial_nested_override_and_bad_ranges(tmp):
+    over = tmp / "c.json"
+    over.write_text(json.dumps({"SRR37784535": {"completeness": {"pass": 95}}}))
+    c = controls.load_controls(over)["SRR37784535"]["completeness"]
+    assert c == {"pass": 95, "warn": 60}
+    over.write_text(json.dumps({"SRR9": {"genus": "X", "nuclear_mb": {"pass": 5, "warn": [1, 9]}}}))
+    with pytest.raises(ConfigError, match="nuclear_mb"):
+        controls.load_controls(over)

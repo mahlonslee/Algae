@@ -32,7 +32,7 @@ _SEVERITY = {INFO: 0, PASS: 0, WARN: 1, FAIL: 2}
 
 # Genus names that are the same organisms under another name. PR2 keeps some species under
 # their newer genus (Nannochloropsis gaditana is now Microchloropsis gaditana), and the two
-# genera's 18S are identical, so the 18S name can stop at family level.
+# genera's 18S are identical, so the 18S name can stop above genus (the report sees class level).
 GENUS_SYNONYMS = {
     "Nannochloropsis": ("Nannochloropsis", "Microchloropsis"),
     "Microchloropsis": ("Microchloropsis", "Nannochloropsis"),
@@ -58,20 +58,20 @@ CONTROLS: dict[str, dict] = {
     },
     "ERR13834996": {
         "organism": "Nannochloropsis (aquaculture tank, N. gaditana or N. oceanica)",
-        "genus": "Nannochloropsis", "class": "Eustigmatophyceae", "family_level_ok": True,
+        "genus": "Nannochloropsis", "class": "Eustigmatophyceae", "class_level_ok": True,
         "reference": "N. gaditana CCMP526 about 29 Mb, N. oceanica about 29-31 Mb (about 30 chromosomes); "
                      "plastid about 115-118 kb, mitochondrion about 38-42 kb",
         "nuclear_mb": {"pass": [24, 36], "warn": [18, 42]},
         "completeness": {"pass": 90, "warn": 70},
         "contamination": {"pass": 5, "warn": 10},
         "plastid_kb": 117.0, "mito_kb": 40.0,
-        "note": "Nannochloropsis and Microchloropsis 18S are identical, so the 18S name may stop at "
-                "family level; the plastid 16S names the species",
+        "note": "Nannochloropsis and Microchloropsis 18S are identical, so the 18S name may stop above "
+                "genus; the plastid 16S names the species",
     },
     "SRR7526649": {
         "organism": "Chlamydomonas reinhardtii",
         "genus": "Chlamydomonas", "class": "Chlorophyceae",
-        "reference": "CC-503 v6: about 111-114 Mb nuclear (17 chromosomes, 64% GC), plastid about 205 kb, "
+        "reference": "CC-503 v5 / CC-4532 v6: about 111-114 Mb nuclear (17 chromosomes, 64% GC), plastid about 205 kb, "
                      "mitochondrion 15.8 kb (linear)",
         "nuclear_mb": {"pass": [95, 125], "warn": [70, 150]},
         "completeness": {"pass": 90, "warn": 70},
@@ -117,7 +117,21 @@ def load_controls(path: str | Path | None) -> dict[str, dict]:
     if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
         raise ConfigError(f"[report] controls_file: {p} must map accessions to objects")
     for acc, over in data.items():
-        controls[acc] = {**controls.get(acc, {}), **over}
+        merged = dict(controls.get(acc, {}))
+        for k, v in over.items():   # nested ranges are merged too: {"completeness": {"pass": 80}}
+            merged[k] = {**merged[k], **v} if isinstance(v, dict) and isinstance(merged.get(k), dict) else v
+        controls[acc] = merged
+    for acc, c in controls.items():
+        for k in ("completeness", "contamination", "nuclear_mb"):
+            v = c.get(k)
+            if v is None:
+                continue
+            ok = isinstance(v, dict) and "pass" in v and "warn" in v
+            if ok and k == "nuclear_mb":
+                ok = all(isinstance(v[x], list) and len(v[x]) == 2 for x in ("pass", "warn"))
+            if not ok:
+                raise ConfigError(f"[report] controls_file: {acc} {k} needs 'pass' and 'warn'"
+                                  + (" as [low, high]" if k == "nuclear_mb" else ""))
     return controls
 
 
@@ -173,14 +187,15 @@ def _novelty(call: str) -> str:
     return WARN   # no call (no reference hit, not placed)
 
 
-def _target_bin(rows: list[dict], genus: str, cls: str, family_ok: bool) -> dict | None:
+def _target_bin(rows: list[dict], genus: str, cls: str) -> dict | None:
     """The best nuclear bin of the expected genus: not rejected, best tier, then completeness.
-    With family_ok, a bin whose 18S stops above genus in the expected class also counts."""
+    A bin whose 18S stops above genus in the expected class also counts; the 18S check then
+    grades it."""
     tiers = ["HQ", "MQ", "LQ", "unscored"]
 
     def is_it(r):
         named = any(names_genus(r.get(k, ""), genus) for k in ("nuclear_taxon", "plastid_taxon", "qc_lineage"))
-        if not named and family_ok and cls:
+        if not named and cls:
             named = cls in _tokens(r.get("nuclear_taxon", "")) and not r.get("nuclear_taxon", "").count("/")
         return named
     cands = [r for r in rows if r.get("kind") == "nuclear_bin" and r.get("tier") != "rejected" and is_it(r)]
@@ -221,7 +236,7 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
         add("peak RAM", f"<= {max_ram_gb:g} GB", f"{ram:g} GB", PASS if ram <= max_ram_gb * 1.05 else WARN,
             "" if ram <= max_ram_gb * 1.05 else "over [run] max_ram_gb: the machine may have paged")
 
-    b = _target_bin(rows, genus, cls, bool(exp.get("family_level_ok")))
+    b = _target_bin(rows, genus, cls)
     if b is None:
         best = next((r for r in rows if r.get("kind") == "nuclear_bin" and r.get("tier") != "rejected"), None)
         seen = (best.get("nuclear_taxon") or best.get("plastid_taxon") or best.get("qc_lineage") or "unnamed") \
@@ -262,8 +277,8 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
     elif names_genus(tax, genus):
         add("18S names the genus", genus, tax, PASS, f"{b.get('nuclear_identity', '')}% identity")
     elif "/" not in tax and cls and cls in _tokens(tax):
-        add("18S names the genus", genus, tax, PASS if exp.get("family_level_ok") else WARN,
-            "the 18S name stops above genus" + (" (expected for this genus)" if exp.get("family_level_ok") else ""))
+        add("18S names the genus", genus, tax, PASS if exp.get("class_level_ok") else WARN,
+            "the 18S name stops above genus" + (" (expected for this genus)" if exp.get("class_level_ok") else ""))
     else:
         add("18S names the genus", genus, tax, FAIL, "the 18S names another genus")
     if tax:
@@ -315,7 +330,7 @@ def _organelle(add, what, ref_kb, got_kb, tol, rows, genus):
                        and names_genus(r.get("plastid_taxon", ""), genus)), None)
     if circle is not None:
         add(f"{what} recovered", exp, f"closed circle {circle['bin']}", PASS,
-            "plastid came out as its own circle, named as the genus")
+            "plastid came out as its own circle, named as the genus (its length is not measured)")
     elif got_kb:
         add(f"{what} recovered", exp, f"{got_kb:g} kb in the bin", WARN,
             "partial or fragmented" if got_kb < lo else "longer than the reference: duplicates or a second organism")
