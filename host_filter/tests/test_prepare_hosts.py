@@ -310,4 +310,111 @@ def test_plan_runs_offline(tmp_path, capsys):
     extra = ["--shortlist", str(SHORTLIST)] if SHORTLIST.exists() else []
     assert ph.main(["plan", "--db", str(tmp_path)] + extra) == 0
     out = capsys.readouterr().out
-    assert "GCF_009914755.1" in out and "GB to download" in out
+    assert "GCF_009914755.1" in out and "GB still to download" in out
+
+
+# ------------------------------------------------------------ review follow-ups
+
+def test_file_changed_size_at_ncbi_is_still_fetched(ncbi, tmp_path):
+    """hosts.csv says one size, NCBI now serves a smaller file that matches its live MD5."""
+    h = publish(ncbi, "coral", "GCA_000000031.1", [("c1", rand_seq(80_000, 31))])
+    stale = dict(h, file_bytes=h["file_bytes"] + 5_000, md5="1" * 32)
+    notes = []
+    got = ph.download(tmp_path / "db", stale, log=notes.append)
+    assert hashlib.md5(got.read_bytes()).hexdigest() == h["md5"]
+    assert any("updated" in n for n in notes)
+
+
+def test_part_file_longer_than_the_server_file_starts_again(ncbi, tmp_path):
+    h = publish(ncbi, "coral", "GCA_000000032.1", [("c1", rand_seq(30_000, 32))])
+    dest = tmp_path / "g.fna.gz"
+    (tmp_path / "g.fna.gz.part").write_bytes(b"x" * (h["file_bytes"] + 100))
+    ph.fetch(ph.ftp_url(h), dest, 0, sleep=lambda s: None, log=lambda *a: None)
+    assert hashlib.md5(dest.read_bytes()).hexdigest() == h["md5"]
+
+
+def test_complete_part_file_is_taken_on_416(ncbi, tmp_path):
+    h = publish(ncbi, "coral", "GCA_000000033.1", [("c1", rand_seq(30_000, 33))])
+    dest = tmp_path / "g.fna.gz"
+    src = next(ncbi.rglob("*_genomic.fna.gz"))
+    (tmp_path / "g.fna.gz.part").write_bytes(src.read_bytes())
+    ph.fetch(ph.ftp_url(h), dest, 0, sleep=lambda s: None, log=lambda *a: None)
+    assert hashlib.md5(dest.read_bytes()).hexdigest() == h["md5"]
+
+
+def test_retry_budget_resets_after_progress(ncbi, tmp_path, monkeypatch):
+    """Ten drops in a row, each after some data, must not exhaust 3 retries."""
+    h = publish(ncbi, "coral", "GCA_000000034.1", [("c1", rand_seq(400_000, 34))])
+    drops = {"left": 10}
+    orig = Handler.do_GET
+
+    def flaky(self):
+        if drops["left"]:
+            drops["left"] -= 1
+            Handler.drop_after = 3_000
+        orig(self)
+    monkeypatch.setattr(Handler, "do_GET", flaky)
+    dest = tmp_path / "g.fna.gz"
+    ph.fetch(ph.ftp_url(h), dest, h["file_bytes"], retries=3, sleep=lambda s: None, log=lambda *a: None)
+    assert hashlib.md5(dest.read_bytes()).hexdigest() == h["md5"]
+
+
+def test_changed_thresholds_rerun_the_symbiont_check(ncbi, tmp_path):
+    coral, alga = rand_seq(200_000, 41), rand_seq(80_000, 42)
+    hosts = {
+        "alga": publish(ncbi, "alga", "GCA_000000041.1", [("a1", alga)], role="check"),
+        "coral": publish(ncbi, "coral", "GCA_000000042.1",
+                         [("chr1", coral), ("contam", alga[:40_000])], checks=["alga"]),
+    }
+    db = tmp_path / "db"
+    ph.build_host(db, hosts["coral"], hosts, 1, False, log=lambda *a: None)
+    log = []
+    ph.build_host(db, hosts["coral"], hosts, 1, False, log=log.append)
+    assert not any("screening" in l for l in log)
+    ph.build_host(db, hosts["coral"], hosts, 1, False, min_containment=0.5, log=log.append)
+    assert any("screening" in l for l in log)
+    assert "min_containment=0.5" in (db / "coral.exclude.txt").read_text()
+    # same exclude list as before, so the host sketch is not rebuilt
+    assert not any("sketching coral" in l for l in log)
+
+
+@needs_tomllib
+def test_config_never_leaves_a_dangling_host(tmp_path):
+    hosts = ph.load_hosts()
+    jobs = ph.load_jobs(hosts)
+    db = tmp_path / "db"
+    _fake_sketches(db, [])                                  # nothing sketched in this --db
+    mine = tmp_path / "my human.hsk"
+    mine.write_bytes(b"x")
+    cfg = tmp_path / "pilot.toml"
+    text = EXAMPLE_TOML.read_text()
+    text = text.replace("default = []", "default = [\"human\"]")
+    text = text.replace("# human = 'D:\\Algae_Data\\db\\host\\human.hsk'              # ADJUST",
+                        f"human = '{mine}'\nacropora_millepora = '{tmp_path / 'gone.hsk'}'")
+    text = text.replace("# SRR12345678 = [\"acropora\"]", "co_mine = [\"acropora_millepora\", \"human\"]")
+    cfg.write_text(text)
+    assert tomllib.loads(text)["host"]["by_job"] == {"co_mine": ["acropora_millepora", "human"]}
+    logs = []
+    ph.write_config(cfg, db, hosts, jobs, log=logs.append)
+    h = tomllib.loads(cfg.read_text())["host"]
+    assert h["sketches"]["human"] == str(mine) and h["default"] == ["human"]   # the user's own kept
+    assert h["by_job"]["co_mine"] == ["acropora_millepora", "human"]           # path kept, so is the row
+    if str(PILOT_SRC) not in sys.path:
+        sys.path.insert(0, str(PILOT_SRC))
+    from pilot_runner.config import load_config
+    load_config(cfg)
+    assert any("does not exist" in l for l in logs)
+
+
+def test_comments_above_the_next_table_are_kept():
+    text = ("[run]\nthreads = 8\n\n[host]\ndefault = []\n# old host note\n\n"
+            "[host.by_job]\n# example row\n\n# notes about placement\n[place]\ntree = 'x'\n")
+    new = ph.replace_host_tables(text, "[host]\ndefault = []\n")
+    assert "# notes about placement\n[place]" in new
+    assert "old host note" not in new and "example row" not in new
+
+
+def test_crlf_files_stay_crlf():
+    text = "[run]\r\nthreads = 8\r\n\r\n[host]\r\ndefault = []\r\n\r\n[place]\r\ntree = 'x'\r\n"
+    new = ph.replace_host_tables(text, "[host]\ndefault = [\"human\"]\n")
+    assert "\n" not in new.replace("\r\n", "")

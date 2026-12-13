@@ -21,7 +21,7 @@ python prepare_hosts.py run --db "D:\Algae_Data\db\host" --config "C:\LLM Projec
 ```
 
 - `plan` lists what will be downloaded and which runs use each host, and touches nothing.
-- `run` downloads about 2.0 GB from `ftp.ncbi.nlm.nih.gov` over HTTPS (no NCBI account, e-mail or API key needed), then sketches. Expect roughly half an hour after the download on 24 threads; most of it is human (3.1 Gb) and the two large dinoflagellate genomes used for the symbiont check. Peak memory is about 4 GB.
+- `run` downloads about 2.2 GB from `ftp.ncbi.nlm.nih.gov` over HTTPS (no NCBI account, e-mail or API key needed), then sketches. Expect roughly half an hour after the download on 24 threads; most of it is human (3.1 Gb) and the three dinoflagellate genomes used for the symbiont check. Peak memory is about 4 GB.
 - It is safe to stop (Ctrl+C, Wi-Fi drop, restart) and run the same command again: downloads resume where they stopped, every file is checked against its MD5, and finished sketches are skipped. A host that fails is reported at the end and the others carry on.
 - `--only human acropora_millepora` prepares just those hosts. `config` rewrites the `pilot.toml` tables from whatever sketches are present, without downloading.
 
@@ -36,7 +36,7 @@ What ends up in `D:\Algae_Data\db\host\`:
 
 ## What it writes to pilot.toml
 
-The `[host]`, `[host.sketches]`, `[host.by_habitat]` and `[host.by_job]` tables are replaced as a whole (the old file is kept as `pilot.toml.<date-time>.bak`); the rest of the file is left as it is. Your own `min_containment`, `min_hits`, `by_habitat` entries and any sketches of your own are kept. A host is only listed once its `.hsk` exists, so the runner's own check never fails on a missing sketch. With all sketches built it looks like this:
+The `[host]`, `[host.sketches]`, `[host.by_habitat]` and `[host.by_job]` tables are replaced as a whole (the old file is kept as `pilot.toml.<date-time>.bak`); the rest of the file is left as it is. Your own `min_containment`, `min_hits`, `by_habitat` entries and any sketches of your own are kept. A host is only listed once its `.hsk` exists, so the runner's own check never fails on a missing sketch. A sketch path you set yourself is kept when `--db` has no sketch of that name, and the new tables are checked with the pilot runner's own validation before the file is written. With all sketches built it looks like this:
 
 ```toml
 [host]
@@ -78,17 +78,33 @@ Human is T2T-CHM13v2.0 (GCF_009914755.1), the complete human genome, screened in
 
 ## The symbiont check
 
-A host reference assembled from whole animals or lichen thalli can contain contigs of its own alga, and screening against such a reference would delete the alga the pilot is looking for. `euk_qc` already keeps host-matching contigs whose genes vote algal, but that guard cannot see non-coding DNA. So before sketching a host that has `checks` in `hosts.csv`, the script sketches those algae (Chlorella variabilis and Micractinium conductrix for Paramecium, Coccomyxa for the lichens, Symbiodinium microadriaticum and Cladocopium goreaui for the cnidarians) and screens the host reference against them with the same thresholds as the real screen. Matching host contigs go to `<host>.exclude.txt` and are left out of the host sketch (`host_filter build --exclude`). The script prints how much was left out and warns when it is more than 5% of the assembly, which would mean the accession is not really the host.
+A host reference assembled from whole animals or lichen thalli can contain contigs of its own alga, and screening against such a reference would delete the alga the pilot is looking for. `euk_qc` already keeps host-matching contigs whose genes vote algal, but that guard cannot see non-coding DNA. So before sketching a host that has `checks` in `hosts.csv`, the script sketches those algae and screens the host reference against them. Matching host contigs go to `<host>.exclude.txt` and are left out of the host sketch (`host_filter build --exclude`). The script prints how much was left out and warns when it is more than 5% of the assembly, which would mean the accession is not really the host.
 
-The check is symmetric with the screen: an alga too divergent from the check genome to be found in the host reference (below about 95% identity) is also too divergent to be removed by a host sketch that contains it. A strain that is close to the check genome is what both catch.
+| Host | Check genomes |
+|---|---|
+| Paramecium bursaria (both strains) | Chlorella variabilis NC64A, Micractinium conductrix |
+| Acropora millepora, Cassiopea andromeda | Breviolum minutum Mf 1.05b (the "Symbiodinium sp. Mf1.05b" the shortlist found in these runs), Symbiodinium microadriaticum, Cladocopium goreaui |
+| Peltigera leucophlebia, Solorina crocea | Coccomyxa subellipsoidea C-169, the lichen phycobiont Coccomyxa SAG 216-7, Coccomyxa viridis |
+
+What it can and cannot catch: a contaminating contig is found only if it is within about 95% identity of one of the check genomes. Algal contamination from a strain far from all of them stays in the host sketch, and if the sample carries that same strain, the screen would remove the sample's alga there. That is why the check genomes include the exact symbiont strain the shortlist found in the cnidarian runs, and lichen-derived Coccomyxa. Two signs show it on the first real runs: a `host_reference_conflict` flag from `euk_qc`, or an algal bin with a large `removed_host_kmer_bp`. Then add the bin's contigs that matched (column `host` in `host_screen.tsv`) to `<host>.exclude.txt` and run `prepare_hosts.py run` again. The sketch is rebuilt because its exclude list changed. Note that a re-run of the check rewrites the exclude list, so for a lasting fix add a closer check genome to `hosts.csv`.
+
+The check uses `min_containment` and `min_hits` from `[host]` of the `--config` file (0.3 and 3 by default), or `--min-containment` / `--min-hits`. Changing them, or the checks in `hosts.csv`, makes the check run again. The host is re-sketched only if the list of excluded contigs changes.
 
 ## Adding runs or hosts
 
 - New runs (for example the second-wave host-genome shortlist): add rows to `job_hosts.csv` with `source` set to that shortlist's name and `hosts` as `;`-separated names from `hosts.csv`, then run `prepare_hosts.py run` again. Only the new hosts are downloaded.
 - A new host: add a row to `hosts.csv`. `assembly_dir` is the folder name on `https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/xxx/xxx/xxx/` (accession, underscore, assembly name), `file_bytes` and `md5` come from that folder's listing and `md5checksums.txt`. Add `checks` if the assembly could hold an alga.
 - `plan --shortlist <csv>` lists runs of a shortlist that have no row yet; those are screened against human only.
-- If NCBI replaces a file, the script accepts it when it matches NCBI's current MD5 and says so; update the row.
+- If NCBI replaces a file, the script accepts it when it matches NCBI's current MD5, even if the size changed, and says so. Update the row.
 
 ## Tests
 
-`host_filter/tests/test_prepare_hosts.py` (run with the rest of `python -m pytest` in `host_filter`): every pilot run has a row, the manifest is consistent, a download cut off midway resumes with a range request (and starts again when the server ignores it), a corrupt file is downloaded again, a removed assembly gives a clear error, a host reference with a symbiont contig gets that contig excluded so that the alga screens clean and the host does not, and the `pilot.toml` tables pass the pilot runner's own config check, keep the user's settings, survive Windows line endings and are unchanged on a second run. No test touches the network.
+`host_filter/tests/test_prepare_hosts.py` runs with the rest of `python -m pytest` in `host_filter`, and no test touches the network. It covers:
+
+- every pilot run has a row, and the manifest is consistent;
+- a download cut off midway resumes with a range request, starts again when the server ignores the range, survives many drops in a row as long as each one gets some data, and handles a `.part` file that is complete or too long;
+- a file NCBI has since changed in size and MD5 is accepted when it matches NCBI's live MD5;
+- a corrupt file is downloaded again, and a removed assembly gives a clear error;
+- a host reference with a symbiont contig gets that contig excluded, so the alga screens clean and the host does not;
+- changed thresholds re-run the check but do not re-sketch when the exclude list is the same;
+- the `pilot.toml` tables pass the pilot runner's own config check, keep the user's settings and their own sketch paths, never leave a job pointing at a missing sketch, keep comments above the next table, keep Windows line endings, and are unchanged on a second run.

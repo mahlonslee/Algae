@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -160,24 +161,36 @@ def live_md5(url: str) -> str:
     return ""
 
 
+def _total_from_range(value) -> int | None:
+    """N from a Content-Range header 'bytes a-b/N' or 'bytes */N'."""
+    m = re.search(r"/(\d+)\s*$", value or "")
+    return int(m.group(1)) if m else None
+
+
 def fetch(url: str, dest: Path, size: int = 0, retries: int = 8, log=print, sleep=time.sleep) -> None:
-    """Download url to dest through dest.part, resuming after a dropped connection."""
+    """Download url to dest through dest.part, resuming after a dropped connection.
+
+    The server's own length is the truth (Content-Range or Content-Length); `size`, from
+    hosts.csv, is only used for progress when the server gives none. `retries` counts
+    attempts in a row that got no data, so a long download on flaky Wi-Fi keeps going."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     failures = 0
     while True:
         have = part.stat().st_size if part.exists() else 0
-        if size and have > size:
-            part.unlink()
-            have = 0
+        err = None
         try:
             with _open(url, have) as r:
                 status = getattr(r, "status", 200)
-                mode = "ab" if (have and status == 206) else "wb"
-                if mode == "wb" and have:
-                    log(f"    server ignored the resume request; starting {dest.name} again")
-                total = size or int(r.headers.get("Content-Length") or 0) + (have if mode == "ab" else 0)
-                got = have if mode == "ab" else 0
+                if have and status == 206:
+                    mode, got = "ab", have
+                    total = _total_from_range(r.headers.get("Content-Range")) or 0
+                else:
+                    if have:
+                        log(f"    server ignored the resume request; starting {dest.name} again")
+                    mode, got = "wb", 0
+                    total = int(r.headers.get("Content-Length") or 0)
+                shown = total or size
                 last = time.monotonic()
                 with open(part, mode) as out:
                     while True:
@@ -187,26 +200,37 @@ def fetch(url: str, dest: Path, size: int = 0, retries: int = 8, log=print, slee
                         out.write(block)
                         got += len(block)
                         if time.monotonic() - last > 5:
-                            pct = f" ({got / total:.0%})" if total else ""
+                            pct = f" ({min(got / shown, 1):.0%})" if shown else ""
                             log(f"    {dest.name}: {got / 1e6:,.0f} MB{pct}")
                             last = time.monotonic()
             if total and got < total:
                 raise OSError(f"connection closed at {got:,} of {total:,} bytes")
+            if total and got > total:
+                part.unlink()
+                raise OSError(f"got {got:,} bytes but the server said {total:,}; starting again")
             part.replace(dest)
             return
         except urllib.error.HTTPError as exc:
-            if exc.code == 416 and size and have == size:       # already complete
-                part.replace(dest)
-                return
-            if exc.code in (403, 404, 410):
+            if exc.code == 416:                 # nothing left after `have` bytes
+                n = _total_from_range(exc.headers.get("Content-Range") if exc.headers else None)
+                if n is not None and have == n:
+                    part.replace(dest)
+                    return
+                part.unlink(missing_ok=True)    # longer than the file, or unknown: start again
+                err = exc
+            elif exc.code in (403, 404, 410):
                 raise PrepError(f"{url}: HTTP {exc.code}. The assembly may have been replaced; "
                                 "look it up on NCBI and update hosts.csv") from exc
+            else:
+                err = exc
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             err = exc
-        except (urllib.error.URLError, OSError) as exc:
-            err = exc
+        if part.exists() and part.stat().st_size > have:
+            failures = 0                        # this attempt made progress
         failures += 1
         if failures > retries:
-            raise PrepError(f"{url}: {err} (gave up after {retries} retries; run again to resume)")
+            raise PrepError(f"{url}: {err} ({retries} retries in a row got nothing; "
+                            "run again to resume)")
         wait = min(300, 10 * 2 ** (failures - 1))
         log(f"    download interrupted ({err}); retrying in {wait} s")
         sleep(wait)
@@ -245,7 +269,7 @@ def host_filter(args: list[str], log=print) -> None:
     env["PYTHONPATH"] = str(SRC) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     cmd = [sys.executable, "-m", "host_filter"] + args
     log("    " + subprocess.list2cmdline(cmd))
-    res = subprocess.run(cmd, env=env)
+    res = subprocess.run(cmd, env=env, check=False)
     if res.returncode:
         raise PrepError(f"host_filter {args[0]} failed (exit code {res.returncode})")
 
@@ -254,8 +278,20 @@ def _fresh(out: Path, inputs) -> bool:
     return out.exists() and all(out.stat().st_mtime >= p.stat().st_mtime for p in inputs if p.exists())
 
 
-def symbiont_check(db: Path, h: dict, hosts: dict, threads: int, log=print) -> Path:
-    """Screen the host reference against its algal symbionts; write <host>.exclude.txt."""
+def _first_line(path: Path) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.readline().rstrip("\n")
+    except OSError:
+        return ""
+
+
+def symbiont_check(db: Path, h: dict, hosts: dict, threads: int, min_containment: float = 0.3,
+                   min_hits: int = 3, log=print) -> Path:
+    """Screen the host reference against its algal symbionts; write <host>.exclude.txt.
+
+    The first line of the exclude file records the checks and thresholds used, so a change
+    to either in hosts.csv or pilot.toml makes the check run again."""
     chk = db / "symbiont_check"
     chk.mkdir(parents=True, exist_ok=True)
     ref = genome_path(db, h)
@@ -270,11 +306,14 @@ def symbiont_check(db: Path, h: dict, hosts: dict, threads: int, log=print) -> P
         sketches.append(sk)
     table = chk / f"{h['name']}.vs_symbionts.tsv"
     exclude = db / f"{h['name']}.exclude.txt"
-    if _fresh(exclude, [ref, *sketches]) and table.exists():
+    header = (f"# {h['name']} ({h['accession']}) contigs matching {', '.join(h['checks'])} "
+              f"(min_containment={min_containment}, min_hits={min_hits}); left out of {h['name']}.hsk")
+    if _fresh(exclude, [ref, *sketches]) and table.exists() and _first_line(exclude) == header:
         return exclude
     log(f"  screening {h['name']} reference against {', '.join(h['checks'])}")
     host_filter(["screen", "--contigs", str(ref), "--sketch", *map(str, sketches),
-                 "--out", str(table), "--threads", str(threads)], log)
+                 "--out", str(table), "--threads", str(threads),
+                 "--min-containment", str(min_containment), "--min-hits", str(min_hits)], log)
     ids, bp, total = [], 0, 0
     with open(table, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
@@ -282,13 +321,11 @@ def symbiont_check(db: Path, h: dict, hosts: dict, threads: int, log=print) -> P
             if row["call"] == "host":           # "host" here means: matches the symbiont
                 ids.append((row["contig"], row["host"], row["containment"], row["length"]))
                 bp += int(row["length"])
+    content = header + "\n" + "".join(f"{cid}\t{sym}\tcontainment={cont}\tlength={length}\n"
+                                      for cid, sym, cont, length in ids)
     tmp = exclude.with_name(exclude.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(f"# {h['name']} ({h['accession']}) contigs matching {', '.join(h['checks'])}; "
-                 f"left out of {h['name']}.hsk\n")
-        for cid, sym, cont, length in ids:
-            fh.write(f"{cid}\t{sym}\tcontainment={cont}\tlength={length}\n")
-    tmp.replace(exclude)
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(exclude)        # the host sketch is rebuilt only if the list of ids changed
     share = bp / total if total else 0
     log(f"  {len(ids):,} {h['name']} contigs ({bp / 1e6:,.2f} Mb, {share:.2%} of the assembly) "
         f"match a symbiont and are left out")
@@ -298,14 +335,25 @@ def symbiont_check(db: Path, h: dict, hosts: dict, threads: int, log=print) -> P
     return exclude
 
 
-def build_host(db: Path, h: dict, hosts: dict, threads: int, skip_checks: bool, log=print) -> Path:
+def _sketch_inputs(h: dict, exclude) -> str:
+    """What a host sketch was built from: the genome's MD5 and the excluded contig ids."""
+    ids = ""
+    if exclude:
+        ids = "".join(sorted(l.split("\t")[0] + "\n" for l in exclude.read_text(encoding="utf-8").splitlines()
+                             if l.strip() and not l.startswith("#")))
+    return f"genome_md5={h['md5']} exclude_sha1={hashlib.sha1(ids.encode()).hexdigest()}\n"
+
+
+def build_host(db: Path, h: dict, hosts: dict, threads: int, skip_checks: bool,
+               min_containment: float = 0.3, min_hits: int = 3, log=print) -> Path:
     ref = download(db, h, log)
     exclude = None
     if h["checks"] and not skip_checks:
-        exclude = symbiont_check(db, h, hosts, threads, log)
+        exclude = symbiont_check(db, h, hosts, threads, min_containment, min_hits, log)
     out = db / f"{h['name']}.hsk"
-    inputs = [ref] + ([exclude] if exclude else [])
-    if _fresh(out, inputs):
+    stamp = out.with_name(out.name + ".inputs")
+    want = _sketch_inputs(h, exclude)
+    if out.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == want:
         log(f"  {out.name} is up to date")
         return out
     log(f"  sketching {h['name']} ({h['genome_mb']} Mb)")
@@ -313,7 +361,9 @@ def build_host(db: Path, h: dict, hosts: dict, threads: int, skip_checks: bool, 
             "--threads", str(threads)]
     if exclude:
         args += ["--exclude", str(exclude)]
+    stamp.unlink(missing_ok=True)
     host_filter(args, log)
+    stamp.write_text(want, encoding="utf-8")
     return out
 
 
@@ -321,24 +371,26 @@ def build_host(db: Path, h: dict, hosts: dict, threads: int, skip_checks: bool, 
 
 HEADER_RE = re.compile(r"^\s*\[")
 HOST_TABLE_RE = re.compile(r"^\s*\[\s*host\s*(\.[^\]]*)?\]\s*(#.*)?$")
+PILOT_SRC = HERE.parent.parent / "pilot_runner" / "src"
 
 
 def toml_str(s: str) -> str:
     """A TOML string; literal (single-quoted) so Windows backslashes stay as they are."""
-    if "'" not in s and "\n" not in s:
+    if "'" not in s and "\n" not in s and s.isprintable():
         return f"'{s}'"
-    return json.dumps(s)          # a JSON string is a valid TOML basic string
+    return json.dumps(s, ensure_ascii=False)    # a JSON string is a valid TOML basic string
 
 
 def toml_list(items) -> str:
-    return "[" + ", ".join(json.dumps(x) for x in items) + "]"
+    return "[" + ", ".join(json.dumps(x, ensure_ascii=False) for x in items) + "]"
 
 
 def host_block(sketches: dict, default: list, by_job: dict, by_habitat: dict,
                min_containment, min_hits) -> str:
+    q = lambda k: json.dumps(k, ensure_ascii=False)     # noqa: E731
     lines = [
         "[host]",
-        "# Written by host_filter/hosts/prepare_hosts.py; run it again to refresh this block.",
+        "# Written by host_filter/hosts/prepare_hosts.py; run it again to refresh these tables.",
         "# Host-genome screen before the eukaryote check (host_filter, see host_filter/README.md).",
         f"default = {toml_list(default)}",
         f"min_containment = {min_containment}",
@@ -346,32 +398,78 @@ def host_block(sketches: dict, default: list, by_job: dict, by_habitat: dict,
         "",
         "[host.sketches]",
     ]
-    lines += [f"{json.dumps(n)} = {toml_str(p)}" for n, p in sketches.items()]
+    lines += [f"{q(n)} = {toml_str(p)}" for n, p in sketches.items()]
     lines += ["", "[host.by_habitat]"]
-    lines += [f"{json.dumps(k)} = {toml_list(v)}" for k, v in by_habitat.items()]
+    lines += [f"{q(k)} = {toml_list(v)}" for k, v in by_habitat.items()]
     lines += ["", "[host.by_job]"]
-    lines += [f"{json.dumps(k)} = {toml_list(v)}" for k, v in by_job.items()]
+    lines += [f"{q(k)} = {toml_list(v)}" for k, v in by_job.items()]
     return "\n".join(lines) + "\n"
 
 
+def _is_comment(line: str) -> bool:
+    return line.lstrip().startswith("#")
+
+
 def replace_host_tables(text: str, block: str) -> str:
-    """Remove every [host] / [host.*] table and put `block` where the first one was."""
-    out, at, skipping = [], None, False
+    """Remove every [host] / [host.*] table and put `block` where the first one was.
+
+    Comment lines written directly above the next (non-host) table, after a blank line,
+    belong to that table and are kept. Line endings follow the file's own."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    block = block.replace("\n", nl)
+    out, at, skipping, skipped = [], None, False, []
     for line in text.splitlines(keepends=True):
         if HEADER_RE.match(line):
-            skipping = bool(HOST_TABLE_RE.match(line))
+            is_host = bool(HOST_TABLE_RE.match(line))
+            if skipping and not is_host:
+                keep = []
+                i = len(skipped)
+                while i and _is_comment(skipped[i - 1]):
+                    i -= 1
+                if i < len(skipped) and (i == 0 or not skipped[i - 1].strip()):
+                    keep = skipped[i:]
+                out.extend(keep)
+            skipping, skipped = is_host, []
             if skipping and at is None:
                 at = len(out)
-        if not skipping:
+        if skipping:
+            skipped.append(line)
+        else:
             out.append(line)
     if at is None:
         if out and not out[-1].endswith("\n"):
-            out[-1] += "\n"
-        out.append("\n")
+            out[-1] += nl
+        out.append(nl)
         at = len(out)
     elif at > 0 and out[at - 1].strip():
-        block = "\n" + block
-    return "".join(out[:at]) + block + "\n" + "".join(out[at:]).lstrip("\n")
+        block = nl + block
+    after = "".join(out[at:]).lstrip("\r\n")
+    return "".join(out[:at]) + block + (nl + after if after else "")
+
+
+def _pilot_check(data: dict):
+    """pilot_runner's own validation of a parsed pilot.toml, or None if it cannot be imported."""
+    if PILOT_SRC.is_dir() and str(PILOT_SRC) not in sys.path:
+        sys.path.append(str(PILOT_SRC))
+    try:
+        from pilot_runner.config import ConfigError, config_from_dict
+    except ImportError:
+        return None
+    try:
+        config_from_dict(data)
+        return ""
+    except (ConfigError, ValueError, TypeError, KeyError) as exc:
+        return str(exc) or exc.__class__.__name__
+
+
+def config_thresholds(config) -> tuple:
+    """[host] min_containment and min_hits from pilot.toml, or the defaults."""
+    try:
+        import tomllib
+        h = tomllib.loads(Path(config).read_text(encoding="utf-8")).get("host", {})
+        return h.get("min_containment", 0.3), h.get("min_hits", 3)
+    except (ImportError, OSError, ValueError):
+        return 0.3, 3
 
 
 def write_config(config: Path, db: Path, hosts: dict, jobs: dict, log=print) -> dict:
@@ -379,23 +477,44 @@ def write_config(config: Path, db: Path, hosts: dict, jobs: dict, log=print) -> 
         import tomllib
     except ImportError as exc:      # Python 3.10 or older
         raise PrepError("writing pilot.toml needs Python 3.11 or newer (tomllib)") from exc
+    db = Path(db).resolve()
     text = config.read_text(encoding="utf-8")
-    cur = tomllib.loads(text).get("host", {})
+    try:
+        old_data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PrepError(f"{config} does not parse as TOML ({exc}); fix it first") from exc
+    cur = old_data.get("host", {})
     ours = {n for n, h in hosts.items() if h["role"] == "host"}
     have = {n for n in ours if (db / f"{n}.hsk").exists()}
 
-    sketches = {n: p for n, p in cur.get("sketches", {}).items() if n not in ours}   # keep the user's own
-    for n in ours:
-        if n in have:
-            sketches[n] = str(db / f"{n}.hsk")
+    sketches = {}
+    for n, p in cur.get("sketches", {}).items():
+        if n not in ours or n not in have:
+            sketches[n] = p                     # the user's own, or one of ours not in this --db
+            if n in ours and not Path(p).exists():
+                log(f"  WARNING: keeping [host.sketches] {n} = {p}, but that file does not exist "
+                    f"and {db} has no {n}.hsk either")
+    for n in sorted(have, key=list(hosts).index):
+        sketches[n] = str(db / f"{n}.hsk")
     default = [n for n in cur.get("default", []) if n in sketches]
-    default += [n for n, h in hosts.items() if h["default"] and n in have and n not in default]
-    by_job = {k: v for k, v in cur.get("by_job", {}).items() if k not in jobs}
-    missing = {}
+    default += [n for n, h in hosts.items() if h["default"] and n in sketches and n not in default]
+    for n, h in hosts.items():
+        if h["default"] and n not in sketches:
+            log(f"  WARNING: {n} is not sketched in {db}, so it is not screened in every job yet")
+
+    by_job, missing = {}, {}
+    for job, names in cur.get("by_job", {}).items():
+        if job not in jobs:                     # the user's own rows (e.g. co-assemblies)
+            use = [n for n in names if n in sketches]
+            if use != names:
+                log(f"  WARNING: [host.by_job] {job}: no sketch for "
+                    f"{[n for n in names if n not in sketches]}; left out")
+            if use:
+                by_job[job] = use
     for job, names in jobs.items():
-        use = [n for n in names if n in have]
+        use = [n for n in names if n in sketches]
         for n in names:
-            if n not in have:
+            if n not in sketches:
                 missing.setdefault(n, []).append(job)
         if use:
             by_job[job] = use
@@ -403,14 +522,33 @@ def write_config(config: Path, db: Path, hosts: dict, jobs: dict, log=print) -> 
     block = host_block(sketches, default, by_job, by_habitat,
                        cur.get("min_containment", 0.3), cur.get("min_hits", 3))
     new = replace_host_tables(text, block)
-    parsed = tomllib.loads(new)["host"]           # never write a file that does not parse
-    assert parsed["sketches"] == sketches and parsed["by_job"] == by_job
+    try:
+        new_data = tomllib.loads(new)           # never write a file that does not parse
+    except tomllib.TOMLDecodeError as exc:
+        raise PrepError(f"could not rewrite [host] in {config} safely ({exc}); "
+                        "edit the [host] tables by hand") from exc
+    parsed = new_data["host"]
+    if parsed["sketches"] != sketches or parsed["by_job"] != by_job or parsed["default"] != default:
+        raise PrepError(f"could not rewrite [host] in {config} safely; edit the [host] tables by hand")
+    rest_old = {k: v for k, v in old_data.items() if k != "host"}
+    rest_new = {k: v for k, v in new_data.items() if k != "host"}
+    if rest_old != rest_new:
+        raise PrepError(f"rewriting [host] would change other settings of {config}; "
+                        "edit the [host] tables by hand")
+    problem = _pilot_check(new_data)
+    if problem and _pilot_check(old_data) != problem:
+        raise PrepError(f"the pilot runner would reject the new [host] tables: {problem}")
     if new != text:
         backup = config.with_name(config.name + time.strftime(".%Y%m%d-%H%M%S.bak"))
         shutil.copy2(config, backup)
         tmp = config.with_name(config.name + ".tmp")
-        tmp.write_text(new, encoding="utf-8", newline="")
-        tmp.replace(config)
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(new)
+        try:
+            tmp.replace(config)
+        except OSError as exc:
+            raise PrepError(f"could not replace {config} ({exc}); is it open in an editor? "
+                            f"The new version is in {tmp.name}") from exc
         log(f"wrote [host] in {config} (backup: {backup.name})")
     else:
         log(f"[host] in {config} is already up to date")
@@ -426,7 +564,7 @@ def cmd_plan(args, hosts, jobs) -> int:
     names = needed(hosts, jobs, args.only)
     checks = list(dict.fromkeys(c for n in names for c in hosts[n]["checks"]))
     db = Path(args.db)
-    total = 0
+    total = 0                       # still to download
     print(f"{'genome':30} {'role':6} {'accession':16} {'download':>9}  status")
     for n in names + checks:
         h = hosts[n]
@@ -434,8 +572,9 @@ def cmd_plan(args, hosts, jobs) -> int:
         status = ("sketched" if (db / f"{n}.hsk").exists() else "downloaded" if g.exists() else "to do") \
             if h["role"] == "host" else ("downloaded" if g.exists() else "to do")
         print(f"{n:30} {h['role']:6} {h['accession']:16} {h['file_bytes'] / 1e6:8,.0f}M  {status}")
-        total += h["file_bytes"]
-    print(f"\n{len(names)} hosts, {len(checks)} symbiont checks, {total / 1e9:.2f} GB to download in all")
+        if not g.exists():
+            total += h["file_bytes"]
+    print(f"\n{len(names)} hosts, {len(checks)} symbiont checks, {total / 1e9:.2f} GB still to download")
     users = {}
     for job, hs in jobs.items():
         for n in hs:
@@ -451,15 +590,20 @@ def cmd_plan(args, hosts, jobs) -> int:
 
 
 def cmd_run(args, hosts, jobs) -> int:
-    db = Path(args.db)
+    db = Path(args.db).resolve()
     db.mkdir(parents=True, exist_ok=True)
     names = needed(hosts, jobs, args.only)
+    mc, mh = config_thresholds(args.config) if args.config else (0.3, 3)
+    if args.min_containment is not None:
+        mc = args.min_containment
+    if args.min_hits is not None:
+        mh = args.min_hits
     failed = []
     for n in names:
         print(f"[{n}]", flush=True)
         try:
-            build_host(db, hosts[n], hosts, args.threads, args.skip_checks)
-        except PrepError as exc:
+            build_host(db, hosts[n], hosts, args.threads, args.skip_checks, mc, mh)
+        except (PrepError, OSError) as exc:
             print(f"  FAILED: {exc}", flush=True)
             failed.append(n)
     if args.config:
@@ -492,6 +636,10 @@ def main(argv=None) -> int:
     r.add_argument("--config", help="pilot.toml to fill in (optional)")
     r.add_argument("--threads", type=int, default=os.cpu_count() or 1)
     r.add_argument("--only", nargs="+", help="just these hosts (default: every host a job uses, plus human)")
+    r.add_argument("--min-containment", type=float,
+                   help="symbiont check threshold (default: [host] min_containment of --config, else 0.3)")
+    r.add_argument("--min-hits", type=int,
+                   help="symbiont check threshold (default: [host] min_hits of --config, else 3)")
     r.add_argument("--skip-checks", action="store_true",
                    help="do not screen host references for symbiont contigs (not recommended)")
     c = sub.add_parser("config", parents=[common], help="only fill [host] in pilot.toml from the sketches present")
@@ -501,7 +649,7 @@ def main(argv=None) -> int:
         hosts = load_hosts(Path(args.hosts))
         jobs = load_jobs(hosts, Path(args.jobs))
         return {"plan": cmd_plan, "run": cmd_run, "config": cmd_config}[args.cmd](args, hosts, jobs)
-    except PrepError as exc:
+    except (PrepError, OSError) as exc:
         print(f"prepare_hosts: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
