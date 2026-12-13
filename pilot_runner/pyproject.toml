@@ -18,5 +18,8 @@ pilot-runner = "pilot_runner.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+pilot_runner = ["dashboard_assets/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

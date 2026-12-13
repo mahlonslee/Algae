@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Algae pilot dashboard</title>
+<!-- One file, no internet: the report's data is inside the <script id="report-data"> below,
+     put there by pilot_runner (dashboard.py). Another pilot_report.json can be opened from the page. -->
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.04);
+  --tier-HQ: #257de0; --tier-MQ: #f47230; --tier-LQ: #00b894; --tier-other: #9c9c9c;
+  --nov-0: #a3a3a3;   /* known species: neutral */
+  --nov-1: #84b9f3; --nov-2: #519ced; --nov-3: #257de0; --nov-4: #1b64be; --nov-5: #0e3d7e;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d; --good-text: #006c10;
+  --band-a: rgba(37,125,224,0.06); --band-b: rgba(37,125,224,0.0);
+  --banner: #fff4d6; --banner-ink: #5a4100;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.05);
+    --tier-HQ: #338ced; --tier-MQ: #e76624; --tier-LQ: #00a888; --tier-other: #6b6b6b;
+    --nov-0: #6b6b6b;
+    --nov-1: #1757ac; --nov-2: #257de0; --nov-3: #519ced; --nov-4: #84b9f3; --nov-5: #b6d5f8;
+    --good-text: #53c556; --band-a: rgba(51,140,237,0.09);
+    --banner: #3a2f10; --banner-ink: #f5dc9a;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.05);
+  --tier-HQ: #338ced; --tier-MQ: #e76624; --tier-LQ: #00a888; --tier-other: #6b6b6b;
+  --nov-0: #6b6b6b;
+  --nov-1: #1757ac; --nov-2: #257de0; --nov-3: #519ced; --nov-4: #84b9f3; --nov-5: #b6d5f8;
+  --good-text: #53c556; --band-a: rgba(51,140,237,0.09);
+  --banner: #3a2f10; --banner-ink: #f5dc9a;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body.viz-root { background: var(--page); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1440px; margin: 0 auto; padding: 20px 24px 60px; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; justify-content: space-between; }
+h1 { font-size: 22px; margin: 0; font-weight: 650; }
+h2 { font-size: 15px; margin: 0 0 2px; font-weight: 620; }
+.sub { color: var(--text-secondary); font-size: 13px; }
+.tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+button, select, input[type=search] { font: inherit; font-size: 13px; color: var(--text-primary);
+  background: var(--surface-1); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 10px; }
+button { cursor: pointer; }
+button:hover, select:hover { background: var(--wash); }
+button[aria-pressed="true"] { border-color: var(--text-primary); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--tier-HQ); outline-offset: 2px; }
+.banner { margin: 14px 0 0; padding: 9px 14px; border-radius: 8px; background: var(--banner); color: var(--banner-ink);
+  font-weight: 600; }
+.notice { margin: 14px 0 0; padding: 9px 14px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-1); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0 6px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .label { color: var(--text-secondary); font-size: 12.5px; }
+.tile .value { font-size: 28px; font-weight: 650; line-height: 1.15; margin-top: 2px; }
+.tile .value .status { font-size: 17px; line-height: 1.3; padding-top: 6px; }
+.tile .note { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+.status { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; }
+.status svg { flex: none; }
+.filters { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+  padding: 10px 0; margin: 8px 0 4px; background: var(--page); border-bottom: 1px solid var(--border); }
+.filters label { color: var(--text-secondary); font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center; }
+.chips { display: inline-flex; gap: 4px; }
+.chip { padding: 3px 10px; border-radius: 999px; }
+.chip .sw { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px 12px;
+  min-width: 0; }
+.panel.wide { grid-column: 1 / -1; }
+.panel .desc { color: var(--text-secondary); font-size: 12.5px; margin: 0 0 8px; max-width: 900px; }
+.panel .foot { color: var(--text-secondary); font-size: 12px; margin-top: 4px; }
+.phead { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-secondary); margin: 2px 0 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+svg { display: block; overflow: visible; }
+svg text { fill: var(--text-secondary); font-size: 11.5px; font-family: inherit; }
+svg .ink { fill: var(--text-primary); }
+svg .grid line { stroke: var(--grid); stroke-width: 1; }
+svg .axisline { stroke: var(--axis); stroke-width: 1; }
+svg .mark { cursor: pointer; }
+svg .mark:hover, svg .mark.hl { stroke: var(--text-primary); stroke-width: 2; }
+svg .link { fill: none; stroke: var(--axis); stroke-width: 1.5; }
+svg .link.dash { stroke-dasharray: 3 3; }
+svg .hit { fill: transparent; cursor: pointer; }
+.empty { color: var(--text-secondary); padding: 30px 0; text-align: center; }
+#tip { position: fixed; z-index: 50; pointer-events: none; max-width: 340px; background: var(--surface-1);
+  color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  box-shadow: 0 4px 18px rgba(0,0,0,.18); font-size: 12.5px; display: none; }
+#tip b { font-weight: 650; }
+#tip .k { color: var(--text-secondary); }
+#tip table { border-collapse: collapse; margin-top: 4px; }
+#tip td { padding: 1px 8px 1px 0; vertical-align: top; }
+table.data { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.data th, table.data td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+table.data td.wrap { white-space: normal; min-width: 200px; max-width: 420px; }
+svg text.halo { paint-order: stroke; stroke: var(--surface-1); stroke-width: 3px; stroke-linejoin: round; }
+table.data th { position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary); font-weight: 600;
+  cursor: pointer; user-select: none; }
+table.data th.sorted::after { content: " ▾"; } table.data th.sorted.asc::after { content: " ▴"; }
+table.data td.num, table.data th.num { text-align: right; }
+table.data tbody tr { cursor: pointer; }
+table.data tbody tr:hover td { background: var(--wash); }
+.tablebox { max-height: 520px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+#drawer { position: fixed; right: 0; top: 0; bottom: 0; width: min(460px, 94vw); background: var(--surface-1);
+  border-left: 1px solid var(--border); box-shadow: -6px 0 24px rgba(0,0,0,.15); z-index: 40; overflow: auto;
+  padding: 16px 18px; transform: translateX(105%); transition: transform .18s ease; }
+#drawer.open { transform: none; }
+#drawer table { border-collapse: collapse; font-size: 12.5px; width: 100%; }
+#drawer td { padding: 3px 6px; border-bottom: 1px solid var(--grid); vertical-align: top; word-break: break-word; }
+#drawer td:first-child { color: var(--text-secondary); white-space: nowrap; }
+.dropzone { outline: 3px dashed var(--tier-HQ); outline-offset: -8px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+@media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+@media print { .filters, .tools, #drawer { display: none; } .panel { break-inside: avoid; } }
+@media (forced-colors: active) { svg .mark { stroke: CanvasText; } }
+</style>
+</head>
+<body class="viz-root">
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Algae pilot results</h1>
+      <div class="sub" id="generated"></div>
+    </div>
+    <div class="tools">
+      <input type="file" id="file" accept=".json,application/json" class="sr-only">
+      <button id="open" title="Open another pilot_report.json (or drop one on the page)">Open report…</button>
+      <button id="theme" title="Switch between the system, light and dark themes">Theme: system</button>
+    </div>
+  </header>
+  <div id="banner"></div>
+  <section class="kpis" id="kpis" aria-label="Whole pilot at a glance"></section>
+  <div class="sub">Tiles count the whole pilot. The filters below change the charts and the table.</div>
+
+  <nav class="filters" aria-label="Filters">
+    <label>Slice <select id="f-slice"></select></label>
+    <label>Habitat <select id="f-habitat"></select></label>
+    <label>Tier <span class="chips" id="f-tiers"></span></label>
+    <label><input type="checkbox" id="f-algal"> Algal bins only</label>
+    <label><input type="checkbox" id="f-novel"> Novelty candidates only</label>
+    <button id="f-reset">Reset</button>
+    <span class="sub" id="f-count"></span>
+  </nav>
+
+  <div class="grid">
+    <section class="panel">
+      <div class="phead"><div><h2>Genome quality</h2>
+        <p class="desc">Each checked nuclear bin: completeness against the eukaryote marker set, and contamination
+        (effective duplication) after euk_qc's cleaning. The boxes are the MQ and HQ cut-offs; HQ also needs a nuclear 18S or 28S.</p></div></div>
+      <div class="legend" id="q-legend"></div>
+      <div id="quality"></div>
+      <div class="foot" id="q-foot"></div>
+    </section>
+
+    <section class="panel">
+      <div class="phead"><div><h2>Bins by call</h2>
+        <p class="desc">The overall call for each bin in the selected tiers: known species, how deep the novelty goes
+        (the more conservative of the 18S and plastid calls), or why it is not counted.</p></div></div>
+      <div class="legend" id="c-legend"></div>
+      <div id="calls"></div>
+    </section>
+
+    <section class="panel wide">
+      <div class="phead"><div><h2>Marker identity and the novelty cut-offs</h2>
+        <p class="desc">Identity of each bin's marker to its closest reference. The shaded bands are the cut-offs
+        the report used: below the species line a bin is a new species candidate, below the genus line a new genus
+        candidate, and so on. Bins near a line are the ones a recalibration can move.</p></div>
+        <div class="tools"><label class="sub">Marker <select id="n-marker"></select></label></div></div>
+      <div class="legend" id="n-legend"></div>
+      <div id="identity"></div>
+      <div class="foot" id="n-foot"></div>
+    </section>
+
+    <section class="panel wide">
+      <div class="phead"><div><h2>Where each alga sits on the tree</h2>
+        <p class="desc">The taxonomy each bin was placed in, from its 18S (or its plastid marker when there is no 18S).
+        A bin hangs from the deepest rank its identity supports: a dashed branch means it could not be named below
+        that rank, which is where the new lineages are. Dots are bins, coloured by how deep the novelty goes.</p></div>
+        <div class="tools"><label class="sub">Show down to <select id="t-depth">
+          <option value="4">class</option><option value="5">order</option><option value="6">family</option>
+          <option value="7" selected>genus</option></select></label></div></div>
+      <div class="legend" id="t-legend"></div>
+      <div id="tree" style="overflow-x:auto"></div>
+      <div class="foot" id="t-foot"></div>
+    </section>
+
+    <section class="panel">
+      <div class="phead"><div><h2>Genome-level check (ANI)</h2>
+        <p class="desc">Each bin's nuclear contigs against published algal genomes. 95% ANI over 25% of the bin is the
+        same species. "No close genome" usually means a first genome of a described species, not a new one.</p></div></div>
+      <div class="legend" id="a-legend"></div>
+      <div id="ani"></div>
+    </section>
+
+    <section class="panel">
+      <div class="phead"><div><h2>Algal genomes by habitat</h2>
+        <p class="desc">Algal HQ and MQ genomes found in each habitat, from the samples that match the filters. The label gives
+        genomes per finished sample.</p></div></div>
+      <div id="habitat"></div>
+    </section>
+
+    <section class="panel wide">
+      <div class="phead"><div><h2>Positive controls</h2>
+        <p class="desc" id="ctl-line"></p></div></div>
+      <div id="controls"></div>
+    </section>
+
+    <section class="panel wide">
+      <div class="phead"><div><h2>Bins</h2>
+        <p class="desc">Every bin that matches the filters. Click a column to sort, a row (or any dot above) for all of its fields.</p></div>
+        <div class="tools"><input type="search" id="search" placeholder="Search job, bin, taxon, flag…" size="30"></div></div>
+      <div class="tablebox"><table class="data" id="bins"></table></div>
+      <div class="foot" id="b-foot"></div>
+    </section>
+  </div>
+</div>
+<div id="tip" role="tooltip"></div>
+<aside id="drawer" aria-label="Bin details"></aside>
+
+<script id="report-data" type="application/json">/*__PILOT_REPORT_JSON__*/null</script>
+<script>
+"use strict";
+(function () {
+const NS = "http://www.w3.org/2000/svg";
+const NOVELTY = ["known_species", "new_species_candidate", "new_genus_candidate", "new_family_candidate",
+                 "new_order_candidate", "new_class_or_deeper"];
+const NOV_LABEL = {known_species: "Known species", new_species_candidate: "New species", new_genus_candidate: "New genus",
+  new_family_candidate: "New family", new_order_candidate: "New order", new_class_or_deeper: "New class or deeper"};
+const OTHER_CALLS = {unplaced: "Unplaced (no marker named)", not_algal: "Not algal", host: "Host (animal, plant, fungus)",
+  rejected: "Rejected"};
+const TIERS = ["HQ", "MQ", "LQ"];
+const SHAPES = {HQ: "circle", MQ: "square", LQ: "triangle"};
+const RANKS = ["domain", "supergroup", "division", "subdivision", "class", "order", "family", "genus", "species"];
+const STATUS_ICON = {
+  PASS: ["good", "M3 8.5l3 3 7-7"], WARN: ["warning", "M8 3v6M8 12v.5"], FAIL: ["critical", "M4 4l8 8M12 4l-8 8"],
+  NOT_RUN: ["axis", "M3 8h10"], NO_CONTROLS: ["axis", "M3 8h10"]};
+
+let REP = null, BINS = [], SAMPLES = [], ROLL = {};
+const F = {slice: "", habitat: "", tiers: new Set(["HQ", "MQ"]), algal: false, novel: false, q: ""};
+let sortKey = "tier", sortAsc = true;
+
+// ------------------------------------------------------------------ helpers
+const $ = (id) => document.getElementById(id);
+function css(name) { return getComputedStyle(document.body).getPropertyValue(name).trim(); }
+function num(v) { if (v === null || v === undefined || v === "") return null; const n = Number(v); return isFinite(n) ? n : null; }
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c])); }
+function el(tag, attrs, parent) {
+  const n = document.createElementNS(NS, tag);
+  for (const k in attrs || {}) if (attrs[k] !== undefined && attrs[k] !== null) n.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+function txt(parent, x, y, s, attrs) { const t = el("text", Object.assign({x, y}, attrs || {}), parent); t.textContent = s; return t; }
+function svgBox(host, w, h) {
+  host.innerHTML = "";
+  const s = el("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: "img"});
+  host.appendChild(s);
+  return s;
+}
+function widthOf(host, min) { return Math.max(min || 320, Math.floor(host.getBoundingClientRect().width || 600)); }
+function tierColor(t) { return TIERS.includes(t) ? `var(--tier-${t})` : "var(--tier-other)"; }
+function novIndex(call) { const c = (call || "").replace(/^organelle:/, ""); return NOVELTY.indexOf(c); }
+function novColor(call) { const i = novIndex(call); return i < 0 ? "var(--tier-other)" : `var(--nov-${i})`; }
+function callLabel(c) {
+  const org = (c || "").startsWith("organelle:"); const b = (c || "").replace(/^organelle:/, "");
+  return (org ? "Organelle: " : "") + (NOV_LABEL[b] || OTHER_CALLS[b] || b || "(none)");
+}
+function fmt(v, d) { const n = num(v); return n === null ? "" : n.toFixed(d === undefined ? 1 : d); }
+function taxonOf(b) { return b.nuclear_taxon || b.plastid_taxon || b.qc_lineage || ""; }
+function shape(parent, kind, x, y, r, attrs) {
+  if (kind === "square") return el("rect", Object.assign({x: x - r * 0.9, y: y - r * 0.9, width: r * 1.8, height: r * 1.8, rx: 1.5}, attrs), parent);
+  if (kind === "triangle") { const h = r * 1.15;
+    return el("path", Object.assign({d: `M${x},${y - h} L${x + h},${y + h * 0.8} L${x - h},${y + h * 0.8} Z`}, attrs), parent); }
+  return el("circle", Object.assign({cx: x, cy: y, r}, attrs), parent);
+}
+function legendSwatch(kind, color, hollow) {
+  const s = document.createElementNS(NS, "svg"); s.setAttribute("width", 12); s.setAttribute("height", 12);
+  shape(s, kind, 6, 6, 4.5, hollow ? {fill: "none", stroke: color, "stroke-width": 1.5} : {fill: color});
+  return s.outerHTML;
+}
+function setLegend(id, items) {
+  $(id).innerHTML = items.map(([sw, label]) => `<span>${sw}${esc(label)}</span>`).join("");
+}
+function statusBadge(verdict) {
+  const [role, d] = STATUS_ICON[verdict] || STATUS_ICON.NOT_RUN;
+  const label = {PASS: "Pass", WARN: "Pass with warnings", FAIL: "Fail", NOT_RUN: "Not run yet", NO_CONTROLS: "No controls"}[verdict] || verdict;
+  return `<span class="status"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="var(--${role})"/>` +
+    `<path d="${d}" stroke="${role === "warning" ? "#0b0b0b" : "#fff"}" stroke-width="2" fill="none" stroke-linecap="round"/></svg>${esc(label)}</span>`;
+}
+
+// ------------------------------------------------------------------ tooltip and drawer
+const tip = $("tip");
+function showTip(ev, html) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const pad = 14, r = tip.getBoundingClientRect();
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 8) y = ev.clientY - r.height - pad;
+  tip.style.left = Math.max(4, x) + "px"; tip.style.top = Math.max(4, y) + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+function binTip(b) {
+  const rows = [["Tier", b.tier], ["Completeness", b.completeness !== "" ? fmt(b.completeness) + "%" : ""],
+    ["Contamination", b.contamination !== "" ? fmt(b.contamination) + "%" : ""], ["Taxon", taxonOf(b)],
+    ["18S identity", b.nuclear_identity !== "" ? fmt(b.nuclear_identity, 2) + "%" : ""],
+    [(b.plastid_marker || "Plastid") + " identity", b.plastid_identity !== "" ? fmt(b.plastid_identity, 2) + "%" : ""],
+    ["Call", callLabel(b.call)], ["Tree sister", b.nuclear_tree ? b.nuclear_tree + (b.nuclear_tree_support !== "" ? ` (support ${b.nuclear_tree_support})` : "") : ""],
+    ["Genome ANI", b.ani_call ? `${b.ani_call}${b.ani ? ", " + b.ani + "%" : ""}${b.ani_organism ? " to " + b.ani_organism : ""}` : ""],
+    ["Review", b.needs_review]].filter((r) => r[1] !== "" && r[1] !== undefined && r[1] !== null);
+  return `<b>${esc(b.job)} · ${esc(b.bin)}</b><table>${rows.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>`;
+}
+function bindBin(node, b) {
+  node.classList.add("mark");
+  node.setAttribute("tabindex", "0");
+  node.setAttribute("aria-label", `${b.job} ${b.bin}, ${b.tier}, ${callLabel(b.call)}`);
+  node.addEventListener("mousemove", (e) => showTip(e, binTip(b)));
+  node.addEventListener("mouseleave", hideTip);
+  node.addEventListener("click", () => openDrawer(b));
+  node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(b); } });
+}
+const drawer = $("drawer");
+const DRAWER_SKIP = new Set(["lineage_18S", "lineage_plastid", "tree_lineage_18S"]);
+function openDrawer(b) {
+  const keys = Object.keys(b).filter((k) => b[k] !== "" && b[k] !== null && b[k] !== undefined && !DRAWER_SKIP.has(k));
+  const lin = [["18S lineage", b.lineage_18S], ["Plastid lineage", b.lineage_plastid], ["18S tree lineage", b.tree_lineage_18S]]
+    .filter((r) => r[1]).map(([k, v]) => [k, v.split(";").filter((x) => x && !/_X+$/.test(x)).join(" › ")]);
+  drawer.innerHTML = `<div class="phead"><h2>${esc(b.job)} · ${esc(b.bin)}</h2><button id="d-close">Close</button></div>
+    <p class="sub">${esc(callLabel(b.call))}${b.tier ? " · " + esc(b.tier) : ""}</p>
+    <table>${lin.concat(keys.map((k) => [k, b[k]])).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>`;
+  drawer.classList.add("open");
+  $("d-close").onclick = () => drawer.classList.remove("open");
+  $("d-close").focus();
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") drawer.classList.remove("open"); });
+
+// ------------------------------------------------------------------ filters
+function sampleOk(s) {
+  return (!F.slice || (s.slice || "(none)") === F.slice) && (!F.habitat || (s.habitat || "(none)") === F.habitat);
+}
+function binOk(b, ignoreTier) {
+  if (F.slice && (b.slice || "(none)") !== F.slice) return false;
+  if (F.habitat && (b.habitat || "(none)") !== F.habitat) return false;
+  if (!ignoreTier && b.kind === "nuclear_bin" && !F.tiers.has(TIERS.includes(b.tier) ? b.tier : "other")) return false;
+  if (F.algal && b.algal !== "yes") return false;
+  if (F.novel && b.novel_candidate !== "yes") return false;
+  if (F.q) {
+    const hay = [b.job, b.bin, b.nuclear_taxon, b.plastid_taxon, b.qc_lineage, b.call, b.needs_review, b.flags,
+      b.ani_organism, b.habitat, b.lineage_18S, b.lineage_plastid].join(" ").toLowerCase();
+    if (!F.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
+  }
+  return true;
+}
+function setupFilters() {
+  const opts = (key) => [...new Set(SAMPLES.map((s) => s[key] || "(none)"))].sort();
+  for (const [id, key] of [["f-slice", "slice"], ["f-habitat", "habitat"]]) {
+    const sel = $(id);
+    sel.innerHTML = `<option value="">All</option>` + opts(key).map((v) => `<option>${esc(v)}</option>`).join("");
+    sel.value = F[key];
+    sel.onchange = () => { F[key] = sel.value; renderAll(); };
+  }
+  const chips = $("f-tiers");
+  chips.innerHTML = "";
+  for (const t of TIERS.concat(["other"])) {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.innerHTML = `<span class="sw" style="background:${tierColor(t)}"></span>${t === "other" ? "Unscored / rejected" : t}`;
+    b.setAttribute("aria-pressed", F.tiers.has(t));
+    b.onclick = () => { F.tiers.has(t) ? F.tiers.delete(t) : F.tiers.add(t); b.setAttribute("aria-pressed", F.tiers.has(t)); renderAll(); };
+    chips.appendChild(b);
+  }
+  $("f-algal").checked = F.algal; $("f-algal").onchange = (e) => { F.algal = e.target.checked; renderAll(); };
+  $("f-novel").checked = F.novel; $("f-novel").onchange = (e) => { F.novel = e.target.checked; renderAll(); };
+  $("search").value = F.q;
+  let st; $("search").oninput = (e) => { F.q = e.target.value; clearTimeout(st); st = setTimeout(renderAll, 200); };
+  $("f-reset").onclick = () => {
+    Object.assign(F, {slice: "", habitat: "", tiers: new Set(["HQ", "MQ"]), algal: false, novel: false, q: ""});
+    setupFilters(); renderAll();
+  };
+}
+
+// ------------------------------------------------------------------ header and tiles
+function renderHeader() {
+  const r = ROLL;
+  $("generated").textContent = `Generated ${r.generated || "?"} · ${r.jobs ?? SAMPLES.length} jobs · ${BINS.length} bins in the report`;
+  const ban = [];
+  if (REP.synthetic) ban.push(`<div class="banner">SYNTHETIC DATA: made-up pilot results for testing this page. No real sample is shown.</div>`);
+  if (!SAMPLES.length) ban.push(`<div class="notice">This report has no jobs yet.</div>`);
+  $("banner").innerHTML = ban.join("");
+  const st = r.status || {};
+  const done = st.done || 0, failed = st.failed || 0;
+  const t = r.tiers || {};
+  const ct = (r.count_tiers || ["HQ", "MQ"]).join("+");
+  const algal = SAMPLES.reduce((a, s) => a + (num(s.algal_genomes) || 0), 0);
+  const novel = (r.novel || []).length;
+  const aniRun = !!r.ani_checked;
+  const cc = r.control_check || {};
+  const tiles = [
+    ["Jobs finished", `${done}<span class="sub"> / ${r.jobs ?? SAMPLES.length}</span>`,
+      failed ? `${failed} failed` + (r.hours_total ? ` · ${r.hours_total} h compute` : "") : (r.hours_total ? `${r.hours_total} h compute` : "")],
+    [`${ct} bins`, `${(t.HQ || 0) + (t.MQ || 0)}`, `${t.HQ || 0} HQ · ${t.MQ || 0} MQ · ${t.LQ || 0} LQ`],
+    ["Algal genomes", `${algal}`, `${ct} bins with evidence of being an alga`],
+    ["Novelty candidates", `${novel}`, "new species or deeper, with a named 18S"],
+    ["First genomes", aniRun ? `${(r.first_genomes || []).length}` : "–",
+      aniRun ? "no genome of the species in the catalog" : "genome ANI check not run yet"],
+    ["Positive controls", statusBadge(cc.verdict || "NO_CONTROLS"), (cc.controls || []).length ? `${(cc.controls || []).length} controls` : ""],
+  ];
+  $("kpis").innerHTML = tiles.map(([l, v, n]) => `<div class="tile"><div class="label">${esc(l)}</div><div class="value">${v}</div>` +
+    (n ? `<div class="note">${esc(n)}</div>` : "") + `</div>`).join("");
+}
+
+// ------------------------------------------------------------------ chart 1: quality scatter
+function renderQuality() {
+  const host = $("quality");
+  const bins = BINS.filter((b) => b.kind === "nuclear_bin" && binOk(b));
+  const pts = bins.filter((b) => num(b.completeness) !== null && num(b.contamination) !== null);
+  const unscored = bins.length - pts.length;
+  setLegend("q-legend", TIERS.filter((t) => F.tiers.has(t)).map((t) => [legendSwatch(SHAPES[t], tierColor(t)), t])
+    .concat(F.tiers.has("other") ? [[legendSwatch("circle", tierColor("other"), true), "Rejected"]] : []));
+  $("q-foot").textContent = unscored ? `${unscored} bin${unscored === 1 ? "" : "s"} without a completeness (unscored) not shown.` : "";
+  if (!pts.length) { host.innerHTML = `<div class="empty">No checked bins match the filters.</div>`; return; }
+  const W = widthOf(host), H = 300, m = {l: 44, r: 14, t: 12, b: 38};
+  const ymax = Math.max(12, Math.ceil(Math.max(...pts.map((b) => num(b.contamination))) / 2) * 2);
+  const x = (v) => m.l + (Math.min(100, Math.max(0, v)) / 100) * (W - m.l - m.r);
+  const y = (v) => H - m.b - (Math.min(ymax, Math.max(0, v)) / ymax) * (H - m.t - m.b);
+  const s = svgBox(host, W, H);
+  s.setAttribute("aria-label", `Completeness against contamination for ${pts.length} bins`);
+  const g = el("g", {class: "grid"}, s);
+  for (let v = 0; v <= 100; v += 10) { el("line", {x1: x(v), x2: x(v), y1: m.t, y2: H - m.b}, g); txt(s, x(v), H - m.b + 16, v, {"text-anchor": "middle"}); }
+  const step = ymax > 20 ? 5 : 2;
+  for (let v = 0; v <= ymax; v += step) { el("line", {x1: m.l, x2: W - m.r, y1: y(v), y2: y(v)}, g); txt(s, m.l - 6, y(v) + 4, v, {"text-anchor": "end"}); }
+  txt(s, (m.l + W - m.r) / 2, H - 4, "Completeness (%)", {"text-anchor": "middle"});
+  txt(s, 12, (m.t + H - m.b) / 2, "Contamination (%)", {"text-anchor": "middle", transform: `rotate(-90 12 ${(m.t + H - m.b) / 2})`});
+  // cut-off boxes: MQ (>=50, <=10), HQ (>=90, <5)
+  for (const [cx, cy, lab] of [[50, 10, "MQ"], [90, 5, "HQ"]]) {
+    el("rect", {x: x(cx), y: y(Math.min(cy, ymax)), width: x(100) - x(cx), height: y(0) - y(Math.min(cy, ymax)),
+      fill: "var(--band-a)", stroke: "var(--axis)", "stroke-dasharray": "4 3"}, s);
+    txt(s, x(cx) + 4, y(Math.min(cy, ymax)) - 5, lab + " box", {class: "ink halo", "font-weight": 600});
+  }
+  el("line", {class: "axisline", x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b}, s);
+  // draw LQ first so HQ sits on top
+  const order = {LQ: 0, rejected: 0, unscored: 0, MQ: 1, HQ: 2};
+  pts.sort((a, b) => (order[a.tier] ?? 0) - (order[b.tier] ?? 0));
+  for (const b of pts) {
+    const c = tierColor(b.tier), hollow = !TIERS.includes(b.tier);
+    const n = shape(s, SHAPES[b.tier] || "circle", x(num(b.completeness)), y(num(b.contamination)), 4.5,
+      hollow ? {fill: "var(--surface-1)", stroke: c, "stroke-width": 1.5} : {fill: c, stroke: "var(--surface-1)", "stroke-width": 1.5});
+    bindBin(n, b);
+  }
+}
+
+// ------------------------------------------------------------------ chart 2: calls by tier
+function renderCalls() {
+  const host = $("calls");
+  const bins = BINS.filter((b) => b.kind === "nuclear_bin" && binOk(b));
+  const tiers = TIERS.filter((t) => F.tiers.has(t)).concat(F.tiers.has("other") ? ["other"] : []);
+  const order = NOVELTY.concat(["unplaced", "not_algal", "host", "rejected"]);
+  const by = {};
+  for (const b of bins) {
+    const c = b.call || "unplaced"; const t = TIERS.includes(b.tier) ? b.tier : "other";
+    (by[c] = by[c] || {})[t] = (by[c][t] || 0) + 1;
+  }
+  const calls = Object.keys(by).sort((a, b) => ((order.indexOf(a) + 1) || 99) - ((order.indexOf(b) + 1) || 99));
+  setLegend("c-legend", tiers.map((t) => [legendSwatch("square", tierColor(t)), t === "other" ? "Unscored / rejected" : t]));
+  if (!calls.length) { host.innerHTML = `<div class="empty">No bins match the filters.</div>`; return; }
+  const W = widthOf(host), row = 30, m = {l: 168, r: 44, t: 4, b: 24}, H = m.t + m.b + row * calls.length;
+  const max = Math.max(...calls.map((c) => Object.values(by[c]).reduce((a, v) => a + v, 0)));
+  const x = (v) => (v / max) * (W - m.l - m.r);
+  const s = svgBox(host, W, H);
+  s.setAttribute("aria-label", "Bins by call, stacked by tier");
+  const g = el("g", {class: "grid"}, s);
+  const ticks = niceTicks(max, 5);
+  for (const v of ticks) { el("line", {x1: m.l + x(v), x2: m.l + x(v), y1: m.t, y2: H - m.b}, g); txt(s, m.l + x(v), H - 6, v, {"text-anchor": "middle"}); }
+  calls.forEach((c, i) => {
+    const y0 = m.t + i * row + 6, h = row - 12;
+    const hasSw = novIndex(c) >= 0;
+    txt(s, m.l - (hasSw ? 22 : 8), y0 + h / 2 + 4, callLabel(c), {"text-anchor": "end", class: "ink"});
+    if (hasSw) el("circle", {cx: m.l - 12, cy: y0 + h / 2, r: 4, fill: novColor(c)}, s);
+    let acc = 0;
+    const segs = tiers.filter((t) => by[c][t]);
+    segs.forEach((t, j) => {
+      const v = by[c][t], last = j === segs.length - 1;
+      const w = Math.max(1, x(v) - (last ? 0 : 2));
+      const r = el("path", {d: barPath(m.l + x(acc), y0, w, h, last ? 4 : 0), fill: tierColor(t), class: "mark"}, s);
+      r.addEventListener("mousemove", (e) => showTip(e, `<b>${esc(callLabel(c))}</b><br>${esc(t === "other" ? "Unscored / rejected" : t)}: ${v} bin${v === 1 ? "" : "s"}`));
+      r.addEventListener("mouseleave", hideTip);
+      r.addEventListener("click", () => { $("search").value = F.q = ""; renderTable(c, t); $("bins").scrollIntoView({behavior: "smooth", block: "nearest"}); });
+      acc += v;
+    });
+    txt(s, m.l + x(acc) + 6, y0 + h / 2 + 4, acc, {class: "ink"});
+  });
+  el("line", {class: "axisline", x1: m.l, x2: m.l, y1: m.t, y2: H - m.b}, s);
+}
+function barPath(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  return `M${x},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h - r} Q${x + w},${y + h} ${x + w - r},${y + h} H${x} Z`;
+}
+function niceTicks(max, n) {
+  if (max <= 0) return [0];
+  const raw = max / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map((k) => k * mag).find((v) => v >= raw) || mag * 10;
+  const out = []; for (let v = 0; v <= max + 1e-9; v += step) out.push(Math.round(v * 1e6) / 1e6);
+  return out;
+}
+
+// ------------------------------------------------------------------ chart 3: identity vs cut-offs
+const MARKER_FIELDS = {
+  "18S": (b) => ({id: num(b.nuclear_identity), call: b.nuclear_novelty}),
+  "rbcL": (b) => b.plastid_marker === "rbcL" ? {id: num(b.plastid_identity), call: b.plastid_novelty} : {id: null},
+  "16S_plastid": (b) => b.plastid_marker === "16S_plastid" ? {id: num(b.plastid_identity), call: b.plastid_novelty} : {id: null},
+};
+function cutoffsFor(marker) {
+  const rows = (ROLL.thresholds || []).filter((r) => r.marker === marker);
+  const r = rows.find((x) => !x.set || /default|all|^\*$/i.test(x.set)) || rows[0];
+  if (!r) return null;
+  const cut = {}; for (const k of ["species", "genus", "family", "order", "class"]) { const v = num(r[k]); if (v !== null) cut[k] = v; }
+  return {cut, set: r.set || "", others: rows.length - 1};
+}
+function renderIdentity() {
+  const sel = $("n-marker");
+  if (!sel.options.length) {
+    sel.innerHTML = Object.keys(MARKER_FIELDS).map((m) => `<option value="${m}">${m === "16S_plastid" ? "plastid 16S" : m}</option>`).join("");
+    sel.onchange = renderIdentity;
+  }
+  const marker = sel.value || "18S";
+  const host = $("identity");
+  const bins = BINS.filter((b) => binOk(b) && (b.kind === "nuclear_bin" || F.tiers.has("other")));
+  const pts = bins.map((b) => ({b, ...MARKER_FIELDS[marker](b)})).filter((p) => p.id !== null);
+  setLegend("n-legend", NOVELTY.map((c) => [legendSwatch("circle", novColor(c)), NOV_LABEL[c]])
+    .concat([[legendSwatch("circle", "var(--text-secondary)", true), "Organelle bin"]]));
+  const co = cutoffsFor(marker);
+  $("n-foot").textContent = (co ? `Cut-offs: ${Object.entries(co.cut).map(([k, v]) => `${k} ${v}%`).join(", ")}` +
+    (co.set ? ` (set "${co.set}"` + (co.others > 0 ? `; ${co.others} other group set${co.others === 1 ? "" : "s"} apply to their own groups, see the table in pilot_report.html)` : ")") : "") +
+    (ROLL.thresholds_source ? `, from ${ROLL.thresholds_source}.` : ".") : "No cut-offs in this report for this marker.") +
+    " Rows are QC tiers; dot colour is the call this marker alone gives.";
+  if (!pts.length) { host.innerHTML = `<div class="empty">No ${esc(marker)} identities for the bins that match the filters.</div>`; return; }
+  const rows = ["HQ", "MQ", "LQ", "other"].filter((t) => pts.some((p) => (TIERS.includes(p.b.tier) ? p.b.tier : "other") === t));
+  const W = widthOf(host), rowH = 66, m = {l: 64, r: 16, t: 26, b: 34}, H = m.t + m.b + rowH * rows.length;
+  const cuts = co ? Object.values(co.cut) : [];
+  const lo = Math.max(50, Math.floor(Math.min(...pts.map((p) => p.id), ...(cuts.length ? [Math.min(...cuts) - 2] : [90])) / 2) * 2);
+  const x = (v) => m.l + ((Math.max(lo, v) - lo) / (100 - lo)) * (W - m.l - m.r);
+  const s = svgBox(host, W, H);
+  s.setAttribute("aria-label", `${marker} identity of ${pts.length} bins against the novelty cut-offs`);
+  // bands, from the species line down
+  if (co) {
+    const edges = [["species", "Known species"], ["genus", "New species"], ["family", "New genus"], ["order", "New family"], ["class", "New order"]];
+    let prev = 100;
+    edges.forEach(([k, lab], i) => {
+      const c = co.cut[k]; if (c === undefined || c < lo) return;
+      el("rect", {x: x(c), y: m.t, width: x(prev) - x(c), height: H - m.t - m.b, fill: i % 2 ? "var(--band-b)" : "var(--band-a)"}, s);
+      el("line", {x1: x(c), x2: x(c), y1: m.t - 4, y2: H - m.b, stroke: "var(--axis)", "stroke-dasharray": "4 3"}, s);
+      if (x(prev) - x(c) > 54) txt(s, (x(c) + x(prev)) / 2, m.t - 10, lab, {"text-anchor": "middle"});
+      prev = c;
+    });
+    if (prev > lo && x(prev) - x(lo) > 54) txt(s, (x(lo) + x(prev)) / 2, m.t - 10, "New class or deeper", {"text-anchor": "middle"});
+  }
+  const g = el("g", {class: "grid"}, s);
+  const step = (100 - lo) > 25 ? 5 : (100 - lo) > 10 ? 2 : 1;
+  for (let v = lo; v <= 100; v += step) txt(s, x(v), H - m.b + 16, v, {"text-anchor": "middle"});
+  txt(s, (m.l + W - m.r) / 2, H - 4, `${marker === "16S_plastid" ? "Plastid 16S" : marker} identity to the closest reference (%)`, {"text-anchor": "middle"});
+  rows.forEach((t, i) => {
+    const yc = m.t + i * rowH + rowH / 2;
+    el("line", {x1: m.l, x2: W - m.r, y1: m.t + (i + 1) * rowH, y2: m.t + (i + 1) * rowH}, g);
+    txt(s, m.l - 10, yc + 4, t === "other" ? "Other" : t, {"text-anchor": "end", class: "ink", "font-weight": 600});
+    // deterministic beeswarm: place dots left to right, nudging vertically to avoid overlap
+    const ps = pts.filter((p) => (TIERS.includes(p.b.tier) ? p.b.tier : "other") === t).sort((a, b) => a.id - b.id);
+    const placed = [];
+    for (const p of ps) {
+      const px = x(p.id); let off = 0;
+      for (let k = 0; k < 40; k++) {
+        const cand = k === 0 ? 0 : (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 5;
+        if (Math.abs(cand) > rowH / 2 - 6) { off = (k % 2 ? 1 : -1) * (rowH / 2 - 6); break; }
+        if (!placed.some((q) => Math.abs(q[0] - px) < 9 && Math.abs(q[1] - cand) < 9)) { off = cand; break; }
+      }
+      placed.push([px, off]);
+      const org = p.b.kind !== "nuclear_bin";
+      const n = el("circle", {cx: px, cy: yc + off, r: 4.5, fill: org ? "var(--surface-1)" : novColor(p.call),
+        stroke: org ? novColor(p.call) : "var(--surface-1)", "stroke-width": 1.5}, s);
+      bindBin(n, p.b);
+    }
+  });
+  el("line", {class: "axisline", x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b}, s);
+}
+
+// ------------------------------------------------------------------ chart 4: taxonomy tree
+function lineageOf(b) {
+  const l = b.lineage_18S || b.lineage_plastid || "";
+  return {parts: l.split(";"), marker: b.lineage_18S ? "18S" : (b.lineage_plastid ? (b.plastid_marker || "plastid") : "")};
+}
+function renderTree() {
+  const host = $("tree");
+  const depth = Number($("t-depth").value);
+  $("t-depth").onchange = renderTree;
+  const bins = BINS.filter((b) => binOk(b) && (b.lineage_18S || b.lineage_plastid));
+  setLegend("t-legend", NOVELTY.map((c) => [legendSwatch("circle", novColor(c)), NOV_LABEL[c]])
+    .concat([[legendSwatch("circle", "var(--tier-other)", true), "Other call (host, unplaced…)"],
+             [`<svg width="26" height="10"><line x1="0" x2="26" y1="5" y2="5" stroke="var(--axis)" stroke-width="1.5" stroke-dasharray="3 3"/></svg>`, "Not named below this rank"]]));
+  const lacking = BINS.filter((b) => binOk(b) && b.kind === "nuclear_bin" && !(b.lineage_18S || b.lineage_plastid)).length;
+  $("t-foot").textContent = (lacking ? `${lacking} bin${lacking === 1 ? "" : "s"} matching the filters had no marker that could be placed and are not shown. ` : "") +
+    "Ranks follow PR2 (supergroup, division, subdivision, class, order, family, genus); unnamed PR2 placeholders (…_X) are skipped.";
+  if (!bins.length) { host.innerHTML = `<div class="empty">No placed bins match the filters.</div>`; return; }
+  // build the trie: ranks 1..depth, skipping placeholder names
+  const root = {name: "Eukaryota", rank: 0, kids: new Map(), bins: []};
+  for (const b of bins) {
+    const {parts} = lineageOf(b);
+    let node = root, cut = false;
+    for (let r = 1; r <= depth && r < parts.length; r++) {
+      const n = parts[r];
+      if (!n) break;
+      if (/_X+$/.test(n) || /_X+_/.test(n)) continue;
+      if (!node.kids.has(n)) node.kids.set(n, {name: n, rank: r, kids: new Map(), bins: []});
+      node = node.kids.get(n);
+    }
+    const deepest = Math.min(depth, parts.filter(Boolean).length - 1);
+    b._attachFull = node.rank >= Math.min(depth, 7) || deepest > depth; // named all the way to the shown depth
+    node.bins.push(b);
+  }
+  // layout: one row per "tip" (a node's own bins form a tip row; leaves too)
+  const rows = []; let maxRank = 0;
+  (function walk(node, parentY) {
+    const kids = [...node.kids.values()].sort((a, b) => countBins(b) - countBins(a) || a.name.localeCompare(b.name));
+    node.tipRow = null;
+    if (node.bins.length) { node.tipRow = rows.length; rows.push(node); }
+    for (const k of kids) walk(k);
+    maxRank = Math.max(maxRank, node.rank);
+  })(root);
+  function countBins(n) { let c = n.bins.length; for (const k of n.kids.values()) c += countBins(k); return c; }
+  const rowH = 22, m = {l: 10, t: 28, b: 10};
+  const W = Math.max(widthOf(host), 1000);
+  const colW = Math.max(96, Math.min(124, (W * 0.62 - 20) / depth));
+  const tipX = 20 + depth * colW;
+  const xOf = (rank) => m.l + 6 + (rank - 0.6 * (rank > 0)) * colW;
+  const H = m.t + m.b + rows.length * rowH;
+  const s = svgBox(host, W, H);
+  s.setAttribute("aria-label", `Taxonomic placement of ${bins.length} bins`);
+  // rank headers
+  for (let r = 1; r <= depth; r++) if (r !== 3) txt(s, xOf(r), 12, RANKS[r], {"text-anchor": "middle"});
+  txt(s, tipX + 8, 12, "bins placed here", {});
+  // compute y for every node: tip rows get their row; internal nodes the middle of their children
+  (function place(node) {
+    const ys = [];
+    if (node.tipRow !== null) { node.tipY = m.t + node.tipRow * rowH + rowH / 2; ys.push(node.tipY); }
+    for (const k of node.kids.values()) ys.push(place(k));
+    node.y = (Math.min(...ys) + Math.max(...ys)) / 2;
+    return node.y;
+  })(root);
+  const gl = el("g", {}, s);
+  (function draw(node) {
+    const nx = xOf(node.rank);
+    for (const k of node.kids.values()) {
+      el("path", {class: "link", d: `M${nx},${node.y} V${k.y} H${xOf(k.rank)}`}, gl);
+      draw(k);
+    }
+    if (node.tipRow !== null) {
+      const full = node.rank >= Math.min(depth, 7);
+      if (node.kids.size) el("path", {class: "link dash", d: `M${nx},${node.y} V${node.tipY} H${tipX}`}, gl);
+      else el("path", {class: "link" + (full ? "" : " dash"), d: `M${nx},${node.y} H${tipX}`}, gl);
+    }
+    if (node.rank > 0 && (node.kids.size || node.tipRow === null)) {
+      el("circle", {cx: nx, cy: node.y, r: 2.5, fill: "var(--axis)"}, gl);
+    }
+    const kidX = node.kids.size ? Math.min(...[...node.kids.values()].map((k) => xOf(k.rank))) : tipX;
+    node.room = kidX - nx - 8;
+    // name internal nodes above the branch; tips get their name at the tip column
+    if (node.rank > 0 && node.kids.size) {
+      const maxCh = Math.max(4, Math.floor(node.room / 6.3));
+      const t = txt(s, nx + 4, node.y - 5, node.name.length > maxCh ? node.name.slice(0, maxCh - 1) + "\u2026" : node.name,
+        {"font-size": "11px", class: "halo"});
+      if (node.name.length > maxCh) { const ti = el("title", {}, t); ti.textContent = node.name; }
+    }
+  })(root);
+  for (const node of rows) {
+    const y = node.tipY;
+    const full = node.rank >= Math.min(depth, 7) && !node.kids.size;
+    const label = node.rank === 0 ? "Eukaryota (unplaced below)" : (full ? node.name : `${node.name} — unnamed ${node.rank < 7 ? "below " + RANKS[node.rank] : ""}`);
+    const sorted = node.bins.slice().sort((a, b) => novIndex(a.call) - novIndex(b.call));
+    const maxDots = Math.floor((W - tipX - 220) / 11);
+    const shown = sorted.slice(0, Math.max(5, maxDots));
+    shown.forEach((b, i) => {
+      const cx = tipX + 10 + i * 11;
+      const known = novIndex(b.call) >= 0;
+      const n = el("circle", {cx, cy: y, r: 4.5, fill: known ? novColor(b.call) : "var(--surface-1)",
+        stroke: known ? "var(--surface-1)" : "var(--tier-other)", "stroke-width": 1.5}, s);
+      bindBin(n, b);
+    });
+    const more = sorted.length - shown.length;
+    const lx = tipX + 10 + shown.length * 11 + 4;
+    const t = txt(s, lx, y + 4, `${label} (${sorted.length}${more > 0 ? ", " + more + " not drawn" : ""})`, {class: "ink"});
+    if (full) t.setAttribute("font-style", "italic");
+  }
+  for (const b of bins) delete b._attachFull;
+}
+
+// ------------------------------------------------------------------ chart 5: ANI
+function renderAni() {
+  const host = $("ani");
+  const bins = BINS.filter((b) => b.kind === "nuclear_bin" && binOk(b) && b.ani_call);
+  const tiers = TIERS.filter((t) => F.tiers.has(t)).concat(F.tiers.has("other") ? ["other"] : []);
+  setLegend("a-legend", tiers.map((t) => [legendSwatch("square", tierColor(t)), t === "other" ? "Unscored / rejected" : t]));
+  if (!bins.length) {
+    host.innerHTML = `<div class="empty">${ROLL.ani_checked ? "No ANI results for the bins that match the filters." :
+      "The genome-level check has not been run ([ani] db not set, or no checked bins yet)."}</div>`; return;
+  }
+  const LAB = {known_species: "Same species as a published genome", new_species: "Related genome, below 95%",
+    no_close_genome: "No close genome in the catalog", not_assessed: "Not assessed"};
+  const order = Object.keys(LAB);
+  const by = {};
+  for (const b of bins) { const t = TIERS.includes(b.tier) ? b.tier : "other"; (by[b.ani_call] = by[b.ani_call] || {})[t] = (by[b.ani_call][t] || 0) + 1; }
+  const calls = Object.keys(by).sort((a, b) => ((order.indexOf(a) + 1) || 99) - ((order.indexOf(b) + 1) || 99));
+  const W = widthOf(host), row = 30, m = {l: 214, r: 40, t: 4, b: 24}, H = m.t + m.b + row * calls.length;
+  const max = Math.max(...calls.map((c) => Object.values(by[c]).reduce((a, v) => a + v, 0)));
+  const x = (v) => (v / max) * (W - m.l - m.r);
+  const s = svgBox(host, W, H);
+  const g = el("g", {class: "grid"}, s);
+  for (const v of niceTicks(max, 4)) { el("line", {x1: m.l + x(v), x2: m.l + x(v), y1: m.t, y2: H - m.b}, g); txt(s, m.l + x(v), H - 6, v, {"text-anchor": "middle"}); }
+  calls.forEach((c, i) => {
+    const y0 = m.t + i * row + 6, h = row - 12;
+    txt(s, m.l - 8, y0 + h / 2 + 4, LAB[c] || c, {"text-anchor": "end", class: "ink"});
+    let acc = 0; const segs = tiers.filter((t) => by[c][t]);
+    segs.forEach((t, j) => {
+      const v = by[c][t], last = j === segs.length - 1;
+      const r = el("path", {d: barPath(m.l + x(acc), y0, Math.max(1, x(v) - (last ? 0 : 2)), h, last ? 4 : 0), fill: tierColor(t), class: "mark"}, s);
+      r.addEventListener("mousemove", (e) => showTip(e, `<b>${esc(LAB[c] || c)}</b><br>${esc(t)}: ${v}`));
+      r.addEventListener("mouseleave", hideTip);
+      acc += v;
+    });
+    txt(s, m.l + x(acc) + 6, y0 + h / 2 + 4, acc, {class: "ink"});
+  });
+  el("line", {class: "axisline", x1: m.l, x2: m.l, y1: m.t, y2: H - m.b}, s);
+}
+
+// ------------------------------------------------------------------ chart 6: habitat yield
+function renderHabitat() {
+  const host = $("habitat");
+  const ss = SAMPLES.filter(sampleOk);
+  const by = {};
+  for (const s of ss) {
+    const k = s.habitat || "(none)";
+    const r = by[k] = by[k] || {habitat: k, jobs: 0, done: 0, genomes: 0, novel: 0};
+    r.jobs++; r.done += s.status === "done" ? 1 : 0; r.genomes += num(s.algal_genomes) || 0; r.novel += num(s.novel_candidates) || 0;
+  }
+  const rows = Object.values(by).sort((a, b) => b.genomes - a.genomes || b.jobs - a.jobs || a.habitat.localeCompare(b.habitat));
+  if (!rows.length) { host.innerHTML = `<div class="empty">No samples match the filters.</div>`; return; }
+  const W = widthOf(host), row = 26, m = {l: 130, r: 150, t: 4, b: 24}, H = m.t + m.b + row * rows.length;
+  const max = Math.max(1, ...rows.map((r) => r.genomes));
+  const x = (v) => (v / max) * (W - m.l - m.r);
+  const s = svgBox(host, W, H);
+  s.setAttribute("aria-label", "Algal genomes by habitat");
+  const g = el("g", {class: "grid"}, s);
+  for (const v of niceTicks(max, 4)) { el("line", {x1: m.l + x(v), x2: m.l + x(v), y1: m.t, y2: H - m.b}, g); txt(s, m.l + x(v), H - 6, v, {"text-anchor": "middle"}); }
+  rows.forEach((r, i) => {
+    const y0 = m.t + i * row + 5, h = row - 10;
+    txt(s, m.l - 8, y0 + h / 2 + 4, r.habitat, {"text-anchor": "end", class: "ink"});
+    if (r.genomes) {
+      const b = el("path", {d: barPath(m.l, y0, Math.max(2, x(r.genomes)), h, 4), fill: "var(--tier-HQ)", class: "mark"}, s);
+      b.addEventListener("mousemove", (e) => showTip(e, `<b>${esc(r.habitat)}</b><br>${r.genomes} algal genome${r.genomes === 1 ? "" : "s"}, ${r.novel} novelty candidate${r.novel === 1 ? "" : "s"}<br>${r.done} of ${r.jobs} samples finished`));
+      b.addEventListener("mouseleave", hideTip);
+      b.addEventListener("click", () => { F.habitat = r.habitat; setupFilters(); renderAll(); });
+    }
+    txt(s, m.l + x(r.genomes) + 6, y0 + h / 2 + 4, `${r.genomes}` + (r.done ? `  ·  ${(r.genomes / r.done).toFixed(2)} per sample` : `  ·  ${r.jobs} not finished`), {});
+  });
+  el("line", {class: "axisline", x1: m.l, x2: m.l, y1: m.t, y2: H - m.b}, s);
+}
+
+// ------------------------------------------------------------------ controls
+function renderControls() {
+  const cc = ROLL.control_check || {};
+  $("ctl-line").textContent = cc.line || "No positive controls (slice E) in this report.";
+  const ctl = cc.controls || [];
+  if (!ctl.length) { $("controls").innerHTML = ""; return; }
+  const cols = [["job", "Job"], ["organism", "Organism"], ["verdict", "Verdict"], ["bin", "Bin"], ["tier", "Tier"],
+    ["completeness", "Compl. %", 1], ["contamination", "Contam. %", 1], ["nuclear_mb", "Nuclear Mb", 1], ["nuclear_taxon", "18S taxon"],
+    ["nuclear_novelty", "18S call"], ["first_problem", "First problem"]];
+  const show = (k, v) => k === "verdict" ? statusBadge(v) : k === "nuclear_novelty" ? esc(v ? callLabel(v) : "") : esc(v);
+  $("controls").innerHTML = `<div class="tablebox" style="max-height:none"><table class="data"><thead><tr>${cols.map((c) => `<th class="${c[2] ? "num" : ""}" style="cursor:default">${c[1]}</th>`).join("")}</tr></thead><tbody>` +
+    ctl.map((r) => `<tr style="cursor:default">${cols.map(([k, , n]) => `<td class="${n ? "num" : ""}${k === "first_problem" ? " wrap" : ""}">${show(k, r[k])}</td>`).join("")}</tr>`).join("") +
+    `</tbody></table></div>`;
+}
+
+// ------------------------------------------------------------------ bin table
+const COLS = [["job", "Job"], ["bin", "Bin"], ["habitat", "Habitat"], ["kind", "Kind"], ["tier", "Tier"],
+  ["completeness", "Compl. %", 1], ["contamination", "Contam. %", 1], ["nuclear_mb", "Nuclear Mb", 1],
+  ["taxon", "Taxon"], ["nuclear_identity", "18S id %", 1], ["plastid_identity", "Plastid id %", 1],
+  ["call", "Call"], ["ani", "ANI %", 1], ["ani_organism", "Closest genome"], ["needs_review", "Needs review"]];
+const TIER_RANK = {HQ: 0, MQ: 1, LQ: 2, unscored: 3, rejected: 4, "": 5};
+let tableExtra = null;
+function renderTable(callFilter, tierFilter) {
+  if (callFilter !== undefined) tableExtra = {call: callFilter, tier: tierFilter};
+  let rows = BINS.filter((b) => binOk(b, false));
+  if (tableExtra) rows = rows.filter((b) => (b.call || "unplaced") === tableExtra.call && (TIERS.includes(b.tier) ? b.tier : "other") === tableExtra.tier);
+  const val = (b, k) => k === "taxon" ? taxonOf(b) : b[k];
+  const isNum = COLS.find((c) => c[0] === sortKey)?.[2];
+  rows.sort((a, b) => {
+    let va = val(a, sortKey), vb = val(b, sortKey), r;
+    if (sortKey === "tier") r = (TIER_RANK[va] ?? 9) - (TIER_RANK[vb] ?? 9) || (num(b.completeness) ?? -1) - (num(a.completeness) ?? -1);
+    else if (isNum) r = (num(va) ?? -Infinity) - (num(vb) ?? -Infinity);
+    else r = String(va ?? "").localeCompare(String(vb ?? ""));
+    return sortAsc ? r : -r;
+  });
+  const LIMIT = 1500;
+  const t = $("bins");
+  t.innerHTML = `<thead><tr>${COLS.map(([k, l, n]) => `<th data-k="${k}" class="${n ? "num " : ""}${k === sortKey ? "sorted" + (sortAsc ? " asc" : "") : ""}">${l}</th>`).join("")}</tr></thead>` +
+    `<tbody>${rows.slice(0, LIMIT).map((b, i) => `<tr data-i="${i}">${COLS.map(([k, , n]) => {
+      let v = val(b, k);
+      if (k === "call") return `<td><span class="dot" style="background:${novIndex(v) >= 0 ? novColor(v) : "transparent"};${novIndex(v) < 0 ? "border:1.5px solid var(--tier-other)" : ""}"></span>${esc(callLabel(v))}</td>`;
+      if (k === "tier") return `<td>${TIERS.includes(v) ? `<span class="dot" style="background:${tierColor(v)}"></span>` : ""}${esc(v)}</td>`;
+      if (n) v = fmt(v, k.endsWith("identity") ? 2 : 1);
+      return `<td class="${n ? "num" : ""}${k === "needs_review" ? " wrap" : ""}">${esc(v)}</td>`;
+    }).join("")}</tr>`).join("")}</tbody>`;
+  t.querySelectorAll("th").forEach((th) => th.onclick = () => {
+    const k = th.dataset.k; if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = !COLS.find((c) => c[0] === k)[2]; }
+    renderTable();
+  });
+  t.querySelectorAll("tbody tr").forEach((tr) => tr.onclick = () => openDrawer(rows[Number(tr.dataset.i)]));
+  $("b-foot").innerHTML = `${rows.length} bin${rows.length === 1 ? "" : "s"}` + (rows.length > LIMIT ? `, first ${LIMIT} shown (narrow the filters)` : "") +
+    (tableExtra ? ` · only <b>${esc(callLabel(tableExtra.call))}</b>, ${esc(tableExtra.tier)} <button id="b-clear">Show all</button>` : "") +
+    ". The same rows, and every column, are in pilot_bins.tsv.";
+  if (tableExtra) $("b-clear").onclick = () => { tableExtra = null; renderTable(); };
+}
+
+// ------------------------------------------------------------------ main
+function renderAll() {
+  const nb = BINS.filter((b) => binOk(b)).length, ns = SAMPLES.filter(sampleOk).length;
+  $("f-count").textContent = `${nb} bin${nb === 1 ? "" : "s"} from ${ns} sample${ns === 1 ? "" : "s"}`;
+  for (const f of [renderQuality, renderCalls, renderIdentity, renderTree, renderAni, renderHabitat, renderControls, renderTable]) {
+    try { f(); } catch (err) { console.error(f.name, err); }
+  }
+}
+function load(rep, source) {
+  if (!rep || typeof rep !== "object" || !Array.isArray(rep.bins) || !rep.rollup) {
+    $("banner").innerHTML = `<div class="notice">${source ? esc(source) + " is" : "This page has"} no pilot report in it. ` +
+      `Open a <code>pilot_report.json</code> written by <code>pilot_runner report</code> (button above, or drop it on the page).</div>`;
+    return false;
+  }
+  REP = rep; BINS = rep.bins; SAMPLES = rep.samples || []; ROLL = rep.rollup || {};
+  tableExtra = null;
+  renderHeader(); setupFilters(); renderAll();
+  if (source) $("generated").textContent += ` · from ${source}`;
+  return true;
+}
+function readFile(f) {
+  const r = new FileReader();
+  r.onload = () => { try { load(JSON.parse(String(r.result).replace(/^﻿/, "")), f.name); } catch (e) { load(null, f.name); } };
+  r.readAsText(f);
+}
+$("open").onclick = () => $("file").click();
+$("file").onchange = (e) => { if (e.target.files[0]) readFile(e.target.files[0]); };
+document.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dropzone"); });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dropzone"); });
+document.addEventListener("drop", (e) => { e.preventDefault(); document.body.classList.remove("dropzone"); const f = e.dataTransfer.files[0]; if (f) readFile(f); });
+const THEMES = ["system", "light", "dark"];
+let theme = (() => { try { return localStorage.getItem("pilot-dash-theme") || "system"; } catch (e) { return "system"; } })();
+function applyTheme() {
+  if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", theme);
+  $("theme").textContent = "Theme: " + theme;
+  try { localStorage.setItem("pilot-dash-theme", theme); } catch (e) { /* file:// may refuse storage */ }
+}
+$("theme").onclick = () => { theme = THEMES[(THEMES.indexOf(theme) + 1) % 3]; applyTheme(); if (REP) renderAll(); };
+applyTheme();
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => REP && renderAll(), 150); });
+let embedded = null;
+try { embedded = JSON.parse($("report-data").textContent.replace("/*__PILOT_REPORT_JSON__*/", "")); } catch (e) { embedded = null; }
+load(embedded, null);
+window.__dashboardReady = true;
+})();
+</script>
+</body>
+</html>
