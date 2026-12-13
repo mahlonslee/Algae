@@ -113,10 +113,12 @@ def load_lineage(folder: str | Path, use_kept_list: bool = True) -> Lineage:
             lin.profiles[name] = Profile(name, acc, p, cut)
     kept = root / KEPT_LIST
     if use_kept_list and kept.is_file():
-        keep = set(kept.read_text(encoding="utf-8").split())
-        # Same matching as the scanner's list filter: accession, accession without version, name.
+        listed = kept.read_text(encoding="utf-8").split()
+        # Same matching as the scanner's list filter: each listed id also counts without its
+        # version, and a profile matches by name, accession or accession without version.
+        keep = set(listed) | {x.split(".")[0] for x in listed}
         lin.profiles = {m: p for m, p in lin.profiles.items()
-                        if m in keep or p.acc in keep or p.acc.split(".")[0] in keep}
+                        if m in keep or (p.acc or m) in keep or (p.acc or m).split(".")[0] in keep}
         lin.kept_list = kept
         if not lin.profiles:
             raise SystemExit(f"{kept} keeps none of the markers in {hmms}")
@@ -130,7 +132,10 @@ def find_scanner(given: str | None) -> str:
     if not exe:
         raise SystemExit("bm-scg scanner not found: pass --scanner, or set BM_BM_SCG_M4 "
                          "(the [env] entry in pilot.toml), or put bm-scg on PATH")
-    return exe
+    # The scanner runs from the lineage folder, so a relative path must be made absolute here.
+    if Path(exe).is_file() or os.sep in exe or (os.altsep and os.altsep in exe):
+        return str(Path(exe).resolve())
+    return shutil.which(exe) or exe
 
 
 def _bank_spec(lin: Lineage, cwd: Path) -> tuple[str, bool]:
@@ -161,7 +166,7 @@ def run_scanner(exe: str, fasta: Path, lin: Lineage, out_tsv: Path, threads: int
         res = _call(cmd + ["--emit-aa", str(emit_aa.resolve())], cwd, log)
         if res.returncode == 0:
             return True
-        if "--emit-aa" not in (res.stderr or ""):
+        if "unknown scan arg: --emit-aa" not in (res.stderr or ""):
             raise SystemExit(f"bm-scg scan failed (exit {res.returncode}): {(res.stderr or '')[-800:]}")
         log("warning: this bm-scg build has no --emit-aa, so hits are not confirmed with HMMER")
     res = _call(cmd, cwd, log)
@@ -260,6 +265,7 @@ def rescore(rows: list[dict], proteins: dict[int, str], lin: Lineage, threads: i
                 best[int(nm)] = max(best.get(int(nm), float("-inf")), hit.score)
         for r in todo:
             if best.get(r["row"], float("-inf")) >= prof.cutoff:
+                r["bitscore"] = best[r["row"]]      # the table then shows HMMER's score
                 kept.append(r)
                 stats["confirmed"] += 1
             else:
@@ -373,6 +379,11 @@ def _scan(args, out: Path, log, _bin_name, find_bins) -> int:
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
         log(f"bin names occur more than once: {', '.join(dup)}")
+        return 2
+    reserved = {"lineages", "scan_markers"}
+    if reserved & set(names):
+        log(f"a bin may not be named {' or '.join(sorted(reserved & set(names)))}: that file name is "
+            "used for this command's own output")
         return 2
     lineages = [load_lineage(p, use_kept_list=not args.all_markers) for p in args.lineage]
     if len({lin.name for lin in lineages}) != len(lineages):

@@ -214,3 +214,20 @@ def test_scanner_without_emit_aa(env, monkeypatch):
     assert len({h.marker for h in read_busco_table(out / "bin1.tsv").hits}) == 8
     assert "no --emit-aa" in (out / "scan_markers.log").read_text()
     assert main(base + ["--rescore", "on"]) == 2
+
+
+def test_relative_scanner_path(env, monkeypatch):
+    lin = make_lineage(env / "busco", "chlorophyta_odb12", [f"m{i}" for i in range(10)])
+    monkeypatch.delenv("BM_BM_SCG_M4")
+    monkeypatch.chdir(FAKE.parent)
+    rc, out = scan(env, lin, extra=["--scanner", FAKE.name])
+    assert rc == 0
+    assert len(read_busco_table(out / "bin1.tsv").markers) == 10
+
+
+def test_kept_list_with_versions(env):
+    lin = make_lineage(env / "busco", "chlorophyta_odb12", [f"m{i}" for i in range(10)],
+                       kept=[f"m{i}.1" for i in range(1, 10)])
+    rc, out = scan(env, lin)
+    assert rc == 0
+    assert len(read_busco_table(out / "bin1.tsv").markers) == 9

@@ -140,6 +140,10 @@ def _check_markers(cfg: Config, notes: list, problems: list) -> None:
         return
     cmd = cfg.raw["commands"]["markers"]
     if "scan-markers" not in cmd:
+        if cfg.raw["qc"]["markers_format"] == "busco":
+            notes.append("WARNING: [commands] markers is not euk_qc scan-markers but [qc] markers_format is "
+                         "\"busco\" (the default); set markers_format = \"generic\" if it writes "
+                         "marker<TAB>contig<TAB>start<TAB>end")
         return
     if cfg.raw["qc"]["markers_format"] != "busco":
         notes.append("WARNING: [qc] markers_format should be \"busco\" with euk_qc scan-markers "
@@ -171,7 +175,11 @@ def _check_markers(cfg: Config, notes: list, problems: list) -> None:
     (notes if hit else problems).append(f"marker scanner bm-scg: {hit or 'NOT FOUND: ' + scanner}")
     env = dict(os.environ)
     env.update(cfg.env_for("qc"))
-    r = subprocess.run([cfg.tool("python"), "-c", "import pyhmmer"], env=env, capture_output=True, text=True)
+    try:
+        r = subprocess.run([cfg.tool("python"), "-c", "import pyhmmer"], env=env, capture_output=True, text=True)
+    except OSError as exc:
+        problems.append(f"python {cfg.tool('python')}: cannot run ({exc})")
+        return
     notes.append("pyhmmer: ok, scanner hits are confirmed with HMMER" if r.returncode == 0 else
                  "WARNING: pyhmmer not installed (pip install pyhmmer); scanner hits are not confirmed "
                  "with HMMER, so duplication may read a little high")
