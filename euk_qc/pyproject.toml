@@ -11,6 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+rescore = ["pyhmmer>=0.10"]   # scan-markers: confirm scanner hits with real HMMER
 
 [project.scripts]
 euk-qc = "euk_qc.cli:main"

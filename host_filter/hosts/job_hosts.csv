@@ -1,0 +1,159 @@
+job,source,organism,habitat,hosts,basis
+SRR29605924,pilot,hot springs metagenome,acid_hot,,free-living sample: human only
+SRR29605852,pilot,hot springs metagenome,acid_hot,,free-living sample: human only
+SRR29605939,pilot,hot springs metagenome,acid_hot,,free-living sample: human only
+SRR37523376,pilot,lake metagenome,hypersaline,,free-living sample: human only
+SRR31784488,pilot,soil metagenome,acid_hot,,free-living sample: human only
+SRR28595296,pilot,freshwater metagenome,freshwater,,free-living sample: human only
+SRR28595300,pilot,freshwater metagenome,freshwater,,free-living sample: human only
+SRR32280984,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+ERR519459,pilot,mixed sample,marine_plankton,,free-living sample: human only
+SRR31273369,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+DRR671378,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+SRR36238595,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR31273376,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR37317517,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+SRR18653131,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+ERR5037032,pilot,metagenome,marine_plankton,,free-living sample: human only
+SRR12886061,pilot,mine drainage metagenome,acid_hot,,free-living sample: human only
+SRR32674778,pilot,hot springs metagenome,acid_hot,,free-living sample: human only
+SRR31615982,pilot,riverine metagenome,freshwater,,free-living sample: human only
+SRR9019639,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+SRR31615984,pilot,riverine metagenome,freshwater,,free-living sample: human only
+ERR9649135,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR6978760,pilot,salt marsh metagenome,marine_plankton,,free-living sample: human only
+SRR39457552,pilot,water metagenome,marine_plankton,,free-living sample: human only
+ERR16844424,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR34712903,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+SRR39457499,pilot,water metagenome,marine_plankton,,free-living sample: human only
+SRR5821676,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR7149136,pilot,salt marsh metagenome,marine_plankton,,free-living sample: human only
+SRR25194341,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+SRR25194340,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+DRR1252888,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+ERR16864546,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+DRR1252907,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+ERR14230693,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR35626486,pilot,soil metagenome,soil_sediment,,free-living sample: human only
+SRR27215042,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+SRR34521152,pilot,metagenome,marine_plankton,,free-living sample: human only
+SRR40544579,pilot,Paramecium bursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,Paramecium bursaria isolate SC43B (USA): both P. bursaria strain genomes
+SRR31615985,pilot,riverine metagenome,freshwater,,free-living sample: human only
+SRR28595301,pilot,freshwater metagenome,freshwater,,free-living sample: human only
+SRR30872635,pilot,marine metagenome,hypersaline,,free-living sample: human only
+SRR37523348,pilot,lake metagenome,hypersaline,,free-living sample: human only
+SRR31615986,pilot,riverine metagenome,freshwater,,free-living sample: human only
+SRR35829883,pilot,freshwater metagenome,freshwater,,free-living sample: human only
+SRR30872636,pilot,marine metagenome,hypersaline,,free-living sample: human only
+SRR30207564,pilot,marsh metagenome,marine_plankton,,free-living sample: human only
+SRR30207570,pilot,marsh metagenome,marine_plankton,,free-living sample: human only
+ERR4352672,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+ERR4352666,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR32281493,pilot,seawater metagenome,marine_plankton,,free-living sample: human only
+SRR26937391,pilot,freshwater metagenome,freshwater,,free-living sample: human only
+SRR30785880,pilot,soil metagenome,soil_sediment,,free-living sample: human only
+SRR26937392,pilot,freshwater metagenome,freshwater,,free-living sample: human only
+ERR14025370,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR36721154,pilot,metagenome,freshwater,,free-living sample: human only
+SRR37523393,pilot,lake metagenome,freshwater,,free-living sample: human only
+ERR17020206,pilot,compost metagenome,other,,free-living sample: human only
+ERR17020203,pilot,compost metagenome,other,,free-living sample: human only
+SRR8436650,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR28961167,pilot,seawater metagenome,snow_ice,,free-living sample: human only
+SRR28961090,pilot,seawater metagenome,snow_ice,,free-living sample: human only
+SRR25779822,pilot,ice metagenome,snow_ice,,free-living sample: human only
+SRR27813638,pilot,ice metagenome,snow_ice,,free-living sample: human only
+SRR11456919,pilot,lichen metagenome,lichen,solorina_crocea,lichen Solorina crocea (run title): mycobiont genome of the same species
+SRR11456920,pilot,lichen metagenome,lichen,peltigera_leucophlebia,"lichen Peltigera venosa (run title): no genome of the species; closest clean Peltigera, catches little beyond conserved regions"
+SRR10948652,pilot,biocrust metagenome,biocrust,,hypolithic moss crust: moss species not given and plant share 0.02%; protein votes only
+SRR10948661,pilot,biocrust metagenome,biocrust,,biocrust: host plant not given and plant share 0.02%; protein votes only
+SRR31784489,pilot,soil metagenome,acid_hot,,free-living sample: human only
+SRR32674777,pilot,hot springs metagenome,acid_hot,,free-living sample: human only
+SRR30872630,pilot,marine metagenome,hypersaline,,free-living sample: human only
+SRR12693547,pilot,salt lake metagenome,hypersaline,,free-living sample: human only
+SRR37523337,pilot,lake metagenome,hypersaline,,free-living sample: human only
+SRR37523336,pilot,lake metagenome,hypersaline,,free-living sample: human only
+SRR6207159,pilot,hypersaline lake metagenome,hypersaline,,free-living sample: human only
+SRR40934175,pilot,seawater metagenome,bloom,,free-living sample: human only
+SRR12659121,pilot,pond metagenome,pond_wastewater,,free-living sample: human only
+SRR12659117,pilot,pond metagenome,pond_wastewater,,free-living sample: human only
+ERR15116696,pilot,marine plankton metagenome,pond_wastewater,,free-living sample: human only
+SRR10346177,pilot,wastewater metagenome,pond_wastewater,,free-living sample: human only
+SRR40146098,pilot,metagenome,pond_wastewater,,free-living sample: human only
+SRR35089875,pilot,marine metagenome,polar_marine,,free-living sample: human only
+SRR35089895,pilot,marine metagenome,polar_marine,,free-living sample: human only
+ERR3589557,pilot,marine metagenome,polar_marine,,free-living sample: human only
+ERR4691688,pilot,marine metagenome,polar_marine,,free-living sample: human only
+ERR4691597,pilot,marine metagenome,polar_marine,,free-living sample: human only
+SRR26907547,pilot,wastewater metagenome,pond_wastewater,,free-living sample: human only
+SRR26907541,pilot,wastewater metagenome,pond_wastewater,,free-living sample: human only
+SRR12659325,pilot,pond metagenome,pond_wastewater,,free-living sample: human only
+SRR12659328,pilot,pond metagenome,pond_wastewater,,free-living sample: human only
+SRR12659335,pilot,pond metagenome,pond_wastewater,,free-living sample: human only
+SRR12659326,pilot,pond metagenome,pond_wastewater,,free-living sample: human only
+SRR27010094,pilot,marine metagenome,marine_plankton,,free-living sample: human only
+SRR40544585,pilot,Paramecium bursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,"Paramecium bursaria isolate (USA, same BioProject): both P. bursaria strain genomes"
+SRR40544580,pilot,Paramecium bursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,"Paramecium bursaria isolate (USA, same BioProject): both P. bursaria strain genomes"
+SRR10694906,pilot,seawater metagenome,symbiont_host,,"coral reef seawater, not host tissue: human only"
+SRR10694917,pilot,seawater metagenome,symbiont_host,,"coral reef seawater, not host tissue: human only"
+DRR345594,pilot,Paramecium bursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,Paramecium bursaria (Japan): both P. bursaria strain genomes
+SRR28386224,pilot,lichen metagenome,lichen,peltigera_leucophlebia,lichen Peltigera aphthosa: sister species P. leucophlebia
+SRR5052276,pilot,seawater metagenome,symbiont_host,,"coral reef seawater, not host tissue: human only"
+SRR41519542,pilot,Endectyon hyle,marine_plankton,,"sponge Endectyon hyle: no genome of the species, genus or family (Raspailiidae) in NCBI; protein votes only"
+SRR24739291,pilot,seawater metagenome,symbiont_host,,"coral reef seawater, not host tissue: human only"
+ERR15610487,pilot,Phorbas cf. fictitius,marine_plankton,phorbas_fictitius,"Phorbas cf. fictitius: same species, Tree of Life assembly"
+SRR10386858,pilot,Cassiopea andromeda,marine_plankton,cassiopea_andromeda,Cassiopea andromeda: same species and BioProject as the reference
+SRR10386857,pilot,Cassiopea andromeda,marine_plankton,cassiopea_andromeda,Cassiopea andromeda: same species and BioProject as the reference
+SRR28386221,pilot,lichen metagenome,lichen,peltigera_leucophlebia,"lichen Peltigera britannica: same section, P. leucophlebia"
+SRR10571397,pilot,Acropora millepora,symbiont_host,acropora_millepora,Acropora millepora branch tissue: same species
+SRR37784535,pilot,metagenome,marine_plankton,,positive control (known alga): human only
+ERR13834996,pilot,aquaculture metagenome,other,,positive control (known alga): human only
+SRR7526649,pilot,Chlamydomonas reinhardtii,other,,positive control (known alga): human only
+ERR10493237,pilot,Chlorella variabilis,other,,positive control (known alga): human only
+SRR26493819,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR9182872,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR9182862,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR26493817,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR40544408,host_wave2,Paramecium tritobursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,Paramecium tritobursaria: no genome; P. bursaria strains (the same species complex)
+SRR29319683,host_wave2,Lepraria finkii,symbiont_host,lepraria_finkii,lichen Lepraria finkii: same species
+SRR14722228,host_wave2,Icmadophila ericetorum,symbiont_host,icmadophila_ericetorum,lichen Icmadophila ericetorum: same species
+SRR11456921,host_wave2,lichen metagenome,symbiont_host,peltigera_leucophlebia,lichen Peltigera evansiana (run title): closest clean Peltigera, another section, catches mainly conserved regions; the MAG binned from this run is not used
+SRR13685159,host_wave2,Icmadophila ericetorum,symbiont_host,icmadophila_ericetorum,lichen Icmadophila ericetorum: same species
+SRR2387885,host_wave2,Lasallia pustulata,symbiont_host,lasallia_pustulata,lichen Lasallia pustulata: same species
+ERR12033602,host_wave2,Stereocaulon vesuvianum,symbiont_host,stereocaulon_virgatum,lichen Stereocaulon vesuvianum: same-genus genome S. virgatum
+SRR25885163,host_wave2,Peltigera ponojensis,symbiont_host,peltigera_leucophlebia,lichen Peltigera ponojensis: no genome of the species; closest clean Peltigera, another section, catches mainly conserved regions
+SRR14722188,host_wave2,Xylographa vitiligo,symbiont_host,xylographa_vitiligo,lichen Xylographa vitiligo: same species
+ERR12033606,host_wave2,Stereocaulon vesuvianum,symbiont_host,stereocaulon_virgatum,lichen Stereocaulon vesuvianum: same-genus genome S. virgatum
+SRR11456915,host_wave2,lichen metagenome,symbiont_host,peltigera_leucophlebia,lichen Peltigera aphthosa (run title): sister species P. leucophlebia
+SRR36073021,host_wave2,coral metagenome,symbiont_host,,'coral metagenome' that is seawater (biosample): human only
+SRR36073003,host_wave2,coral metagenome,symbiont_host,,'coral metagenome' that is seawater (same BioProject): human only
+SRR10571409,host_wave2,Acropora millepora,symbiont_host,acropora_millepora,Acropora millepora tissue: same species
+SRR10571413,host_wave2,Acropora millepora,symbiont_host,acropora_millepora,Acropora millepora tissue: same species
+SRR10443735,host_wave2,Anthelia glauca,symbiont_host,,"soft coral Anthelia glauca (Xeniidae): no genome in the genus; nearest is Xenia, another genus, too far for the k-mer screen"
+DRR747072,host_wave2,Hanabira yukibana,symbiont_host,,soft coral Hanabira yukibana (Clavulariidae): no genome in the genus
+SRR26493818,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR33619930,host_wave2,coral reef metagenome,symbiont_host,,Gulf of Maine benthic reef biofilm (biosample) - no host tissue: human only
+SRR9182859,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, not host tissue: human only"
+SRR33619932,host_wave2,coral reef metagenome,symbiont_host,,Gulf of Maine benthic reef biofilm (biosample) - no host tissue: human only
+SRR22046647,host_wave2,Eurypon sp. 2 AS-2020,symbiont_host,,sponge Eurypon sp. (Raspailiidae): no genome in the family
+SRR15145661,host_wave2,sponge metagenome,symbiont_host,,"sponge metagenome of Haliclona oculata (biosample host): no genome of the species, and Haliclona is polyphyletic"
+ERR15764299,host_wave2,Hexadella sp. A-XEH1ECDDD,symbiont_host,hexadella_sp,sponge Hexadella sp. A-XEH1ECDDD: Tree of Life assembly of this specimen
+SRR41376827,host_wave2,Haliclona sp.,symbiont_host,,"sponge Haliclona sp. LHT-04: species unknown and Haliclona is polyphyletic, so no genome is close enough"
+SRR15711138,host_wave2,sponge metagenome,symbiont_host,halichondria_panicea,sponge metagenome of Halichondria panicea (biosample host): same species
+ERR16728429,host_wave2,Asconema foliatum,symbiont_host,asconema_megaatrialia,glass sponge Asconema foliatum: same-genus genome A. megaatrialia
+ERR13306325,host_wave2,moss metagenome,symbiont_host,polytrichum_piliferum,moss metagenome on Polytrichum piliferum: same species
+ERR13308855,host_wave2,moss metagenome,symbiont_host,polytrichum_piliferum,moss metagenome on Polytrichum piliferum: same species
+SRR18184108,host_wave2,Sphagnum fallax,symbiont_host,sphagnum_fallax,moss Sphagnum fallax: same species
+SRR25319307,host_wave2,Lophocolea heterophylla,symbiont_host,,liverwort Lophocolea heterophylla: no genome in the genus or family
+SRR26398973,host_wave2,Arvernella microclada,symbiont_host,,moss Arvernella microclada (Amblystegiaceae): no genome in the genus
+SRR25319289,host_wave2,Peltolepis quadrata,symbiont_host,,liverwort Peltolepis quadrata (Cleveaceae): no genome in the family
+SRR7548999,host_wave2,Spirodela polyrhiza,symbiont_host,spirodela_polyrhiza,duckweed Spirodela polyrhiza: same species
+SRR7548973,host_wave2,Spirodela polyrhiza,symbiont_host,spirodela_polyrhiza,duckweed Spirodela polyrhiza: same species
+ERR4180008,host_wave2,Cabomba caroliniana,symbiont_host,,"Cabomba caroliniana: no genome in the genus; the family's only genome (Brasenia, 1 Gb) is too far"
+SRR31677312,host_wave2,Spirodela polyrhiza,symbiont_host,spirodela_polyrhiza,duckweed Spirodela polyrhiza: same species
+SRR27840059,host_wave2,Lemna sp.,symbiont_host,lemna_minuta,duckweed Lemna sp. (isolate KS82A): only Lemna genome is L. minuta
+SRR1692423,host_wave2,Zostera marina,symbiont_host,zostera_marina,seagrass Zostera marina: same species
+SRR11177409,host_wave2,Paramecium bursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1;paramecium_bursaria_dk2,Paramecium bursaria DK2: the DK2 genome plus the two other strains
+SRR40544581,host_wave2,Paramecium bursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,Paramecium bursaria (USA): both P. bursaria strain genomes
+SRR40544417,host_wave2,Paramecium tritobursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,Paramecium tritobursaria: no genome; P. bursaria strains (the same species complex)
+SRR10803125,host_wave2,Paramecium bursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1;paramecium_bursaria_dk2,Paramecium bursaria DK1: the three P. bursaria strain genomes

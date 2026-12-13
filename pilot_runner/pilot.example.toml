@@ -54,19 +54,28 @@ PYTHONPATH = 'C:\LLM Projects\Algae_ID\python'           # ADJUST: where opus_on
 # One list item per argument. {out} is always the step's own output folder.
 # The solver with the algae profile. Check the flag names against the windows-port branch.
 bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{out}", "--no-uemb", "--algae"]
-# Optional extra inputs for the eukaryote check. Each must write its result to {out}.
+# Extra inputs for the eukaryote check. Each must write its result to {out}.
 # {query} is all candidate bins in one FASTA; {bins_dir} holds them one file per bin.
 # tiara = ['C:\envs\tiara\Scripts\tiara.exe', "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
-# markers = [ ...the ported bm-qc / bm-scg-m4 eukaryote scanner, writing marker<TAB>contig<TAB>start<TAB>end to {out}... ]
+# Completeness and duplication: without this every bin is "unscored". Runs the bm-scg-m4 scanner
+# ([env] BM_BM_SCG_M4) over all bins with BUSCO odb12 lineage sets and writes one BUSCO-style table
+# per bin. Each bin is graded with the set that finds most of its markers. Leave eukaryota_odb12
+# out: the solver already bins with it, and grading with the markers that guided binning flatters.
+# Hits are confirmed with real HMMER when pyhmmer is installed in this Python (pip install pyhmmer).
+markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "--out", "{out}", "--threads", "{threads}",
+           "--lineage", 'D:\Algae_Data\busco\chlorophyta_odb12', 'D:\Algae_Data\busco\stramenopiles_odb12']   # ADJUST
 
 [qc]
 min_bin_mb = 2.0          # smaller bins skip the eukaryote check; they and the circles go to the organelle track
 organelles = true         # type circles and small bins as plastid / mitochondrion and pair them with a nuclear bin
 organelle_min_kb = 5      # smaller non-circular bins are ignored
+# These three come from one build (see euk_qc/README.md, "Reference database"):
+#   .\euk_qc\scripts\build_qc_db.ps1 -DbDir 'D:\Algae_Data\db' -Diamond 'C:\bio\bin\diamond.exe'
 diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'           # ADJUST
-taxdump = 'D:\Algae_Data\db\taxdump'                     # ADJUST: holds nodes.dmp and names.dmp
-organelle_subjects = ''   # strongly recommended: python -m euk_qc organelle-subjects (see euk_qc/README.md)
-marker_list = ''          # all marker ids of the set, when [commands] markers is used
+taxdump = 'D:\Algae_Data\db\taxdump'                     # ADJUST: holds nodes.dmp and names.dmp (the copy the .dmnd was built with)
+organelle_subjects = 'D:\Algae_Data\db\organelle_subjects.tsv'   # ADJUST: also types organelles outside the bins
+markers_format = "busco"  # what [commands] markers writes; "generic" (+ marker_list) for a marker<TAB>contig list
+marker_list = ''          # all marker ids of the set, only with markers_format = "generic"
 euk_qc_config = ''        # optional params.json for euk_qc thresholds
 place_tiers = ["HQ", "MQ", "LQ", "unscored"]
 
