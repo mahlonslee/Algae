@@ -474,30 +474,34 @@ def _lineage_is_algal(calls, params) -> bool:
 
 
 def _bin_lineage(calls, params: Params) -> str:
-    """The bin's lineage down to class, as a CAT-style walk over the assigned
-    nuclear contigs weighted by bp. At each rank only the contigs that agree
-    with the names already chosen are counted. Contigs whose lineage ends above
-    the rank are neutral. Contigs that skip the rank (a diatom has no kingdom in
-    NCBI) are counted as a vote for "no name here". A name needs more than half
-    of the counted bp, so a minor contaminant cannot set a rank; when most of
-    the bp skips the rank, the rank is left out and the walk goes on."""
-    active = [k for k in calls if k.category in NUCLEAR_KEEP and k.vote is not None
-              and k.vote.n_loci >= params.min_loci_for_call]
+    """The bin's lineage down to class, as a CAT/BAT-style walk over the
+    assigned nuclear contigs weighted by bp. A name at a rank needs more than
+    half of the bp of every contig that has not disagreed with the names chosen
+    above. Contigs with no name at the rank stay in that total: those whose
+    lineage ends higher up, and those that skip the rank (NCBI gives a diatom
+    no kingdom). So a minor contaminant cannot set a rank, and neither can a
+    well-resolved minority of a bin that is mostly resolved only to domain.
+    When most of the bp has no name at a rank, the rank is left out and the
+    walk goes on with the same contigs; otherwise it stops at the first rank
+    where no name has a majority."""
+    pool = [k for k in calls if k.category in NUCLEAR_KEEP and k.vote is not None
+            and k.vote.n_loci >= params.min_loci_for_call]
     parts = []
     for i, rank in enumerate(RANKS[:4]):
-        # contigs with a name at this rank or deeper; the rest have nothing to say from here on
-        active = [k for k in active if any(k.vote.lineage.ranks[i:])]
-        if not active:
-            break
+        if not any(any(k.vote.lineage.ranks[i:]) for k in pool):
+            break                                # nothing below here is named
         tally: dict = {}
-        for k in active:
-            key = k.vote.lineage.ranks[i]       # None: skips this rank but names a deeper one
+        for k in pool:
+            key = k.vote.lineage.ranks[i]        # None: no name at this rank
             tally[key] = tally.get(key, 0) + k.contig.length
         total = sum(tally.values())
-        best = max(tally, key=lambda n: (tally[n], n is None, n or ""))
-        if tally[best] * 2 <= total:
-            break
-        if best is not None:
+        named = [n for n in tally if n is not None]
+        best = max(named, key=lambda n: (tally[n], n), default=None)
+        if best is not None and tally[best] * 2 > total:
             parts.append(f"{rank[0]}__{best}")
-        active = [k for k in active if k.vote.lineage.ranks[i] == best]
+            # drop only the contigs naming another taxon here
+            pool = [k for k in pool if k.vote.lineage.ranks[i] in (best, None)]
+        elif tally.get(None, 0) * 2 <= total:
+            break                                # named, but split: stop
+        # else: most of the bin has no name here; skip the rank, keep every contig
     return ";".join(parts)

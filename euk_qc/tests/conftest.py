@@ -17,6 +17,8 @@ LINEAGES = {
     "ostreo": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae;g__Ostreococcus",
     "volvox": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae;g__Volvox",
     "diatom": "d__Eukaryota;Sar;Stramenopiles;p__Bacillariophyta;c__Bacillariophyceae;g__Phaeodactylum",
+    "hapto": "d__Eukaryota;Haptista;p__Haptophyta;c__Prymnesiophyceae;g__Emiliania",
+    "euk_only": "d__Eukaryota",
     "arabidopsis": "d__Eukaryota;k__Viridiplantae;p__Streptophyta;Embryophyta;c__Magnoliopsida;g__Arabidopsis",
     "human": "d__Eukaryota;k__Metazoa;p__Chordata;c__Mammalia;g__Homo",
     "coral": "d__Eukaryota;k__Metazoa;p__Cnidaria;c__Anthozoa;g__Acropora",

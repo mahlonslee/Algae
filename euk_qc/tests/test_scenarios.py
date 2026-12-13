@@ -305,6 +305,30 @@ def test_bin_lineage_stops_where_no_taxon_holds_a_majority(tmp_root):
     assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta"
 
 
+def test_contigs_resolved_only_to_domain_stay_in_the_lineage_total(tmp_root):
+    # 90% of the bp is known only as Eukaryota; the 10% Chlamydomonas must not name the kingdom
+    s = Scenario()
+    for i in range(9):
+        s.contig(f"eu_{i}", 300_000, 30.0, taxon="euk_only", tiara=("eukarya", "n/a"))
+    s.contig("ch_0", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
+    r = s.run(tmp_root)
+    assert r["lineage"] == "d__Eukaryota"
+
+
+def test_skipped_rank_keeps_every_contig_in_the_next_total(tmp_root):
+    # diatom 35, haptophyte 25 (neither has a kingdom), green 40: no kingdom has a majority and
+    # most bp has none, so the rank is skipped, but the diatom's 35 is not a majority of the phylum
+    s = Scenario()
+    for i in range(7):
+        s.contig(f"ph_{i}", 300_000, 30.0, taxon="diatom", tiara=("eukarya", "n/a"))
+    for i in range(5):
+        s.contig(f"hp_{i}", 300_000, 30.0, taxon="hapto", tiara=("eukarya", "n/a"))
+    for i in range(8):
+        s.contig(f"ch_{i}", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
+    r = s.run(tmp_root)
+    assert r["lineage"] == "d__Eukaryota"
+
+
 def test_solver_circ_name_token_marks_a_circle(tmp_root):
     # F2: a cyanobacteria-like contig is a plastid only when circular or deep; here only the
     # solver's _circ name token says it is circular (same depth as the nucleus)
