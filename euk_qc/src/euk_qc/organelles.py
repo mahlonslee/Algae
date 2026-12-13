@@ -219,6 +219,9 @@ def pair_file(f: OrganelleFile, bins: list[NuclearBin]) -> None:
         f.pair_basis = ("organelle lineage too shallow to pair" if f.lineage.deepest()
                         else "untyped organelle with no lineage: not paired")
         return
+    # a shallow lineage still rules out bins that name a different taxon (a host
+    # mitochondrion whose hits stop at k__Metazoa is never paired with an alga)
+    cands = [b for b in cands if agreement(f.lineage, b.lineage) is not None]
     if f.category == "plastid":
         pool = [b for b in cands if b.alga_call in ALGAL_CALLS]
         what = "algal bin"

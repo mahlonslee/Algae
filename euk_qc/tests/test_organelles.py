@@ -235,3 +235,13 @@ def test_shallow_lineage_untyped_organelle_is_not_paired(tmp_path):
         del LINEAGES["euk_only"]
     assert f["category"] == "organelle_untyped" and f["paired_bin"] == ""
     assert f["pair_basis"] == "organelle lineage too shallow to pair"
+
+
+def test_host_mitochondrion_with_shallow_lineage_is_not_paired():
+    # pairing alone: a mitochondrion whose eukaryote hits stop at k__Metazoa, one green-alga bin
+    from euk_qc.organelles import NuclearBin, OrganelleFile, pair_file
+    from euk_qc.taxonomy import parse_lineage_string
+    f = OrganelleFile("ns1circ0001", [], category="mitochondrion",
+                      lineage=parse_lineage_string("d__Eukaryota;k__Metazoa"), depth=2000.0)
+    pair_file(f, [NuclearBin("bin.1", "MQ", "alga", parse_lineage_string(CHLAMY_BIN), 30.0)])
+    assert f.paired_bin == "" and "0 candidate bins" in f.pair_basis

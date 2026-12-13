@@ -340,8 +340,11 @@ def _organelle(add, what, ref_kb, got_kb, tol, rows, genus, b=None):
     ok = [x for x in (got_kb, paired_kb, total) if x and lo <= x <= hi]
     if ok:
         detail = "" if not paired_kb else "the organelle track paired a separate organelle bin with this bin"
-        if got_kb and paired_kb and not (lo <= total <= hi):
+        if got_kb and paired_kb and lo <= got_kb <= hi and lo <= paired_kb <= hi and not lo <= total <= hi:
             detail = "in the bin and paired copies each fit, but not their sum: probably two copies of one organelle"
+        elif got_kb and paired_kb and not lo <= total <= hi:
+            detail = ("the copy in the bin fits" if lo <= got_kb <= hi else "the paired copy fits") + \
+                     "; the other is extra sequence"
         add(f"{what} recovered", exp, where, PASS, detail)
         return
     circle = None
