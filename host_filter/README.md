@@ -23,10 +23,10 @@ Reference assemblies of corals, anemones, sponges and lichens sometimes contain 
 
   ```
   python -m host_filter build --fasta conflict_contigs.fa --name conflict --out conflict.hsk
-  python -m host_filter screen --contigs host_reference.fna.gz --sketch conflict.hsk --out ref_vs_conflict.tsv
+  python -m host_filter screen --contigs host_reference.fna.gz --sketch conflict.hsk --min-containment 0 --out ref_vs_conflict.tsv
   ```
 
-  `conflict_contigs.fa` holds the bin's contigs that matched the host (call `host` in `host_screen.tsv`). The rows of `ref_vs_conflict.tsv` with call `host` are the reference contigs to add to the exclude list. Then rebuild the host sketch. `hosts/prepare_hosts.py` runs the same two steps for its symbiont check (`symbiont_check`).
+  `conflict_contigs.fa` holds the bin's contigs that matched the host (call `host` in `host_screen.tsv`). `--min-containment 0` matters: a reference scaffold is often much longer than the bin's pieces of it, so only a small share of its words is in `conflict.hsk` and the default 0.3 would call it `clean`. With it, a row has call `host` when `host_hits` is at least `--min-hits` (default 3). Those rows are the reference contigs to add to the exclude list. Then rebuild the host sketch. `hosts/prepare_hosts.py` runs the same two steps for its symbiont check (`symbiont_check`), with the normal thresholds, because there the check genome is a whole genome and covers the scaffold.
 
 ## Use
 

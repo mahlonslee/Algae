@@ -124,10 +124,10 @@ What it can and cannot catch: a contaminating contig is found only if it is with
 
 ```
 python -m host_filter build --fasta conflict_contigs.fa --name conflict --out conflict.hsk
-python -m host_filter screen --contigs "<db>\genomes\<host reference>_genomic.fna.gz" --sketch conflict.hsk --out ref_vs_conflict.tsv
+python -m host_filter screen --contigs "<db>\genomes\<host reference>_genomic.fna.gz" --sketch conflict.hsk --min-containment 0 --out ref_vs_conflict.tsv
 ```
 
-The rows of `ref_vs_conflict.tsv` with call `host` are the reference contigs. This is what the symbiont check (`symbiont_check` in `prepare_hosts.py`) does with the check genomes. Add their ids (first column) to `<host>.exclude.txt` and run `prepare_hosts.py run` again. The sketch is rebuilt because its exclude list changed. `host_filter build` warns about ids that name no reference contig, and fails if none of them does. Note that a re-run of the check rewrites the exclude list, so for a lasting fix add a closer check genome to `hosts.csv`.
+The rows of `ref_vs_conflict.tsv` with call `host` are the reference contigs. With `--min-containment 0` that means every reference contig with `host_hits` of at least 3 (`--min-hits`). Keep it: the bin's contigs usually cover only part of a long reference scaffold, so the scaffold's containment stays below the default 0.3 and it would be called `clean`. The symbiont check (`symbiont_check` in `prepare_hosts.py`) does the same with the check genomes, but keeps the normal thresholds, since a whole check genome covers the scaffold. Add the ids of those `host` rows (first column) to `<host>.exclude.txt` and run `prepare_hosts.py run` again. The sketch is rebuilt because its exclude list changed. `host_filter build` warns about ids that name no reference contig, and fails if none of them does. Note that a re-run of the check rewrites the exclude list, so for a lasting fix add a closer check genome to `hosts.csv`.
 
 The check uses `min_containment` and `min_hits` from `[host]` of the `--config` file (0.3 and 3 by default), or `--min-containment` / `--min-hits`. Changing them, or the checks in `hosts.csv`, makes the check run again. The host is re-sketched only if the list of excluded contigs changes.
 
