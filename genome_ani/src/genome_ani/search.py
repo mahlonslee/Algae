@@ -1,0 +1,271 @@
+"""Windowed k-mer ANI of a bin against the reference database.
+
+For each bin:
+
+1. Every contig is cut into windows of `window` bp (10 kb by default; a contig
+   shorter than 1.5 windows is one window). Each window's k-mers are sampled at
+   the database's scale.
+2. Screen: the bin's values thinned to the index scale are looked up in the index,
+   and the `candidates` genomes sharing the most (at least `min_screen_hits`) are
+   kept.
+3. For each candidate, each window's containment c (share of its sampled k-mers
+   found in the genome) is counted. A window is *aligned* when at least
+   `min_window_hits` of its k-mers are found; with 50 sampled k-mers per 10 kb
+   window that happens for windows at about 87% identity or more, and almost never
+   by chance.
+4. Aligned fraction (AF) = aligned window bp / assessed window bp. Each aligned
+   window's identity is c ** (1/k), the standard conversion from k-mer containment
+   to identity (Mash, sourmash, skani's own screen), and ANI is their mean weighted
+   by window length, as fastANI and skani average over fragments. (Pooling the
+   containment first would let the most similar windows dominate, because
+   containment falls as identity to the 21st power.)
+
+Like skani, this reports ANI over the shared part and the aligned fraction
+separately, so a fragmentary bin that is 99% identical to a reference over 40% of
+its length reads as ANI 99, AF 40, not as a low ANI. Unlike skani it does not
+align, so ANI below about 90% is a rough estimate, and an alignment-based tool
+should confirm any call close to the cut-off. A bin is a known species when its
+ANI to some reference is at least `min_ani` (95) with an AF of at least `min_af`
+(25%), Xu's rule.
+
+Pure standard library.
+"""
+
+from __future__ import annotations
+
+import math
+import multiprocessing as mp
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from bisect import bisect_left
+
+from .db import Database, Genome
+from .kmers import hash_sequence, read_fasta, threshold
+
+DEFAULT_WINDOW = 10_000
+DEFAULT_MIN_ANI = 95.0
+DEFAULT_MIN_AF = 25.0
+DEFAULT_CANDIDATES = 10
+DEFAULT_MIN_SCREEN_HITS = 3
+DEFAULT_MIN_WINDOW_HITS = 3
+MIN_WINDOW_KMERS = 10       # windows with fewer sampled k-mers are not assessed
+NEAR_BELOW, NEAR_ABOVE = 1.0, 1.5   # ani_near_cutoff band around min_ani
+MIN_BIN_KMERS = 100         # bins with fewer assessed k-mers are not assessed
+
+CALLS = ("known_species", "new_species", "no_close_genome", "not_assessed")
+HIT_COLUMNS = ["bin", "rank", "ref", "organism", "group", "ani", "af_query", "af_ref",
+               "aligned_windows", "assessed_windows", "shared_kmers", "screen_hits", "ref_bp"]
+BIN_COLUMNS = ["bin", "bp", "windows", "assessed_windows", "assessed_bp", "sampled_kmers",
+               "call", "ani", "af_query", "af_ref", "best_ref", "best_organism", "best_group",
+               "second_ref", "second_ani", "second_af_query", "references_hit", "flags"]
+
+
+@dataclass
+class Window:
+    contig: str
+    start: int
+    end: int
+    values: frozenset
+
+
+@dataclass
+class BinSketch:
+    name: str
+    bp: int
+    windows: list[Window]
+
+
+@dataclass
+class Hit:
+    gid: int
+    screen_hits: int
+    ref: Genome | None = None             # the genome itself, so names never depend on a later index
+    ani: float | None = None
+    af_query: float = 0.0
+    af_ref: float = 0.0
+    aligned: int = 0
+    assessed: int = 0
+    shared: int = 0
+
+
+@dataclass
+class BinResult:
+    name: str
+    bp: int
+    windows: int
+    assessed_windows: int
+    assessed_bp: int
+    sampled: int
+    call: str
+    hits: list[Hit] = field(default_factory=list)
+    best: Hit | None = None
+    flags: list[str] = field(default_factory=list)
+
+
+def bin_name(path: Path) -> str:
+    n = path.name
+    if n.lower().endswith(".gz"):
+        n = n[:-3]
+    return n.rsplit(".", 1)[0] if "." in n else n
+
+
+def window_bounds(n: int, window: int) -> list[tuple[int, int]]:
+    """Cut a contig of n bp into windows of about `window` bp; the last window takes
+    the remainder, so no window is shorter than half a window unless the contig is."""
+    if n <= window * 1.5:
+        return [(0, n)]
+    parts = max(1, round(n / window))
+    step = n / parts
+    return [(round(i * step), round((i + 1) * step)) for i in range(parts)]
+
+
+def sketch_bin(path: str | Path, k: int, scaled: int, window: int = DEFAULT_WINDOW,
+               name: str | None = None) -> BinSketch:
+    path = Path(path)
+    lim = threshold(scaled)
+    wins = []
+    bp = 0
+    for cid, seq in read_fasta(path):
+        bp += len(seq)
+        for s, e in window_bounds(len(seq), window):
+            # windows overlap by k-1 so that every k-mer of the contig is in one window
+            vals = frozenset(hash_sequence(seq[s:min(len(seq), e + k - 1)], k, lim))
+            wins.append(Window(cid, s, e, vals))
+    return BinSketch(name or bin_name(path), bp, wins)
+
+
+def _sketch_task(task):
+    return sketch_bin(*task)
+
+
+def ani_from_containment(c: float, k: int) -> float:
+    return 100.0 * (c ** (1.0 / k)) if c > 0 else 0.0
+
+
+def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
+            min_screen_hits: int = DEFAULT_MIN_SCREEN_HITS, min_window_hits: int = DEFAULT_MIN_WINDOW_HITS,
+            min_ani: float = DEFAULT_MIN_ANI, min_af: float = DEFAULT_MIN_AF) -> BinResult:
+    k = db.k
+    assessed = [w for w in b.windows if len(w.values) >= MIN_WINDOW_KMERS]
+    assessed_bp = sum(w.end - w.start for w in assessed)
+    sampled = sum(len(w.values) for w in assessed)
+    res = BinResult(b.name, b.bp, len(b.windows), len(assessed), assessed_bp, sampled, "not_assessed")
+    if sampled < MIN_BIN_KMERS or assessed_bp == 0:
+        res.flags.append("too_few_kmers")
+        return res
+    lim = db.index_limit
+    screen = set()
+    for w in assessed:
+        screen.update(v for v in w.values if (v >> 32) < lim)
+    counts = db.shared_counts(screen)
+    cands = sorted((g for g, n in counts.items() if n >= min_screen_hits), key=lambda g: (-counts[g], g))
+    for gid in cands[:candidates]:
+        ref = db.values_of(gid)
+        nref = len(ref)
+        h = Hit(gid, counts[gid], ref=db.genomes[gid], assessed=len(assessed))
+        ident_bp = 0.0
+        aligned_bp = 0
+        for w in assessed:
+            n = 0
+            for v in w.values:
+                j = bisect_left(ref, v)
+                if j < nref and ref[j] == v:
+                    n += 1
+            h.shared += n
+            if n >= min_window_hits:
+                h.aligned += 1
+                wbp = w.end - w.start
+                ident_bp += ani_from_containment(n / len(w.values), k) * wbp
+                aligned_bp += wbp
+        if h.aligned:
+            h.ani = ident_bp / aligned_bp
+        h.af_query = 100.0 * aligned_bp / assessed_bp
+        g = h.ref
+        h.af_ref = min(100.0, 100.0 * aligned_bp / g.bp) if g.bp else 0.0
+        res.hits.append(h)
+    res.hits.sort(key=lambda h: (-(h.af_query >= min_af), -(h.ani or 0), -h.af_query, h.gid))
+    res.hits = [h for h in res.hits if h.aligned]
+    good = [h for h in res.hits if h.af_query >= min_af]
+    if good:
+        res.best = good[0]
+        res.call = "known_species" if (res.best.ani or 0) >= min_ani else "new_species"
+    else:
+        res.call = "no_close_genome"
+        if res.hits:
+            res.best = max(res.hits, key=lambda h: (h.af_query, h.ani or 0))
+    if res.call != "known_species" and any((h.ani or 0) >= min_ani for h in res.hits):
+        # 95% or more over less than min_af of the bin: a shared fragment (organelle-like
+        # contigs, contamination, a chimera) or a fragmentary reference. Worth a look.
+        res.flags.append("partial_match_at_species_level")
+    if res.best is not None and res.best.ani is not None and \
+            min_ani - NEAR_BELOW <= res.best.ani < min_ani + NEAR_ABOVE:
+        # k-mer ANI reads high where divergence varies along the genome (conserved genes,
+        # fast intergenic DNA): up to about 1 point above skani in tests, so the band
+        # above the cut-off is wider than the band below
+        res.flags.append("ani_near_cutoff")
+    if len(good) >= 2 and res.call == "known_species" and (good[1].ani or 0) >= min_ani:
+        if good[0].ref.organism.split()[:2] != good[1].ref.organism.split()[:2]:
+            res.flags.append("two_species_at_95")
+    return res
+
+
+def search(db_path: str | Path, fastas: list[Path], *, threads: int = 1, window: int = DEFAULT_WINDOW,
+           progress=None, **kw) -> list[BinResult]:
+    """Compare each FASTA (one bin each) with the database."""
+    fastas = [Path(f) for f in fastas]
+    names = [bin_name(f) for f in fastas]
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        raise ValueError(f"two inputs with the same bin name: {dup}")
+    out = []
+    with Database(db_path) as db:
+        tasks = [(f, db.k, db.scaled, window) for f in fastas]
+        threads = max(1, min(int(threads), len(tasks), 60 if sys.platform == "win32" else 10 ** 6))
+        if threads > 1:
+            with mp.get_context("spawn").Pool(threads) as pool:
+                sketches = pool.imap(_sketch_task, tasks)
+                for b in sketches:
+                    out.append(compare(b, db, **kw))
+                    if progress:
+                        progress(b.name)
+        else:
+            for t in tasks:
+                b = _sketch_task(t)
+                out.append(compare(b, db, **kw))
+                if progress:
+                    progress(b.name)
+    return out
+
+
+def _fmt(x: float | None, nd: int = 2) -> str:
+    return "" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
+
+
+def result_rows(results: list[BinResult]) -> tuple[list[dict], list[dict]]:
+    bins, hits = [], []
+    for r in results:
+        b = r.best
+        g = b.ref if b else None
+        second = next((h for h in r.hits if b is not None and h.gid != b.gid), None)
+        g2 = second.ref if second else None
+        bins.append({
+            "bin": r.name, "bp": r.bp, "windows": r.windows, "assessed_windows": r.assessed_windows,
+            "assessed_bp": r.assessed_bp, "sampled_kmers": r.sampled, "call": r.call,
+            "ani": _fmt(b.ani) if b else "", "af_query": _fmt(b.af_query, 1) if b else "",
+            "af_ref": _fmt(b.af_ref, 1) if b else "",
+            "best_ref": g.id if g else "", "best_organism": g.organism if g else "",
+            "best_group": g.group if g else "",
+            "second_ref": f"{g2.id} {g2.organism}".strip() if g2 else "",
+            "second_ani": _fmt(second.ani) if second else "",
+            "second_af_query": _fmt(second.af_query, 1) if second else "",
+            "references_hit": len(r.hits), "flags": ",".join(r.flags),
+        })
+        for i, h in enumerate(r.hits, 1):
+            gg = h.ref
+            hits.append({"bin": r.name, "rank": i, "ref": gg.id, "organism": gg.organism, "group": gg.group,
+                         "ani": _fmt(h.ani), "af_query": _fmt(h.af_query, 1), "af_ref": _fmt(h.af_ref, 1),
+                         "aligned_windows": h.aligned, "assessed_windows": h.assessed,
+                         "shared_kmers": h.shared, "screen_hits": h.screen_hits, "ref_bp": gg.bp})
+    return bins, hits

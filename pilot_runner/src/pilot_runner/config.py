@@ -23,6 +23,7 @@ DEFAULTS: dict = {
         "euk_qc_src": "",         # folder holding the euk_qc package (…/euk_qc/src), if not pip-installed
         "markers_src": "",        # folder holding algae_markers (…/marker_placement/src), if not pip-installed
         "host_filter_src": "",    # folder holding host_filter (…/host_filter/src), if not pip-installed
+        "genome_ani_src": "",     # folder holding genome_ani (…/genome_ani/src), if not pip-installed
     },
     "run": {
         "cap_gbp": 10.0,              # read cap per job (summed over runs in a co-assembly)
@@ -119,6 +120,15 @@ DEFAULTS: dict = {
         "tool_dir": "",
         "tree": "fasttree",
         "circular_glob": "ns1circ*",  # solver's closed circles: organelle candidates, always placed
+        "extra_args": [],
+    },
+    "ani": {
+        # Genome-level novelty check (genome_ani): each checked bin's nuclear contigs against a
+        # catalog of published algal genomes, Xu's rule (same species at 95% ANI over 25% of the bin).
+        "db": "",                     # database folder from python -m genome_ani catalog / fetch; '' = off
+        "tiers": ["HQ", "MQ", "LQ"],  # QC tiers whose bins are compared
+        "min_ani": 95.0,
+        "min_af": 25.0,               # aligned fraction of the bin, percent
         "extra_args": [],
     },
     "report": {
@@ -229,6 +239,8 @@ class Config:
             extra.append(str(self.path("host_filter_src")))
         if stage == "place" and self.path("markers_src"):
             extra.append(str(self.path("markers_src")))
+        if stage == "place" and self.path("genome_ani_src"):
+            extra.append(str(self.path("genome_ani_src")))
         if extra:
             prev = env.get("PYTHONPATH") or os.environ.get("PYTHONPATH", "")
             env["PYTHONPATH"] = os.pathsep.join(extra + ([prev] if prev else []))
@@ -292,6 +304,16 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[host] min_containment must be a number above 0 and at most 1")
     if isinstance(mh, bool) or not isinstance(mh, int) or mh < 1:
         raise ConfigError("[host] min_hits must be a whole number, 1 or more")
+    an = cfg.raw["ani"]
+    for key, lo, hi in (("min_ani", 50, 100), ("min_af", 0, 100)):
+        v = an[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+            raise ConfigError(f"[ani] {key} must be a number from {lo} to {hi}")
+    if not isinstance(an["tiers"], list) or not an["tiers"] or \
+            not all(t in ("HQ", "MQ", "LQ", "unscored") for t in an["tiers"]):
+        raise ConfigError("[ani] tiers: a list of HQ, MQ, LQ, unscored")
+    if not isinstance(an["extra_args"], list) or not all(isinstance(x, str) for x in an["extra_args"]):
+        raise ConfigError("[ani] extra_args must be a list of strings")
     seen = set()
     for co in cfg.raw["coassembly"]:
         if not isinstance(co, dict) or not co.get("name") or not co.get("runs"):

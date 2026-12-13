@@ -2,9 +2,9 @@ name: pilot-runner tests
 
 on:
   push:
-    paths: ["pilot_runner/**", "euk_qc/src/**", "marker_placement/src/**", "host_filter/src/**", ".github/workflows/pilot-runner.yml"]
+    paths: ["pilot_runner/**", "euk_qc/src/**", "marker_placement/src/**", "host_filter/src/**", "genome_ani/src/**", ".github/workflows/pilot-runner.yml"]
   pull_request:
-    paths: ["pilot_runner/**", "euk_qc/src/**", "marker_placement/src/**", "host_filter/src/**", ".github/workflows/pilot-runner.yml"]
+    paths: ["pilot_runner/**", "euk_qc/src/**", "marker_placement/src/**", "host_filter/src/**", "genome_ani/src/**", ".github/workflows/pilot-runner.yml"]
 
 jobs:
   test:
