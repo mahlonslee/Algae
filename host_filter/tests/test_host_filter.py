@@ -246,4 +246,33 @@ def test_clean_dir_never_overwrites_inputs(tmp_path, contigs, host_fasta, capsys
     write_fasta(other / "bin.1.fa", [("x1", rand_seq(2000, 1))])
     assert main(["screen", "--contigs", str(bin1), str(other / "bin.1.fa"), "--sketch", str(hsk),
                  "--out", str(tmp_path / "o.tsv"), "--clean-dir", str(tmp_path / "clean")]) == 2
-    assert "would both be written" in capsys.readouterr().err
+    assert "would both write" in capsys.readouterr().err
+
+
+def test_clean_dir_output_clashes_and_stale_host_file(tmp_path, contigs, host_fasta, capsys):
+    root, bin1, bin2 = contigs
+    hsk = tmp_path / "c.hsk"
+    assert main(["build", "--fasta", str(host_fasta), "--name", "c", "--out", str(hsk)]) == 0
+    a = tmp_path / "in"
+    a.mkdir()
+    write_fasta(a / "s.fa", [("s1", rand_seq(2000, 1))])
+    write_fasta(a / "s.fasta", [("s2", rand_seq(2000, 2))])
+    assert main(["screen", "--contigs", str(a), "--sketch", str(hsk), "--out", str(tmp_path / "o.tsv"),
+                 "--clean-dir", str(tmp_path / "clean")]) == 2
+    assert "s.host.fa" in capsys.readouterr().err
+    b = tmp_path / "in2"
+    b.mkdir()
+    write_fasta(b / "BIN.1.fa", [("u1", rand_seq(2000, 3))])
+    assert main(["screen", "--contigs", str(bin1), str(b / "BIN.1.fa"), "--sketch", str(hsk),
+                 "--out", str(tmp_path / "o.tsv"), "--clean-dir", str(tmp_path / "clean")]) == 2
+    assert "would both write" in capsys.readouterr().err
+    # a host file from an earlier run is removed when this run finds no host contig
+    clean = tmp_path / "clean2"
+    clean.mkdir()
+    (clean / "bin.2.host.fa").write_text(">old\nACGT\n")
+    only_alga = tmp_path / "in3"
+    only_alga.mkdir()
+    write_fasta(only_alga / "bin.2.fa", [("z1", rand_seq(5000, 4))])
+    assert main(["screen", "--contigs", str(only_alga), "--sketch", str(hsk), "--out", str(tmp_path / "o.tsv"),
+                 "--clean-dir", str(clean)]) == 0
+    assert sorted(p.name for p in clean.iterdir()) == ["bin.2.fa"]

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -86,11 +87,62 @@ def cmd_info(args) -> int:
     return 0
 
 
+def clean_plan(files, cd: Path) -> list:
+    """(input, kept output, host output) per input. Checked before any work: no output may
+    be an input, and no two outputs may be the same file (case-insensitively, as on Windows)."""
+    cd.mkdir(parents=True, exist_ok=True)
+    inputs = {os.path.normcase(str(f.resolve())) for f in files}
+    seen: dict = {}
+    plan = []
+    for f in files:
+        if cd.resolve() == f.parent.resolve():
+            raise ValueError(f"--clean-dir {cd} holds the input {f.name}; choose another folder")
+        name = f.name[:-3] if f.name.lower().endswith(".gz") else f.name
+        stem = name.rsplit(".", 1)[0]
+        outs = (cd / name, cd / f"{stem}.host.fa")
+        for o in outs:
+            key = os.path.normcase(str(o.resolve())).casefold()
+            if key in seen:
+                raise ValueError(f"{seen[key]} and {f} would both write {o}; rename one of them")
+            if os.path.normcase(str(o.resolve())) in inputs:
+                raise ValueError(f"{o} is also an input; choose another --clean-dir")
+            seen[key] = f
+        plan.append((f, *outs))
+    return plan
+
+
+def write_clean(f: Path, kept: Path, dropped: Path, host: set) -> None:
+    """Write through temporary files, so an error never leaves a half-written output."""
+    keep_tmp, drop_tmp = kept.with_name(kept.name + ".tmp"), dropped.with_name(dropped.name + ".tmp")
+    try:
+        wrote_drop = False
+        with open(keep_tmp, "wb") as keep, open(drop_tmp, "wb") as drop:
+            for cid, header, seq in read_fasta_records(f):
+                dst = drop if cid in host else keep
+                wrote_drop |= cid in host
+                dst.write(b">" + header + b"\n")
+                for j in range(0, len(seq), 80):
+                    dst.write(seq[j:j + 80] + b"\n")
+        keep_tmp.replace(kept)
+        if wrote_drop:
+            drop_tmp.replace(dropped)
+        else:
+            drop_tmp.unlink()
+            if dropped.exists():
+                dropped.unlink()        # left from an earlier run
+    except BaseException:
+        for t in (keep_tmp, drop_tmp):
+            if t.exists():
+                t.unlink()
+        raise
+
+
 def cmd_screen(args) -> int:
     files = find_fasta(args.contigs)
     if not files:
         print("no FASTA files found", file=sys.stderr)
         return 2
+    plan = clean_plan(files, Path(args.clean_dir)) if args.clean_dir else []
     sketches = [Sketch.read(p) for p in args.sketch]
     results = screen(files, sketches, threads=args.threads, min_containment=args.min_containment,
                      min_hits=args.min_hits)
@@ -113,33 +165,8 @@ def cmd_screen(args) -> int:
         if row["host_contigs"]:
             print(f"  {row['bin']}\t{row['host_fraction']:.1%} host ({row['top_host']})")
     if args.clean_dir:
-        cd = Path(args.clean_dir)
-        cd.mkdir(parents=True, exist_ok=True)
-        targets = {}
-        for f in files:
-            name = f.name[:-3] if f.name.lower().endswith(".gz") else f.name
-            if cd.resolve() == f.parent.resolve():
-                raise ValueError(f"--clean-dir {cd} holds the input {f.name}; choose another folder")
-            if name in targets:
-                raise ValueError(f"{targets[name]} and {f} would both be written to {cd / name}")
-            targets[name] = f
-        for f in files:
-            name = f.name[:-3] if f.name.lower().endswith(".gz") else f.name
-            stem = name.rsplit(".", 1)[0]
-            keep_tmp, drop_tmp = cd / (name + ".tmp"), cd / f"{stem}.host.fa.tmp"
-            with open(keep_tmp, "wb") as keep, open(drop_tmp, "wb") as drop:
-                wrote_drop = False
-                for cid, header, seq in read_fasta_records(f):
-                    dst = drop if cid in host else keep
-                    wrote_drop |= cid in host
-                    dst.write(b">" + header + b"\n")
-                    for j in range(0, len(seq), 80):
-                        dst.write(seq[j:j + 80] + b"\n")
-            keep_tmp.replace(cd / name)
-            if wrote_drop:
-                drop_tmp.replace(cd / f"{stem}.host.fa")
-            else:
-                drop_tmp.unlink()
+        for f, kept, dropped in plan:
+            write_clean(f, kept, dropped, host)
     return 0
 
 
