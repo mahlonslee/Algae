@@ -37,7 +37,7 @@ Each package folder's README explains how to install, run and test it.
 
 ## Working on this repo
 
-`main` is the base branch. Open every pull request against `main`; the old `claude/project-thread-7tac4o` branch is kept only for history. A pull request merges once the `ci-gate` check passes, which waits for every Windows and Linux test job the change started. Known-good points are tagged (`v0.1-pre-pilot` is the state before the pilot), and a bad change is undone with a revert, never a force-push.
+`main` is the base branch. Open every pull request against `main`; the old `claude/project-thread-7tac4o` branch is kept only for history. A pull request merges once the `ci-gate` check passes, which waits for every Windows and Linux test job the change started. Known-good milestones can be tagged, and a bad change is undone with a revert, never a force-push.
 
 ## Licence and credit
 
