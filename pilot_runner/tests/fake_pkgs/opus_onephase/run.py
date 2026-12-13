@@ -8,8 +8,10 @@ state = Path(os.environ["FAKE_STATE"])
 cnt = state / "solver.count"
 n = int(cnt.read_text()) + 1 if cnt.exists() else 1
 cnt.write_text(str(n))
-with open(state / "calls.jsonl", "a") as fh:
-    fh.write(json.dumps({"tool": "solver", "args": a, "n": n}) + "\n")
+# One file per call: on Windows, appends from two processes at once (the download thread
+# and the main thread both run tools) can interleave within one shared file.
+(state / "calls").mkdir(exist_ok=True)
+(state / "calls" / f"{time.time_ns():020d}-{os.getpid()}.json").write_text(json.dumps({"tool": "solver", "args": a, "n": n}))
 fails = dict(x.split(":") for x in filter(None, os.environ.get("FAKE_FAIL", "").split(",")))
 sleeps = dict(x.split(":") for x in filter(None, os.environ.get("FAKE_SLEEP", "").split(",")))
 if "solver" in sleeps:
