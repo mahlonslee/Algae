@@ -13,9 +13,12 @@ For each bin:
    `min_window_hits` of its k-mers are found; with 50 sampled k-mers per 10 kb
    window that happens for windows at about 87% identity or more, and almost never
    by chance.
-4. Aligned fraction (AF) = aligned window bp / assessed window bp. ANI = (pooled
-   containment over the aligned windows) ** (1/k), the standard conversion from
-   k-mer containment to identity (Mash, sourmash, skani's screen).
+4. Aligned fraction (AF) = aligned window bp / assessed window bp. Each aligned
+   window's identity is c ** (1/k), the standard conversion from k-mer containment
+   to identity (Mash, sourmash, skani's own screen), and ANI is their mean weighted
+   by window length, as fastANI and skani average over fragments. (Pooling the
+   containment first would let the most similar windows dominate, because
+   containment falls as identity to the 21st power.)
 
 Like skani, this reports ANI over the shared part and the aligned fraction
 separately, so a fragmentary bin that is 99% identical to a reference over 40% of
@@ -36,7 +39,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .db import Database
+from bisect import bisect_left
+
+from .db import Database, Genome
 from .kmers import hash_sequence, read_fasta, threshold
 
 DEFAULT_WINDOW = 10_000
@@ -46,6 +51,7 @@ DEFAULT_CANDIDATES = 10
 DEFAULT_MIN_SCREEN_HITS = 3
 DEFAULT_MIN_WINDOW_HITS = 3
 MIN_WINDOW_KMERS = 10       # windows with fewer sampled k-mers are not assessed
+NEAR_BELOW, NEAR_ABOVE = 1.0, 1.5   # ani_near_cutoff band around min_ani
 MIN_BIN_KMERS = 100         # bins with fewer assessed k-mers are not assessed
 
 CALLS = ("known_species", "new_species", "no_close_genome", "not_assessed")
@@ -75,6 +81,7 @@ class BinSketch:
 class Hit:
     gid: int
     screen_hits: int
+    ref: Genome | None = None             # the genome itself, so names never depend on a later index
     ani: float | None = None
     af_query: float = 0.0
     af_ref: float = 0.0
@@ -156,21 +163,26 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
     cands = sorted((g for g, n in counts.items() if n >= min_screen_hits), key=lambda g: (-counts[g], g))
     for gid in cands[:candidates]:
         ref = db.values_of(gid)
-        h = Hit(gid, counts[gid], assessed=len(assessed))
-        hit_k = tot_k = 0
+        nref = len(ref)
+        h = Hit(gid, counts[gid], ref=db.genomes[gid], assessed=len(assessed))
+        ident_bp = 0.0
         aligned_bp = 0
         for w in assessed:
-            n = len(w.values & ref) if len(w.values) < len(ref) else sum(1 for v in w.values if v in ref)
+            n = 0
+            for v in w.values:
+                j = bisect_left(ref, v)
+                if j < nref and ref[j] == v:
+                    n += 1
             h.shared += n
             if n >= min_window_hits:
                 h.aligned += 1
-                hit_k += n
-                tot_k += len(w.values)
-                aligned_bp += w.end - w.start
+                wbp = w.end - w.start
+                ident_bp += ani_from_containment(n / len(w.values), k) * wbp
+                aligned_bp += wbp
         if h.aligned:
-            h.ani = ani_from_containment(hit_k / tot_k, k)
+            h.ani = ident_bp / aligned_bp
         h.af_query = 100.0 * aligned_bp / assessed_bp
-        g = db.genomes[gid]
+        g = h.ref
         h.af_ref = min(100.0, 100.0 * aligned_bp / g.bp) if g.bp else 0.0
         res.hits.append(h)
     res.hits.sort(key=lambda h: (-(h.af_query >= min_af), -(h.ani or 0), -h.af_query, h.gid))
@@ -187,10 +199,14 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
         # 95% or more over less than min_af of the bin: a shared fragment (organelle-like
         # contigs, contamination, a chimera) or a fragmentary reference. Worth a look.
         res.flags.append("partial_match_at_species_level")
-    if res.best is not None and res.best.ani is not None and abs(res.best.ani - min_ani) < 1.0:
+    if res.best is not None and res.best.ani is not None and \
+            min_ani - NEAR_BELOW <= res.best.ani < min_ani + NEAR_ABOVE:
+        # k-mer ANI reads high where divergence varies along the genome (conserved genes,
+        # fast intergenic DNA): up to about 1 point above skani in tests, so the band
+        # above the cut-off is wider than the band below
         res.flags.append("ani_near_cutoff")
     if len(good) >= 2 and res.call == "known_species" and (good[1].ani or 0) >= min_ani:
-        if db.genomes[good[0].gid].organism.split()[:2] != db.genomes[good[1].gid].organism.split()[:2]:
+        if good[0].ref.organism.split()[:2] != good[1].ref.organism.split()[:2]:
             res.flags.append("two_species_at_95")
     return res
 
@@ -227,13 +243,13 @@ def _fmt(x: float | None, nd: int = 2) -> str:
     return "" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
 
 
-def result_rows(results: list[BinResult], db_genomes) -> tuple[list[dict], list[dict]]:
+def result_rows(results: list[BinResult]) -> tuple[list[dict], list[dict]]:
     bins, hits = [], []
     for r in results:
         b = r.best
-        g = db_genomes[b.gid] if b else None
+        g = b.ref if b else None
         second = next((h for h in r.hits if b is not None and h.gid != b.gid), None)
-        g2 = db_genomes[second.gid] if second else None
+        g2 = second.ref if second else None
         bins.append({
             "bin": r.name, "bp": r.bp, "windows": r.windows, "assessed_windows": r.assessed_windows,
             "assessed_bp": r.assessed_bp, "sampled_kmers": r.sampled, "call": r.call,
@@ -247,7 +263,7 @@ def result_rows(results: list[BinResult], db_genomes) -> tuple[list[dict], list[
             "references_hit": len(r.hits), "flags": ",".join(r.flags),
         })
         for i, h in enumerate(r.hits, 1):
-            gg = db_genomes[h.gid]
+            gg = h.ref
             hits.append({"bin": r.name, "rank": i, "ref": gg.id, "organism": gg.organism, "group": gg.group,
                          "ani": _fmt(h.ani), "af_query": _fmt(h.af_query, 1), "af_ref": _fmt(h.af_ref, 1),
                          "aligned_windows": h.aligned, "assessed_windows": h.assessed,

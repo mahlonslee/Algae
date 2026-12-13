@@ -47,8 +47,8 @@ def test_catalog_pages_groups_and_missing(fake_ncbi, tmp_path):
                        report("GCA_12.1", "Nannochloropsis gaditana"),
                        report("GCA_13.1", "Nannochloropsis gaditana", level="Contig")],
     }
-    s = build_catalog(tmp_path, ["Bacillariophyta", "Ochrophyta", "Nonsensea"], api=fake_ncbi.url)
-    assert s["assemblies"] == 4 and s["chosen"] == 3 and s["taxa_not_found"] == ["Nonsensea"]
+    s = build_catalog(tmp_path, ["Bacillariophyta", "Ochrophyta", "Nonsensea", "Ambiguea"], api=fake_ncbi.url)
+    assert s["assemblies"] == 4 and s["chosen"] == 3 and s["taxa_not_found"] == ["Nonsensea", "Ambiguea"]
     rows = {r["id"]: r for r in read_tsv(tmp_path / "catalog.tsv")}
     # a diatom listed under both groups keeps the more specific one
     assert rows["GCA_10.1"]["group"] == "Bacillariophyta"
@@ -59,7 +59,7 @@ def test_catalog_pages_groups_and_missing(fake_ncbi, tmp_path):
     assert sum("Ochrophyta" in c for c in fake_ncbi.calls) == 2
     allrows = read_tsv(tmp_path / "catalog_all.tsv")
     assert any(r["id"] == "GCA_13.1" and r["chosen"].startswith("no:") for r in allrows)
-    assert json.loads((tmp_path / "catalog.json").read_text())["taxa_not_found"] == ["Nonsensea"]
+    assert json.loads((tmp_path / "catalog.json").read_text())["taxa_not_found"] == ["Nonsensea", "Ambiguea"]
 
 
 def test_fetch_sketch_resume_and_search(fake_ncbi, tmp_path, capsys, monkeypatch):
@@ -76,7 +76,9 @@ def test_fetch_sketch_resume_and_search(fake_ncbi, tmp_path, capsys, monkeypatch
     # one download keeps failing: reported, the rest is sketched and indexed
     import genome_ani.catalog as cat
     monkeypatch.setattr(cat.time, "sleep", lambda s: None)
-    assert main(["fetch", "--db", str(db), "--api", fake_ncbi.url, "--threads", "2"]) == 1
+    # a RAM budget smaller than one genome: they are sketched one at a time, all the same
+    assert main(["fetch", "--db", str(db), "--api", fake_ncbi.url, "--threads", "2",
+                 "--max-sketch-gb", "0.0001"]) == 1
     assert sorted(p.name for p in sketch_dir(db).glob("*.gsk")) == ["GCA_20.1.gsk", "GCA_21.1.gsk"]
     assert [r["id"] for r in read_tsv(db / "fetch_failures.tsv")] == ["GCA_22.1"]
     assert not list((db / "downloads").iterdir())   # zips removed once sketched

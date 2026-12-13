@@ -53,6 +53,8 @@ def _parser() -> argparse.ArgumentParser:
                    help=f"keep 1 k-mer in this many (default {DEFAULT_SCALED})")
     f.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"))
     f.add_argument("--api", default=API, help=argparse.SUPPRESS)
+    f.add_argument("--max-sketch-gb", type=float, default=15.0,
+                   help="Gb of genome sketched at once, to bound RAM (about 0.35 GB per Gb; default 15)")
     f.add_argument("--no-index", action="store_true", help="do not rebuild the index afterwards")
 
     a = sub.add_parser("add", help="sketch local genome FASTA files (PhycoCosm, Tara MAGs, ...)")
@@ -112,7 +114,7 @@ def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
         return _run(args)
-    except (ValueError, FileNotFoundError, FetchError) as exc:
+    except (ValueError, OSError, FetchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -137,7 +139,8 @@ def _run(args) -> int:
         if not (args.db / "catalog.tsv").exists():
             raise ValueError(f"no catalog.tsv in {args.db}: run the catalog command first")
         r = fetch(args.db, threads=args.threads, downloads=args.downloads, api_key=args.api_key, api=args.api,
-                  k=args.k, scaled=args.scaled, keep_downloads=args.keep_downloads, limit=args.limit, log=_log)
+                  k=args.k, scaled=args.scaled, keep_downloads=args.keep_downloads, limit=args.limit,
+                  max_sketch_gb=args.max_sketch_gb, log=_log)
         _log(f"fetched {r['fetched']}, failed {len(r['failed'])}"
              + (f" (listed in {args.db / 'fetch_failures.tsv'}; run fetch again to retry)" if r["failed"] else ""))
         if not args.no_index:
@@ -180,8 +183,8 @@ def _run(args) -> int:
                          candidates=args.candidates, min_screen_hits=args.min_screen_hits,
                          min_window_hits=args.min_window_hits, min_ani=args.min_ani, min_af=args.min_af,
                          progress=lambda name: _log(f"  {name}"))
+        bins, hits = result_rows(results)
         with Database(args.db) as db:
-            bins, hits = result_rows(results, db.genomes)
             meta = dict(db.meta)
         args.out.mkdir(parents=True, exist_ok=True)
         write_tsv(args.out / "ani.tsv", BIN_COLUMNS, bins)

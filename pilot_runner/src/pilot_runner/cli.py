@@ -242,6 +242,20 @@ def cmd_ani(cfg: Config, a) -> int:
         return 2
     jobs, sel = _jobs(cfg, a)
     store = StateStore(cfg.state_dir)
+    cfg.data.mkdir(parents=True, exist_ok=True)
+    lock = RunnerLock(cfg.data / "runner.lock")
+    if not lock.acquire():
+        # it would compete for the CPU and could hold files open that the runner moves
+        print("the runner is working right now; new jobs get the check in their place step. "
+              "Run this when the runner has stopped (STOP file or Ctrl+C)", file=sys.stderr)
+        return 3
+    try:
+        return _backfill_ani(cfg, a, jobs, sel, store)
+    finally:
+        lock.release()
+
+
+def _backfill_ani(cfg: Config, a, jobs, sel, store) -> int:
     env = dict(os.environ)
     env.update(cfg.env_for("place"))
 
@@ -250,12 +264,13 @@ def cmd_ani(cfg: Config, a) -> int:
         if r.returncode != 0:
             raise RuntimeError(((r.stderr or r.stdout).strip().splitlines() or [f"exit code {r.returncode}"])[-1])
 
-    done = failed = skipped = 0
+    done = failed = skipped = not_ready = 0
     for j in sel:
         st = store.load(j.name)
         res = cfg.results_dir / j.name
         qc = res / "qc" / "euk_qc"
         if st["status"] != "done" or not (qc / "summary.tsv").is_file():
+            not_ready += 1
             continue
         if (res / "ani" / "ani.tsv").is_file() and not a.redo:
             skipped += 1
@@ -277,7 +292,8 @@ def cmd_ani(cfg: Config, a) -> int:
         done += 1
         print(f"{j.name}: {r.get('ani_bins', 0)} bins " + ", ".join(f"{v} {k}" for k, v in
                                                                sorted((r.get('ani_calls') or {}).items())))
-    print(f"{done} jobs checked, {skipped} already had a result (--redo to run again), {failed} failed")
+    print(f"{done} jobs checked, {skipped} already had a result (--redo to run again), {failed} failed, "
+          f"{not_ready} not finished (or no QC result)")
     if done:
         out = write_report(cfg, jobs, store)
         print(f"report: {out / 'pilot_report.html'}")

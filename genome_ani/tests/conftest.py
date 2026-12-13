@@ -80,7 +80,7 @@ class FakeNCBI:
                     taxon = parts[-2]
                     reps = fake.reports.get(taxon)
                     if reps is None:
-                        self.send_response(404)
+                        self.send_response(400 if taxon.startswith("Ambig") else 404)
                         self.end_headers()
                         return
                     start = int(q.get("page_token") or 0)

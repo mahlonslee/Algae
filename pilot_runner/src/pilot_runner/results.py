@@ -416,7 +416,12 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     a_flags = _flags(ani.get("flags", ""), ",")
     review += [f"ani_{f}" if not f.startswith("ani_") else f for f in a_flags if f in ANI_REVIEW_FLAGS]
     ani_org = ani.get("best_organism", "")
-    if ani_call == "known_species" and call not in ("rejected", "host", "not_algal"):
+    borderline = "ani_near_cutoff" in a_flags
+    if ani_call == "known_species" and borderline and call.startswith(("new_", "organelle:new_")):
+        # within the band where k-mer ANI can read high (uneven divergence): not enough to
+        # overrule the markers; keep the candidate and have someone look at it
+        review.append("ani_borderline_same_species")
+    elif ani_call == "known_species" and call not in ("rejected", "host", "not_algal"):
         marker_call = call
         call, novelty_basis_ani = "known_species", f"genome ANI {ani.get('ani', '')}% to {ani_org or ani.get('best_ref', '')}"
         if kind == "organelle_circle":
@@ -440,7 +445,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
             group = group or rules.tax.algal_group([x for x in (lin or "").split(";") if x])
     algal = (call not in ("host", "not_algal", "rejected")
              and (alga in ALGAL_CALLS or plastid_seen or group is not None))
-    first_genome = algal and tier in count_tiers and kind == "nuclear_bin" and ani_call in FIRST_GENOME_CALLS
+    # a bin with a 95% match over part of it (a shared fragment) is not counted as a first genome
+    first_genome = (algal and tier in count_tiers and kind == "nuclear_bin" and ani_call in FIRST_GENOME_CALLS
+                    and "partial_match_at_species_level" not in a_flags)
     expected = (job.info.get("dominant_genus") or "").strip()
     lineages = [summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", ""), qc.get("lineage", "")]
     seen = bool(expected) and any(g in (l or "").replace(";", " ").split()
@@ -675,8 +682,9 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
          "Novelty calls are as recorded at placement time (no thresholds file, and the reference "
          "sets or algae_markers could not be read)."),
         (f"Genome-level check: {r['ani_checked']} {ct} bins compared with published algal genomes "
-         f"(ANI); {len(r['ani_known'])} are a species with a published genome, "
-         f"{len(r['first_genomes'])} algal genomes are the first of their species in the catalog."
+         f"(ANI); {len(r['ani_known'])} are a species with a published genome, and "
+         f"{len(r['first_genomes'])} algal bins have no genome of their species in the catalog (one species "
+         f"found in several samples counts once per sample)."
          if r.get("ani_checked") else
          "Genome-level check (ANI against published genomes): not run yet ([ani] db not set, or no "
          "checked bins)." if "ani_checked" in r else ""),
@@ -703,9 +711,10 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
             "many sequenced species. new_species: the closest genome is related but below 95%. "
             "no_close_genome: no genome in the catalog shares a quarter of the bin, which for algae usually "
             "means the species has no published genome yet, not that it is new to science. The k-mer ANI "
-            "reads up to about 1 point above skani near 95%, so calls within 1 point are flagged "
-            "ani_near_cutoff."], ["genome ANI call"] + r["count_tiers"] + ["total"], r["ani_calls"]))
-        sec.append((f"Algal genomes that are the first of their species in the catalog ({ct})",
+            "reads up to about 1 point above skani near 95% (most where divergence is uneven along the "
+            "genome), so calls from 94 to 96.5% are flagged ani_near_cutoff, and such a call does not "
+            "overrule a marker novelty call (flag ani_borderline_same_species instead)."], ["genome ANI call"] + r["count_tiers"] + ["total"], r["ani_calls"]))
+        sec.append((f"Algal bins with no genome of their species in the catalog ({ct})",
                     [] if r["first_genomes"] else ["None yet."],
                     ["job", "bin", "tier", "completeness", "contamination", "nuclear_taxon", "novelty",
                      "ani_call", "ani", "ani_af", "ani_organism", "needs_review"], r["first_genomes"]))

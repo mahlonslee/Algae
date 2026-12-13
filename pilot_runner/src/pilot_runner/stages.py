@@ -478,10 +478,17 @@ def stage_place(ctx: Context, out: Path) -> dict:
     cfg = ctx.cfg
     result = _place_markers(ctx, out)
     if cfg.raw["ani"]["db"]:
-        result.update(run_ani(ctx.cfg, ctx.job.name, ctx.stage_dir("qc") / "euk_qc",
-                              ctx.stage_dir("bin") / "kept_bins", out / "ani",
-                              lambda cmd: ctx.check("place", ctx.run("place", cmd), "genome_ani"),
-                              ctx.threads))
+        # Optional and re-runnable later (python -m pilot_runner ani): a failure here, such as
+        # a catalog being rebuilt, is recorded but does not fail the job and its placement.
+        try:
+            result.update(run_ani(ctx.cfg, ctx.job.name, ctx.stage_dir("qc") / "euk_qc",
+                                  ctx.stage_dir("bin") / "kept_bins", out / "ani",
+                                  lambda cmd: ctx.check("place", ctx.run("place", cmd), "genome_ani"),
+                                  ctx.threads))
+        except StageError as exc:   # Stopped (Ctrl+C, STOP file) is not a StageError and goes through
+            log.warning("%s: genome ANI check failed (%s); run `pilot_runner ani` later", ctx.job.name, exc)
+            shutil.rmtree(out / "ani", ignore_errors=True)
+            result["ani_error"] = str(exc)[:300]
     return result
 
 
@@ -527,16 +534,19 @@ def ani_inputs(cfg: Config, qc_dir: Path, kept_bins: Path) -> dict[str, Path]:
     host removed) of each bin in an [ani] tier, else the whole bin if euk_qc wrote no FASTA."""
     tiers = set(cfg.raw["ani"]["tiers"])
     rows = read_tsv(qc_dir / "summary.tsv")
-    whole = {bin_name(f): f for f in list_fasta(kept_bins)} if kept_bins.is_dir() else {}
+    # euk_qc writes <bin>.nuclear.fa only for bins with nuclear contigs: when it wrote any,
+    # a bin without one has no nuclear DNA and is left out. Whole bins are used only when
+    # euk_qc wrote no FASTA at all (--no-fasta).
+    fasta_on = any(qc_dir.glob("*.nuclear.fa")) if qc_dir.is_dir() else False
+    whole = {bin_name(f): f for f in list_fasta(kept_bins)} if kept_bins.is_dir() and not fasta_on else {}
     out = {}
     for r in rows:
         b = r.get("bin", "")
         if not b or r.get("tier") not in tiers:
             continue
         nuc = qc_dir / f"{b}.nuclear.fa"
-        if nuc.is_file():
-            if nuc.stat().st_size > 0:
-                out[b] = nuc
+        if nuc.is_file() and nuc.stat().st_size > 0:
+            out[b] = nuc
         elif b in whole:
             out[b] = whole[b]
     return out
@@ -626,6 +636,10 @@ def stage_archive(ctx: Context, out: Path, stamps: dict | None = None) -> dict:
         shutil.copytree(pl / "markers", out / "placement", ignore=_top_level("work"))
     if (pl / "ani").is_dir():
         shutil.copytree(pl / "ani", out / "ani", ignore=_top_level("input"))
+    elif (old / "ani" / "ani.tsv").is_file() and stamps.get("qc") and \
+            read_archive_stamps(old).get("qc") == stamps.get("qc"):
+        # filled in by `pilot_runner ani` after the job finished, and the QC it read is unchanged
+        shutil.copytree(old / "ani", out / "ani")
     if cfg.run["keep_graph"] and ctx.stage_dir("assemble").is_dir():
         _need_disk(out, sum(f.stat().st_size for f in ctx.stage_dir("assemble").rglob("*") if f.is_file()) / 1e9,
                    float(cfg.run["min_free_data_gb"]), "the assembly graph")

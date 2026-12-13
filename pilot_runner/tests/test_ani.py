@@ -100,10 +100,30 @@ def test_report_combines_ani_with_marker_calls(tmp):
     calls = {r["genome ANI call"]: r["total"] for r in roll["ani_calls"]}
     assert calls == {"known_species": 2, "new_species": 1, "no_close_genome": 2}   # the coral bin too
     md = (out / "pilot_report.md").read_text(encoding="utf-8")
-    assert "against published genomes (ANI)" in md and "first of their species" in md
+    assert "against published genomes (ANI)" in md and "no genome of their species" in md
     assert "Galdieria sulphuraria" in (out / "pilot_report.html").read_text(encoding="utf-8")
     with open(out / "pilot_bins.tsv", encoding="utf-8-sig") as fh:
         assert "ani_call" in fh.readline().split("\t")
+
+
+def test_report_borderline_ani_does_not_overrule_markers(tmp):
+    cfg, store = setup(tmp)
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", [
+        ani_row("bin.1", "known_species", "95.60", "88.0", "GCA_000341545.2", "Galdieria sulphuraria",
+                flags="ani_near_cutoff")])
+    _, rep = make_report(cfg, store)
+    g = by(rep["bins"], job="SRR0000002", bin="bin.1")
+    assert g["call"] == "new_species_candidate" and g["novel_candidate"] == "yes"
+    assert "ani_borderline_same_species" in g["needs_review"] and "ani_near_cutoff" in g["needs_review"]
+
+
+def test_report_partial_match_is_not_a_first_genome(tmp):
+    cfg, store = setup(tmp)
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", [
+        ani_row("bin.3", "no_close_genome", "99.10", "12.0", "GCA_1.1", "X y", flags="partial_match_at_species_level")])
+    _, rep = make_report(cfg, store)
+    m = by(rep["bins"], job="SRR0000002", bin="bin.3")
+    assert m["first_genome"] == "" and "ani_partial_match_at_species_level" in m["needs_review"]
 
 
 def test_report_ani_new_species_where_markers_say_known(tmp):
@@ -221,12 +241,69 @@ def test_backfill_command(tmp, alga, capsys):
     assert (cfg.results_dir / "SRR0000001" / "ani" / "ani.tsv").is_file()
 
 
-def test_ani_failure_fails_the_place_step(tmp, alga):
+def test_ani_failure_does_not_fail_the_job(tmp, alga):
+    """The check is optional and can be run later: a broken catalog is recorded, the job
+    and its placement finish."""
     db, extra = alga
     cfg = make(tmp, paths__genome_ani_src=str(GENOME_ANI_SRC),
                env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_BIN_EXTRA": str(extra)},
                ani={"db": str(tmp / "no such db"), "tiers": ["HQ"]})
-    run(cfg, only=["SRR0000001"])
+    assert run(cfg, only=["SRR0000001"]) == 0
     st = state(cfg, "SRR0000001")
-    assert st["status"] == "failed" and st["stages"]["place"]["status"] == "failed"
-    assert "genome_ani" in st["error"]
+    assert st["status"] == "done"
+    assert "genome_ani" in st["stages"]["place"]["facts"]["ani_error"]
+    assert not (cfg.results_dir / "SRR0000001" / "ani").exists()
+
+
+def test_backfill_refused_while_runner_works(tmp, alga):
+    from pilot_runner.system import RunnerLock
+    db, _ = alga
+    cfg = make(tmp, ani={"db": str(db)})
+    cfg.data.mkdir(parents=True, exist_ok=True)
+    lock = RunnerLock(cfg.data / "runner.lock")
+    assert lock.acquire()
+    try:
+        args = argparse.Namespace(only=None, slice=None, limit=None, no_coassembly=False, redo=False)
+        assert cli.cmd_ani(cfg, args) == 3
+    finally:
+        lock.release()
+
+
+def test_backfilled_result_survives_a_new_archive(tmp, alga):
+    """A job redone from archive (QC unchanged) keeps the ANI result the back-fill wrote."""
+    db, extra = alga
+    over = dict(paths__genome_ani_src=str(GENOME_ANI_SRC),
+                env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_BIN_EXTRA": str(extra)})
+    cfg = make(tmp, **over)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    cfg = make(tmp, ani={"db": str(db), "tiers": ["HQ"]}, **over)
+    args = argparse.Namespace(only=None, slice=None, limit=None, no_coassembly=False, redo=False)
+    assert cli.cmd_ani(cfg, args) == 0
+    cfg = make(tmp, **over)                        # [ani] off again, so the place step does not redo it
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "archive", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert (cfg.results_dir / "SRR0000001" / "ani" / "ani.tsv").is_file()
+    # redone from qc: the old result no longer matches and is dropped
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "qc", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert not (cfg.results_dir / "SRR0000001" / "ani").exists()
+
+
+def test_ani_inputs_use_cleaned_nuclear_contigs(tmp):
+    from pilot_runner.stages import ani_inputs
+    cfg = make(tmp, ani={"db": "x", "tiers": ["HQ", "MQ"]})
+    qc, kept = tmp / "qc", tmp / "kept"
+    qc.mkdir()
+    kept.mkdir()
+    (qc / "summary.tsv").write_text("bin\ttier\nb1\tHQ\nb2\tMQ\nb3\tLQ\nb4\tHQ\n")
+    for b in ("b1", "b2", "b3", "b4"):
+        (kept / f"{b}.fa").write_text(">c\nACGT\n")
+    (qc / "b1.nuclear.fa").write_text(">c\nACGT\n")
+    (qc / "b2.nuclear.fa").write_text("")
+    got = ani_inputs(cfg, qc, kept)
+    # b2's nuclear file is empty and b4 has none: no nuclear DNA, so not compared
+    assert got == {"b1": qc / "b1.nuclear.fa"}
+    for f in qc.glob("*.nuclear.fa"):
+        f.unlink()
+    # euk_qc ran with --no-fasta: whole bins
+    assert ani_inputs(cfg, qc, kept) == {"b1": kept / "b1.fa", "b2": kept / "b2.fa", "b4": kept / "b4.fa"}

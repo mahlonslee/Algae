@@ -85,7 +85,7 @@ def _get_json(url: str, api_key: str | None, retries: int = 4, timeout: float = 
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            if exc.code == 404:
+            if exc.code in (400, 404):   # unknown or ambiguous taxon name
                 return {}
             if exc.code not in (429, 500, 502, 503, 504):
                 raise FetchError(f"{url}: HTTP {exc.code}") from None
@@ -283,7 +283,7 @@ def _meta(row: dict) -> dict:
 
 def fetch(db: Path, *, threads: int = 4, downloads: int = 3, api_key: str | None = None, api: str = API,
           k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED, keep_downloads: Path | None = None,
-          limit: int = 0, log=print) -> dict:
+          limit: int = 0, max_sketch_gb: float = 15.0, log=print) -> dict:
     """Download and sketch every genome of catalog.tsv not sketched yet."""
     db = Path(db)
     rows = read_tsv(db / "catalog.tsv")
@@ -301,14 +301,31 @@ def fetch(db: Path, *, threads: int = 4, downloads: int = 3, api_key: str | None
     if not todo:
         return {"fetched": 0, "failed": []}
     import multiprocessing as mp
-    with cf.ThreadPoolExecutor(max(1, downloads)) as dl, \
-            cf.ProcessPoolExecutor(_pool_size(threads), mp_context=mp.get_context("spawn")) as pool:
-        queue = list(todo)
-        dls: dict = {}
-        sks: dict = {}
-        while queue or dls or sks:
-            # keep at most `downloads` downloads and a few finished downloads waiting per worker
-            while queue and len(dls) < max(1, downloads) and len(dls) + len(sks) < _pool_size(threads) + downloads:
+    from concurrent.futures.process import BrokenProcessPool
+    workers = _pool_size(threads)
+    budget = max_sketch_gb * 1e9      # genome bp being sketched at once: RAM is about 0.35 GB per Gb
+
+    def new_pool():
+        return cf.ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"))
+
+    def bp_of(r):
+        return int(float(r.get("bp") or 0))
+
+    def fail(r, step, err):
+        failed.append({"id": r["id"], "organism": r["organism"], "step": step, "error": str(err)})
+        log(f"  FAILED {step} {r['id']} {r['organism']}: {err}")
+        # written as it goes, so a crash or Ctrl+C still leaves the list
+        write_tsv(db / "fetch_failures.tsv", ["id", "organism", "step", "error"], failed)
+
+    dl = cf.ThreadPoolExecutor(max(1, downloads))
+    pool = new_pool()
+    queue = list(todo)
+    dls: dict = {}       # download future -> catalog row
+    ready: list = []     # (row, zip) downloaded, waiting for a worker
+    sks: dict = {}       # sketch future -> (row, zip)
+    try:
+        while queue or dls or ready or sks:
+            while queue and len(dls) < max(1, downloads) and len(dls) + len(ready) + len(sks) < workers + downloads:
                 r = queue.pop(0)
                 dest = dl_dir / (safe_name(r["id"]) + ".zip")
                 if dest.exists() and zipfile.is_zipfile(dest):
@@ -317,28 +334,40 @@ def fetch(db: Path, *, threads: int = 4, downloads: int = 3, api_key: str | None
                 else:
                     f = dl.submit(download_genome, r["id"], dest, api_key=api_key, api=api)
                 dls[f] = r
-            wait = list(dls) + list(sks)
-            finished, _ = cf.wait(wait, return_when=cf.FIRST_COMPLETED)
+            # start sketches while workers are free and the genomes in flight fit the RAM budget
+            # (a genome bigger than the budget runs alone)
+            while ready and len(sks) < workers:
+                in_flight = sum(bp_of(x[0]) for x in sks.values())
+                r, path = ready[0]
+                if sks and in_flight + bp_of(r) > budget:
+                    break
+                ready.pop(0)
+                task = (path, sketch_path(db, r["id"]), r["id"], k, scaled, _meta(r) | {"bp_catalog": r.get("bp", "")})
+                try:
+                    sks[pool.submit(_sketch_job, task)] = (r, path)
+                except BrokenProcessPool:
+                    ready.insert(0, (r, path))
+                    pool = _restart(pool, new_pool, sks, fail)
+            finished, _ = cf.wait(list(dls) + list(sks), return_when=cf.FIRST_COMPLETED)
             for f in finished:
                 if f in dls:
                     r = dls.pop(f)
                     try:
-                        path = f.result()
+                        ready.append((r, f.result()))
                     except Exception as exc:
-                        failed.append({"id": r["id"], "organism": r["organism"], "step": "download", "error": str(exc)})
-                        log(f"  FAILED download {r['id']} {r['organism']}: {exc}")
-                        continue
-                    task = (path, sketch_path(db, r["id"]), r["id"], k, scaled,
-                            _meta(r) | {"bp_catalog": r.get("bp", "")})
-                    sks[pool.submit(_sketch_job, task)] = (r, path)
-                else:
+                        fail(r, "download", exc)
+                elif f in sks:
                     r, path = sks.pop(f)
                     try:
                         _, bp, n = f.result()
+                    except BrokenProcessPool:
+                        fail(r, "sketch", "the sketching process died (out of memory?); try it alone with "
+                                          "--threads 1, or leave it out with --max-genome-gb")
+                        pool = _restart(pool, new_pool, sks, fail)
+                        continue
                     except Exception as exc:
-                        failed.append({"id": r["id"], "organism": r["organism"], "step": "sketch", "error": str(exc)})
-                        log(f"  FAILED sketch {r['id']} {r['organism']}: {exc}")
-                        _remove(path, keep_downloads)   # a broken zip is downloaded again next time
+                        fail(r, "sketch", exc)
+                        _remove(path, None)      # a broken zip is downloaded again next time
                         continue
                     done += 1
                     if not keep_downloads:
@@ -346,8 +375,21 @@ def fetch(db: Path, *, threads: int = 4, downloads: int = 3, api_key: str | None
                     el = time.time() - t0
                     log(f"  {done}/{len(todo)} {r['id']} {r['organism']}: {bp / 1e6:.1f} Mb, {n} k-mers "
                         f"({el / 60:.0f} min so far)")
-    write_tsv(db / "fetch_failures.tsv", ["id", "organism", "step", "error"], failed)
+    finally:
+        dl.shutdown(wait=False, cancel_futures=True)
+        pool.shutdown(wait=False, cancel_futures=True)
+        write_tsv(db / "fetch_failures.tsv", ["id", "organism", "step", "error"], failed)
     return {"fetched": done, "failed": failed}
+
+
+def _restart(pool, new_pool, sks: dict, fail):
+    """A worker died, which breaks the whole process pool: the other genomes in flight are
+    marked failed (tried again on the next run) and a fresh pool takes over."""
+    for f, (r, _) in list(sks.items()):
+        sks.pop(f)
+        fail(r, "sketch", "stopped when another sketching process died; run fetch again")
+    pool.shutdown(wait=False, cancel_futures=True)
+    return new_pool()
 
 
 def _remove(path: Path, keep: Path | None) -> None:
@@ -423,14 +465,17 @@ def add_local(db: Path, fastas: list[Path], *, table: Path | None = None, group:
 
 
 def check_sketches(db: Path) -> list[str]:
-    """Problems with the sketch files (unreadable, mixed k)."""
-    probs, ks = [], set()
+    """Problems with the sketch files (unreadable, mixed k or scale)."""
+    probs, ks, scales = [], set(), set()
     for f in sorted(sketch_dir(db).glob("*.gsk")):
         try:
             h = Sketch.read_header(f)
             ks.add(h["k"])
+            scales.add(h["scaled"])
         except Exception as exc:
             probs.append(f"{f.name}: {exc}")
     if len(ks) > 1:
         probs.append(f"sketches with different k: {sorted(ks)}")
+    if len(scales) > 1:
+        probs.append(f"sketches at different scales: {sorted(scales)}; sketch all genomes the same way")
     return probs

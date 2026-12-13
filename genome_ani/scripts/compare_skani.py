@@ -3,10 +3,11 @@
 Linux or macOS with skani on PATH (skani has no Windows build). Writes a TSV and
 prints a table. Each reference is a random genome with interspersed repeats (a
 family of 3 kb elements at 85-95% identity making up `--repeats` of it) and a GC
-content of 45%; each query is the reference mutated at rate d, with `--indel` of
+content of 45%; each query is the reference mutated at rate d, with 0 or 15% of
 the events being 1-3 bp insertions or deletions, then cut into contigs of 2-40 kb.
 Partial queries keep only part of the reference and fill the rest with unrelated
-sequence.
+sequence. Block queries alternate 20 kb stretches at two rates, like conserved
+genes and fast-evolving intergenic DNA.
 
     python scripts/compare_skani.py --out compare.tsv
 """
@@ -89,6 +90,9 @@ def main():
             cases.append((f"d{d}_indel{indel}", d, indel, 1.0))
     for frac in (0.15, 0.25, 0.35, 0.6):
         cases.append((f"part{frac}_d0.02", 0.02, 0.15, frac))
+    # uneven divergence: alternating 20 kb blocks at two rates (conserved and fast regions)
+    for lo, hi in ((0.01, 0.09), (0.02, 0.08), (0.005, 0.12), (0.01, 0.06)):
+        cases.append((f"blocks{lo}/{hi}", (lo, hi), 0.15, 1.0))
     db = tmp / "db"
     sketch_dir(db).mkdir(parents=True)
     sketch_fasta(tmp / "ref.fa", "ref").write(sketch_dir(db) / "ref.gsk")
@@ -97,10 +101,16 @@ def main():
     with Database(db) as dbo:
         for name, d, indel, frac in cases:
             keep = int(len(ref) * frac)
-            q = mutate(rng, ref[:keep], d, indel) + (rand(rng, len(ref) - keep) if frac < 1 else "")
-            write(tmp / f"{name}.fa", q, 2000, 40_000, rng)
-            r = compare(sketch_bin(tmp / f"{name}.fa", dbo.k, dbo.scaled), dbo)
-            sk = subprocess.run(["skani", "dist", str(tmp / "ref.fa"), str(tmp / f"{name}.fa")],
+            if isinstance(d, tuple):
+                q = "".join(mutate(rng, ref[i:i + 20_000], d[(i // 20_000) % 2], indel)
+                            for i in range(0, len(ref), 20_000))
+                d = f"{d[0]}/{d[1]} (mean {(d[0] + d[1]) / 2:g})"
+            else:
+                q = mutate(rng, ref[:keep], d, indel) + (rand(rng, len(ref) - keep) if frac < 1 else "")
+            fn = tmp / (name.replace("/", "_") + ".fa")
+            write(fn, q, 2000, 40_000, rng)
+            r = compare(sketch_bin(fn, dbo.k, dbo.scaled), dbo)
+            sk = subprocess.run(["skani", "dist", str(tmp / "ref.fa"), str(fn)],
                                 capture_output=True, text=True, check=True).stdout.splitlines()
             s_ani = s_afq = ""
             if len(sk) > 1:

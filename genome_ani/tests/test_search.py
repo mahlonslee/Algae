@@ -143,11 +143,34 @@ def test_index_refuses_mixed_k_and_duplicates(tmp_path, genomes):
         Database(tmp_path)
 
 
+def test_rebuild_while_open_and_mixed_scale(db, genomes, tmp_path):
+    """A search holding the old index keeps working while the index is rebuilt (fetch adds
+    genomes during a pilot), and names come from the genome compared, not a later index."""
+    import shutil
+    d = tmp_path / "db"
+    shutil.copytree(db, d)
+    b = sketch_bin(genomes["bins"] / "div1.fa", 21, 200)
+    with Database(d) as old:
+        # a new genome sorting first shifts every genome number
+        sketch_fasta(genomes["refB"], "aaa_first", meta={"organism": "Aaa first"}).write(sketch_dir(d) / "aaa.gsk")
+        build_index(d)
+        res = compare(b, old)
+        assert res.best.ref.id == "refA" and res.call == "known_species"
+    with Database(d) as new:
+        assert len(new) == 3 and compare(b, new).best.ref.id == "refA"
+    build_index(d)                                   # Windows: the old files go once nothing maps them
+    assert len(list(d.glob("index-*.u64"))) == 1
+    sketch_fasta(genomes["refB"], "coarse", scaled=1000).write(sketch_dir(d) / "coarse.gsk")
+    with pytest.raises(ValueError, match="same scale"):
+        build_index(d)
+
+
 def test_index_stale_files_refused(db, tmp_path):
     import shutil
     d = tmp_path / "db"
     shutil.copytree(db, d)
-    with open(d / "index.u32", "ab") as fh:
+    files = json.loads((d / "index.json").read_text())["files"]
+    with open(d / files["ids"], "ab") as fh:
         fh.write(b"\0\0\0\0")
     with pytest.raises(ValueError, match="rebuild"):
         Database(d)
@@ -169,3 +192,17 @@ def test_cli_search(db, genomes, tmp_path, capsys):
     assert "Chlorophyta: 2 genomes" in capsys.readouterr().out
     assert main(["search", "--db", str(tmp_path / "nothing"), "--bins", str(genomes["bins"]),
                  "--out", str(out)]) == 2
+
+
+def test_uneven_divergence(db, genomes, tmp_path):
+    """Conserved and fast regions alternating (1% and 9%, true mean 5%): per-window averaging
+    keeps the estimate near the truth (pooling containment read 96.6 here), and it is flagged."""
+    rng = random.Random(9)
+    a = genomes["A"]
+    q = "".join(mutate(rng, a[i:i + 20_000], 0.01 if (i // 20_000) % 2 == 0 else 0.09)
+                for i in range(0, len(a), 20_000))
+    p = write_fasta(tmp_path / "blocks.fa", fragment(rng, q))
+    with Database(db) as d:
+        res = compare(sketch_bin(p, d.k, d.scaled), d)
+    assert 94.5 < res.best.ani < 96.0, res.best.ani
+    assert "ani_near_cutoff" in res.flags

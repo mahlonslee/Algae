@@ -4,11 +4,18 @@ Layout of a database folder::
 
     catalog.tsv          the genomes chosen for download (python -m genome_ani catalog)
     sketches/<id>.gsk    one sketch per reference genome, at the fine scale (default 200)
-    genomes.tsv          the indexed genomes, in index order
-    index.u64            all genomes' values thinned to the index scale (default 2000),
+    index-<build>.tsv    the indexed genomes, in index order
+    index-<build>.u64    all genomes' values thinned to the index scale (default 2000),
                          sorted, as unsigned 64-bit little-endian integers
-    index.u32            the genome number of each value in index.u64
-    index.json           k, scales, counts, and when the index was built
+    index-<build>.u32    the genome number of each value in index-<build>.u64
+    index.json           k, scales, counts, when the index was built, and which
+                         index-<build> files are current
+
+A rebuild writes new index-<build> files and then replaces index.json in one step,
+so a search that starts during a rebuild (for example while fetch adds genomes)
+reads either the old index or the new one, never a mix. Old index files are
+deleted when nothing has them open (on Windows a mapped file cannot be deleted;
+it is removed by a later rebuild).
 
 The index answers "which genomes share this k-mer" with a binary search, so a bin
 is compared with every genome at once without loading them. It is memory-mapped,
@@ -25,6 +32,7 @@ import mmap
 import os
 import sys
 import time
+import uuid
 from array import array
 from bisect import bisect_left
 from dataclasses import dataclass
@@ -87,7 +95,9 @@ def build_index(db: Path, *, index_scaled: int = DEFAULT_INDEX_SCALED, progress=
             raise ValueError(f"{f}: k={sk.k}, other sketches have k={k}; sketch all genomes the same way")
         if index_scaled < sk.scaled:
             raise ValueError(f"index scale {index_scaled} is finer than {f.name}'s scale {sk.scaled}")
-        scaled = max(scaled, sk.scaled)
+        if sk.scaled != scaled:
+            raise ValueError(f"{f}: sketched at 1 in {sk.scaled}, other sketches at 1 in {scaled}; "
+                             "sketch all genomes at the same scale (or add again with --replace)")
         vals = array("Q", (v for v in sk.values if (v >> 32) < lim))
         genomes.append({"gid": len(genomes), "id": sk.name, "organism": sk.meta.get("organism", ""),
                         "group": sk.meta.get("group", ""), "bp": sk.meta.get("bp", ""),
@@ -101,8 +111,10 @@ def build_index(db: Path, *, index_scaled: int = DEFAULT_INDEX_SCALED, progress=
     if dup:
         raise ValueError(f"the same genome id in two sketch files: {dup[:5]}")
 
-    tmp_v = db / "index.u64.tmp"
-    tmp_i = db / "index.u32.tmp"
+    build = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    names = {"values": f"index-{build}.u64", "ids": f"index-{build}.u32", "genomes": f"index-{build}.tsv"}
+    tmp_v = db / names["values"]
+    tmp_i = db / names["ids"]
     total = 0
     t0 = time.time()
     bv, bi = array("Q"), array("I")
@@ -131,11 +143,19 @@ def build_index(db: Path, *, index_scaled: int = DEFAULT_INDEX_SCALED, progress=
             "seconds": round(time.time() - t0, 1), "byteorder": "little"}
     for g in genomes:
         g.pop("_scaled", None)
-    write_tsv(db / "genomes.tsv.tmp", GENOME_COLUMNS, genomes)
-    os.replace(tmp_v, db / "index.u64")
-    os.replace(tmp_i, db / "index.u32")
-    os.replace(db / "genomes.tsv.tmp", db / "genomes.tsv")
-    (db / "index.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    meta["files"] = names
+    write_tsv(db / names["genomes"], GENOME_COLUMNS, genomes)
+    tmp = db / "index.json.tmp"
+    tmp.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    os.replace(tmp, db / "index.json")      # the switch to the new index
+    keep = set(names.values())
+    for old in list(db.glob("index-*.u64")) + list(db.glob("index-*.u32")) + list(db.glob("index-*.tsv")) + \
+            [db / "index.u64", db / "index.u32", db / "genomes.tsv"]:
+        if old.name not in keep and old.exists():
+            try:
+                old.unlink()
+            except OSError:
+                pass                         # still open by a search (Windows); next rebuild
     return meta
 
 
@@ -193,17 +213,18 @@ class Database:
             raise ValueError(f"{self.path} has no index: run `python -m genome_ani index --db {self.path}`") from None
         if sys.byteorder != "little":
             raise ValueError("this database format needs a little-endian computer")
-        rows = read_tsv(self.path / "genomes.tsv")
+        files = self.meta.get("files") or {"values": "index.u64", "ids": "index.u32", "genomes": "genomes.tsv"}
+        rows = read_tsv(self.path / files["genomes"])
         self.genomes = [Genome(int(r["gid"]), r["id"], r.get("organism", ""), r.get("group", ""),
                                int(float(r.get("bp") or 0)), int(float(r.get("hashes") or 0)),
                                r.get("source", ""), r.get("level", ""), r.get("sketch", ""))
                         for r in rows]
         if len(self.genomes) != int(self.meta["genomes"]):
-            raise ValueError(f"{self.path}: genomes.tsv does not match index.json; rebuild the index")
+            raise ValueError(f"{self.path}: {files['genomes']} does not match index.json; rebuild the index")
         n = int(self.meta["values"])
-        self._v = _Mapped(self.path / "index.u64", "Q", 8, n)
+        self._v = _Mapped(self.path / files["values"], "Q", 8, n)
         try:
-            self._i = _Mapped(self.path / "index.u32", "I", 4, n)
+            self._i = _Mapped(self.path / files["ids"], "I", 4, n)
         except Exception:
             self._v.close()
             raise
@@ -211,7 +232,7 @@ class Database:
         self.scaled = int(self.meta["scaled"])
         self.index_scaled = int(self.meta["index_scaled"])
         self.index_limit = threshold(self.index_scaled)
-        self._cache: dict[int, frozenset] = {}
+        self._cache: dict[int, array] = {}
 
     def __enter__(self):
         return self
@@ -247,18 +268,15 @@ class Database:
                 counts[g] = counts.get(g, 0) + 1
         return counts
 
-    def values_of(self, gid: int, cache: int = 8) -> frozenset:
-        """A genome's sampled values at the fine scale (the database's scale)."""
+    def values_of(self, gid: int, cache: int = 16) -> array:
+        """A genome's sampled values (sorted array, 8 bytes each), least recently used cached."""
         if gid in self._cache:
-            return self._cache[gid]
+            vals = self._cache.pop(gid)
+            self._cache[gid] = vals          # most recently used last
+            return vals
         g = self.genomes[gid]
-        sk = Sketch.read(sketch_dir(self.path) / g.sketch)
-        vals = sk.values
-        if sk.scaled != self.scaled:
-            lim = threshold(self.scaled)
-            vals = [v for v in vals if (v >> 32) < lim]
-        s = frozenset(vals)
-        if len(self._cache) >= cache:
+        vals = Sketch.read(sketch_dir(self.path) / g.sketch).values
+        while len(self._cache) >= cache:
             self._cache.pop(next(iter(self._cache)))
-        self._cache[gid] = s
-        return s
+        self._cache[gid] = vals
+        return vals
