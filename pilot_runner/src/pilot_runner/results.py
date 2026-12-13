@@ -1,0 +1,748 @@
+"""The pilot results report: one row per bin, one row per sample, and a roll-up.
+
+Reads what the runner archived for each job (``<data>/results/<job>/``):
+
+* ``qc/euk_qc/summary.tsv``: the eukaryote check (PR 1), one row per bin.
+* ``placement/bins.tsv``, ``placements.tsv``, ``loci.tsv``: marker naming,
+  novelty and tree placement (PR 3).
+
+and the runner's state files for status, failures and hours. A job that failed
+after its QC or placement step still has those results in scratch; they are
+used when nothing was archived.
+
+Novelty calls are re-derived from each marker's best identity with the
+thresholds named in ``[report] novelty_thresholds`` (a JSON file), so newly
+calibrated cut-offs apply to finished jobs without placing them again. With no
+file set, the cut-offs placement itself used (each reference set's meta.json) are
+applied again; markers without readable references keep the recorded calls.
+
+Writes, to ``[report] out`` (default ``<data>/report``):
+
+* ``pilot_bins.tsv``     one row per bin that was checked or placed
+* ``pilot_samples.tsv``  one row per job
+* ``pilot_report.md`` and ``pilot_report.html``  the roll-up, readable as is
+* ``pilot_report.json``  everything above, for scripts
+
+Pure standard library, so it runs anywhere the runner runs.
+"""
+
+from __future__ import annotations
+
+import csv
+import fnmatch
+import html
+import importlib
+import os
+import sys
+import io
+import json
+import logging
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import Config, ConfigError
+from .state import STAGES, StateStore, now
+from .system import atomic_write_text
+
+log = logging.getLogger("pilot_runner")
+
+# --------------------------------------------------------------------------- novelty
+
+SCORED_RANKS = ("species", "genus", "family", "order", "class")
+NOVELTY_BY_DEEPEST_RANK = {
+    "species": "known_species",
+    "genus": "new_species_candidate",
+    "family": "new_genus_candidate",
+    "order": "new_family_candidate",
+    "class": "new_order_candidate",
+    None: "new_class_or_deeper",
+}
+NOVELTY_ORDER = list(NOVELTY_BY_DEEPEST_RANK.values())
+MARKERS = ("18S", "16S_plastid", "rbcL")
+PLASTID_MARKERS = ("rbcL", "16S_plastid")   # rbcL first: the pipeline prefers it for the plastid call
+TIER_ORDER = ["HQ", "MQ", "LQ", "unscored", "rejected"]
+
+# The provisional defaults of algae_markers (taxonomy.DEFAULT_THRESHOLDS), shown in
+# the report when no calibrated file is given. Calls then come from placement time.
+PROVISIONAL = {
+    "18S": {"species": 99.0, "genus": 97.0, "family": 95.0, "order": 92.0, "class": 88.0},
+    "16S_plastid": {"species": 99.5, "genus": 98.0, "family": 96.0, "order": 93.0, "class": 90.0},
+    "rbcL": {"species": 98.5, "genus": 95.0, "family": 90.0, "order": 87.0, "class": 83.0},
+}
+
+
+def _markers_taxonomy(cfg: Config | None = None):
+    """algae_markers.taxonomy, from [paths] markers_src or an installed package; None if absent.
+
+    The novelty rules (thresholds file format, algal groups, defaults) live there, so the
+    report never drifts from what the placement step does."""
+    src = cfg.path("markers_src") if cfg is not None else None
+    had = {k for k in sys.modules if k == "algae_markers" or k.startswith("algae_markers.")}
+    added = bool(src) and str(src) not in sys.path
+    if added:
+        sys.path.insert(0, str(src))
+    try:
+        return importlib.import_module("algae_markers.taxonomy")
+    except Exception:  # missing, or a half-edited copy that does not import
+        for k in [k for k in sys.modules if (k == "algae_markers" or k.startswith("algae_markers."))
+                  and k not in had]:
+            del sys.modules[k]   # do not leave a half-imported package behind
+        return None
+    finally:
+        if added:
+            try:
+                sys.path.remove(str(src))
+            except ValueError:
+                pass
+
+
+@dataclass
+class NoveltyRules:
+    """Per-marker identity cut-offs, optionally per algal group.
+
+    source: the thresholds file, "algae_markers defaults", or "" (keep the calls recorded
+    at placement time, used only when algae_markers cannot be imported)."""
+
+    source: str = ""
+    default: dict = field(default_factory=dict)       # marker -> Thresholds
+    by_group: dict = field(default_factory=dict)      # marker -> {group: Thresholds}
+    tax: object = None
+    placement_time: bool = False                      # the cut-offs placement used (from meta.json)
+
+    @classmethod
+    def load(cls, path: Path | str | None, tax, refs: Path | str | None = None) -> "NoveltyRules":
+        if tax is None:
+            if path:
+                raise ConfigError("novelty thresholds: algae_markers cannot be imported; set [paths] "
+                                  "markers_src so the report can read the thresholds file")
+            return cls()
+        if not path:
+            return cls.from_refs(refs, tax)
+        p = Path(path)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except OSError as exc:
+            raise ConfigError(f"novelty thresholds: cannot read {p}: {exc}") from None
+        except ValueError as exc:
+            raise ConfigError(f"novelty thresholds: {p} is not valid JSON: {exc}") from None
+        if not isinstance(data, dict):
+            raise ConfigError(f"novelty thresholds: {p} must hold a JSON object keyed by marker")
+        if not any(m in data for m in MARKERS) and all(r in data for r in SCORED_RANKS):
+            raise ConfigError(f"novelty thresholds: {p} has one set of cut-offs with no marker name; the "
+                              f"report needs them keyed by marker ({', '.join(MARKERS)}), as calibrate writes")
+        rules = cls(str(p), tax=tax)
+        for marker in MARKERS:
+            d = data.get(marker)
+            if d is not None and not isinstance(d, dict):
+                raise ConfigError(f"novelty thresholds {marker} in {p}: expected an object of rank cut-offs")
+            if d is None:
+                rules.default[marker] = tax.DEFAULT_THRESHOLDS[marker]
+                rules.by_group[marker] = dict(getattr(tax, "DEFAULT_GROUP_THRESHOLDS", {}).get(marker, {}))
+                continue
+            if d.get("by_group") and not hasattr(tax, "thresholds_from_dict"):
+                raise ConfigError(f"novelty thresholds {marker}: by_group needs a newer algae_markers")
+            rules.default[marker], rules.by_group[marker] = _parse_set(tax, d, f"{marker} in {p}")
+        if not any(m in data for m in MARKERS):
+            raise ConfigError(f"novelty thresholds: {p} has none of the markers {', '.join(MARKERS)}")
+        return rules
+
+    @classmethod
+    def from_refs(cls, refs: Path | str | None, tax) -> "NoveltyRules":
+        """The cut-offs placement itself used: each reference set's meta.json, read the way
+        algae_markers' RefSet.load reads it. A marker whose meta.json cannot be read keeps
+        the calls recorded at placement time."""
+        rules = cls(tax=tax, placement_time=True)
+        if not refs:
+            return rules
+        newer = hasattr(tax, "thresholds_from_dict")
+        for marker in MARKERS:
+            mp = Path(refs) / marker / "meta.json"
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict):
+                log.warning("report: %s is not a JSON object; keeping the recorded %s calls", mp, marker)
+                continue
+            if newer and meta.get("thresholds_source", "package_default") == "package_default":
+                rules.default[marker] = tax.DEFAULT_THRESHOLDS[marker]
+                rules.by_group[marker] = dict(getattr(tax, "DEFAULT_GROUP_THRESHOLDS", {}).get(marker, {}))
+                continue
+            try:
+                rules.default[marker], rules.by_group[marker] = _parse_set(tax, meta.get("thresholds"), str(mp))
+            except ConfigError as exc:
+                log.warning("report: %s; keeping the recorded %s calls", exc, marker)
+        if rules.default:
+            rules.source = f"the reference sets in {refs} (as used at placement)"
+        return rules
+
+    @property
+    def active(self) -> bool:
+        return bool(self.default)
+
+    def cutoffs(self, marker: str, lineage: str):
+        """(Thresholds, which set) for a marker and the best reference's lineage."""
+        if marker not in self.default:
+            return None, ""
+        groups = self.by_group.get(marker) or {}
+        if groups and hasattr(self.tax, "algal_group"):
+            g = self.tax.algal_group([x for x in (lineage or "").split(";") if x])
+            if g in groups:
+                return groups[g], g
+        return self.default[marker], "default"
+
+    def call(self, marker: str, identity: float | None, lineage: str, recorded: str) -> tuple[str, str]:
+        """(novelty call, where it came from)."""
+        if identity is None:
+            return recorded or "no_reference_hit", "recorded"
+        th, which = self.cutoffs(marker, lineage)
+        if th is None:
+            return recorded, "recorded"
+        # placements.tsv rounds identity to 2 decimals; placement called on the exact value.
+        # With the same cut-offs, a value within rounding of a cut-off keeps the recorded call.
+        if self.placement_time and recorded in NOVELTY_ORDER and any(
+                abs(identity - c) <= 0.005 for c in th.as_dict().values()):
+            return recorded, which
+        return th.novelty(identity), which
+
+    def table(self) -> list[dict]:
+        rows = []
+        for m in MARKERS:
+            if m not in self.default:
+                rows.append({"marker": m, "set": "as recorded at placement (provisional defaults shown)",
+                             **PROVISIONAL[m]})
+                continue
+            if m in self.default:
+                rows.append({"marker": m, "set": "default", **self.default[m].as_dict()})
+            for g, th in sorted((self.by_group.get(m) or {}).items()):
+                rows.append({"marker": m, "set": g, **th.as_dict()})
+        return rows
+
+
+def _parse_set(tax, d, where: str):
+    if not isinstance(d, dict):
+        raise ConfigError(f"novelty thresholds {where}: expected an object of rank cut-offs")
+    try:
+        if hasattr(tax, "thresholds_from_dict"):
+            return tax.thresholds_from_dict(d)
+        return tax.Thresholds.from_dict(d), {}
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ConfigError(f"novelty thresholds {where}: missing or bad value ({exc})") from None
+
+
+def novelty_rank(call: str) -> int | None:
+    return NOVELTY_ORDER.index(call) if call in NOVELTY_ORDER else None
+
+
+# --------------------------------------------------------------------------- reading
+
+
+def read_tsv(path: Path) -> list[dict]:
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            return list(csv.DictReader(fh, delimiter="\t"))
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+        log.warning("report: cannot read %s (%s)", path, exc)
+        return []
+
+
+def _f(v) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(x) else x
+
+
+def _i(v) -> int:
+    x = _f(v)
+    return int(x) if x is not None else 0
+
+
+def _flags(text: str, sep: str) -> list[str]:
+    return [x.strip() for x in (text or "").split(sep) if x.strip()]
+
+
+def _short(lineage: str) -> str:
+    """'class / genus' from a 9-rank lineage, leaving out PR2 '_X' placeholders."""
+    parts = [x for x in (lineage or "").split(";") if x]
+    if not parts:
+        return ""
+    cls = parts[4] if len(parts) > 4 and not parts[4].endswith("_X") else ""
+    gen = parts[7] if len(parts) > 7 and not parts[7].endswith("_X") else ""
+    if cls or gen:
+        return " / ".join(x for x in (cls, gen) if x)
+    named = [x for x in parts if not x.endswith("_X")]
+    return named[-1] if named else parts[-1]
+
+
+def _rank(lineage: str, i: int) -> str:
+    parts = (lineage or "").split(";")
+    return parts[i] if len(parts) > i and parts[i] and not parts[i].endswith("_X") else ""
+
+
+@dataclass
+class JobOutputs:
+    source: str                       # "results", "scratch" or ""
+    qc: list[dict]
+    bins: list[dict]
+    placements: list[dict]
+    loci: list[dict]
+
+
+def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutputs:
+    """The job's archived results; scratch first when the archive step has not finished
+    since the last reset, so a job being redone does not show the previous run."""
+    arch = cfg.results_dir / job_name
+    work = cfg.work / job_name if cfg.work else None
+    cands = [("results", arch / "qc" / "euk_qc", arch / "placement")]
+    if work is not None:
+        scratch = ("scratch", work / "qc" / "euk_qc", work / "place" / "markers")
+        cands = cands + [scratch] if archived else [scratch] + cands
+    for src, qc_dir, pl_dir in cands:
+        qc = read_tsv(qc_dir / "summary.tsv")
+        bins = read_tsv(pl_dir / "bins.tsv")
+        if qc or bins:
+            return JobOutputs(src, qc, bins, read_tsv(pl_dir / "placements.tsv"), read_tsv(pl_dir / "loci.tsv"))
+    return JobOutputs("", [], [], [], [])
+
+
+# --------------------------------------------------------------------------- one bin
+
+
+def _primary(placements: list[dict], marker_set, identity: float | None) -> dict | None:
+    """The placement the pipeline used for a bin's nuclear or plastid call: the one with the
+    identity bins.tsv reports (rbcL before plastid 16S), else the best identity."""
+    for marker in marker_set:
+        cand = [p for p in placements if p.get("marker") == marker]
+        if not cand:
+            continue
+        if identity is not None:
+            for p in cand:
+                if _f(p.get("best_identity")) is not None and abs(_f(p["best_identity"]) - identity) < 1e-6:
+                    return p
+        return max(cand, key=lambda p: (_f(p.get("best_identity")) is not None, _f(p.get("best_identity")) or 0))
+    return None
+
+
+REVIEW_FLAGS = ("nuclear_plastid_disagree", "multiple_18S_lineages", "marker_novelty_disagree",
+                "tree_disagrees_with_best_hit", "weak_tree_support", "best_hit_unnamed", "partial_query",
+                "may_hold_two_eukaryotes", "chimera warning", "dominated by")
+HOST_FLAGS = ("host_animal", "host_land_plant", "host_fungus")
+ALGAL_CALLS = ("alga", "algal_lineage_no_plastid", "plastid_bearing_unplaced")   # euk_qc alga_call
+
+
+def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[dict],
+            rules: NoveltyRules, circular: bool, count_tiers) -> dict:
+    qc = qc or {}
+    summ = summ or {}
+    tier = qc.get("tier", "")
+    if not qc:
+        kind = "organelle_circle" if circular else "not_checked"
+    else:
+        kind = "nuclear_bin"
+    nuc_id = _f(summ.get("nuclear_best_identity"))
+    pla_id = _f(summ.get("plastid_best_identity"))
+    pn = _primary(pls, ("18S",), nuc_id)
+    pp = _primary(pls, PLASTID_MARKERS, pla_id)
+
+    def call_for(p, recorded):
+        if p is None:
+            return recorded or "", ""
+        return rules.call(p["marker"], _f(p.get("best_identity")),
+                          p.get("best_ref_lineage") or p.get("blast_lineage", ""),
+                          recorded or p.get("novelty", ""))
+    nuc_call, nuc_src = call_for(pn, summ.get("nuclear_novelty", ""))
+    pla_call, pla_src = call_for(pp, summ.get("plastid_novelty", ""))
+
+    # The headline novelty is the more conservative of the two markers: a plastid-only
+    # gap is often a reference gap (marker_placement README), so a claim needs both.
+    ranked = [(novelty_rank(c), c, m) for c, m in ((nuc_call, "18S"), (pla_call, pp["marker"] if pp else ""))
+              if novelty_rank(c) is not None]
+    has_18s = novelty_rank(nuc_call) is not None
+    if ranked:
+        r, novelty, basis = min(ranked)
+        if not has_18s:
+            basis += " only"
+        if len(ranked) == 2:
+            basis = "18S+" + ranked[1][2] if ranked[0][2] == "18S" else ranked[0][2] + "+18S"
+            basis += " (conservative)" if ranked[0][0] != ranked[1][0] else ""
+    else:
+        novelty, basis = "", ""
+
+    p_flags = _flags(summ.get("flags", ""), ",")
+    q_flags = _flags(qc.get("flags", ""), "|")
+    host = next((f for f in p_flags if f in HOST_FLAGS), "")
+    alga = qc.get("alga_call", "")
+    if tier == "rejected":
+        call = "rejected"
+    elif host:
+        call = "host"
+    elif alga == "not_algal":
+        call = "not_algal"
+    elif not novelty:
+        call = "unplaced"
+    else:
+        call = novelty
+    if kind == "organelle_circle" and call not in ("host", "unplaced"):
+        call = "organelle:" + call
+
+    review = sorted({f for f in p_flags + q_flags for key in REVIEW_FLAGS if key in f})
+    # A novelty claim needs a named 18S: a plastid-only call is often a reference gap.
+    novel = call.startswith("new_") and tier in count_tiers and has_18s
+    if call.startswith("new_") and not has_18s:
+        review = sorted(review + ["plastid_only_novelty"])
+    # plastid contigs alone count only through euk_qc's own threshold (plastid_bearing_unplaced)
+    plastid_seen = _i(summ.get("n_rbcL")) + _i(summ.get("n_16S_plastid")) > 0
+    group = None
+    if rules.tax is not None and hasattr(rules.tax, "algal_group"):
+        for lin in (summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", "")):
+            group = group or rules.tax.algal_group([x for x in (lin or "").split(";") if x])
+    algal = (call not in ("host", "not_algal", "rejected")
+             and (alga in ALGAL_CALLS or plastid_seen or group is not None))
+    expected = (job.info.get("dominant_genus") or "").strip()
+    lineages = [summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", ""), qc.get("lineage", "")]
+    seen = bool(expected) and any(expected in (l or "").replace(";", " ").split() for l in lineages)
+
+    in_bp = _f(qc.get("input_bp"))
+    removed = sum(_f(qc.get(k)) or 0 for k in ("removed_prokaryote_bp", "removed_host_bp",
+                                               "removed_foreign_eukaryote_bp"))
+    return {
+        "job": job.name, "rank": job.rank, "slice": job.slice, "habitat": job.info.get("habitat", ""),
+        "expected_genus": expected, "bin": bin_name, "kind": kind,
+        "tier": tier, "alga_call": alga,
+        "completeness": qc.get("completeness", ""),
+        "contamination": qc.get("duplication_effective", ""),
+        "removed_pct": f"{100 * removed / in_bp:.1f}" if in_bp else "",
+        "strict_score": qc.get("strict_score", ""),
+        "chimera": qc.get("chimera", ""), "host_veto": qc.get("host_veto", ""),
+        "nuclear_mb": f"{_f(qc.get('nuclear_bp')) / 1e6:.2f}" if _f(qc.get("nuclear_bp")) is not None else "",
+        "plastid_kb": f"{_f(qc.get('plastid_bp')) / 1e3:.1f}" if _f(qc.get("plastid_bp")) is not None else "",
+        "qc_lineage": qc.get("lineage", ""),
+        "n_18S": summ.get("n_18S", ""), "n_rbcL": summ.get("n_rbcL", ""),
+        "n_16S_plastid": summ.get("n_16S_plastid", ""),
+        "nuclear_taxon": _short(summ.get("nuclear_lineage", "")),
+        "nuclear_identity": summ.get("nuclear_best_identity", ""),
+        "nuclear_best_ref": (pn or {}).get("best_ref", ""),
+        "nuclear_novelty": nuc_call, "nuclear_novelty_recorded": summ.get("nuclear_novelty", ""),
+        "nuclear_tree": _short((pn or {}).get("tree_lineage", "")),
+        "nuclear_tree_support": (pn or {}).get("tree_support", ""),
+        "plastid_marker": (pp or {}).get("marker", ""),
+        "plastid_taxon": _short(summ.get("plastid_lineage", "")),
+        "plastid_identity": summ.get("plastid_best_identity", ""),
+        "plastid_novelty": pla_call, "plastid_novelty_recorded": summ.get("plastid_novelty", ""),
+        "plastid_tree": _short((pp or {}).get("tree_lineage", "")),
+        "plastid_tree_support": (pp or {}).get("tree_support", ""),
+        "novelty": novelty, "novelty_basis": basis,
+        "novelty_source": ",".join(sorted({s for s in (nuc_src, pla_src) if s})),
+        "call": call, "algal": "yes" if algal else "", "algal_group": group or "",
+        "novel_candidate": "yes" if novel else "",
+        "matches_expected_genus": ("yes" if seen else "no") if expected else "",
+        "needs_review": "; ".join(review),
+        "class": _rank(summ.get("nuclear_lineage", ""), 4) or _rank(summ.get("plastid_lineage", ""), 4),
+        "flags": "; ".join(p_flags + q_flags),
+        "reasons": qc.get("reasons", ""),
+    }
+
+
+def _tier_key(r: dict):
+    t = r.get("tier", "")
+    return (TIER_ORDER.index(t) if t in TIER_ORDER else len(TIER_ORDER),
+            -(_f(r.get("completeness")) or -1), r["bin"])
+
+
+# --------------------------------------------------------------------------- one job
+
+
+def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tuple[dict, list[dict]]:
+    out = find_outputs(cfg, job.name, archived=st["stages"]["archive"]["status"] == "done")
+    qc_by = {r.get("bin", ""): r for r in out.qc if r.get("bin")}
+    bins_by = {r.get("bin", ""): r for r in out.bins if r.get("bin")}
+    locus_bin = {r.get("locus_id", ""): r.get("bin", "") for r in out.loci}
+    pls_by: dict[str, list[dict]] = {}
+    for p in out.placements:
+        b = locus_bin.get(p.get("locus_id", "")) or p.get("locus_id", "").split(":", 1)[0]
+        pls_by.setdefault(b, []).append(p)
+    glob = cfg.raw["place"]["circular_glob"]
+    rows = []
+    for name in list(dict.fromkeys(list(qc_by) + list(bins_by))):
+        rows.append(bin_row(job, name, qc_by.get(name), bins_by.get(name), pls_by.get(name, []), rules,
+                            bool(glob) and fnmatch.fnmatch(name, glob), count_tiers))
+    rows.sort(key=_tier_key)
+
+    s = st["stages"]
+    facts = {k: (s[k].get("facts") or {}) for k in STAGES}
+    failed = next((k for k in STAGES if s[k]["status"] == "failed"), "")
+    total = sum(s[k].get("seconds") or 0 for k in STAGES)
+    tiers = {t: sum(1 for r in rows if r["tier"] == t) for t in TIER_ORDER}
+    nuclear = [r for r in rows if r["kind"] == "nuclear_bin"]
+    best = nuclear[0] if nuclear and nuclear[0]["tier"] not in ("rejected", "") else None
+    expected = (job.info.get("dominant_genus") or "").strip()
+    found = any(r["matches_expected_genus"] == "yes" and r["tier"] != "rejected" for r in rows)
+    peak = [x for x in (facts["assemble"].get("peak_ram_gb"), facts["bin"].get("peak_ram_gb")) if x]
+    sample = {
+        "rank": job.rank, "job": job.name, "slice": job.slice, "habitat": job.info.get("habitat", ""),
+        "expected_genus": expected, "status": st["status"], "failed_step": failed,
+        "error": (st.get("error") or "")[:200].replace("\t", " ").replace("\n", " "),
+        "bins": facts["bin"].get("bins", ""), "checked": len(nuclear),
+        **tiers,
+        "organelle_circles": sum(1 for r in rows if r["kind"] == "organelle_circle"),
+        "algal_bins": sum(1 for r in nuclear if r["alga_call"] == "alga" and r["tier"] != "rejected"),
+        "algal_genomes": sum(1 for r in nuclear if r["tier"] in count_tiers and r["algal"]),
+        "novel_candidates": sum(1 for r in rows if r["novel_candidate"]),
+        "best_bin": best["bin"] if best else "", "best_tier": best["tier"] if best else "",
+        "best_completeness": best["completeness"] if best else "",
+        "best_contamination": best["contamination"] if best else "",
+        "best_taxon": (best["nuclear_taxon"] or best["plastid_taxon"] or best["qc_lineage"]) if best else "",
+        "best_call": best["call"] if best else "",
+        "expected_genus_found": ("yes" if found else ("no" if rows else "")) if expected else "",
+        "total_h": f"{total / 3600:.2f}" if total else "",
+        "peak_ram_gb": max(peak) if peak else "",
+        "outputs": out.source,
+    }
+    return sample, rows
+
+
+SAMPLE_COLUMNS = ["rank", "job", "slice", "habitat", "expected_genus", "status", "failed_step", "error",
+                  "bins", "checked", "HQ", "MQ", "LQ", "unscored", "rejected", "organelle_circles",
+                  "algal_bins", "algal_genomes", "novel_candidates", "best_bin", "best_tier", "best_completeness",
+                  "best_contamination", "best_taxon", "best_call", "expected_genus_found", "total_h",
+                  "peak_ram_gb", "outputs"]
+BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind", "tier", "alga_call",
+               "completeness", "contamination", "removed_pct", "strict_score", "chimera", "host_veto",
+               "nuclear_mb", "plastid_kb", "qc_lineage", "n_18S", "n_rbcL", "n_16S_plastid",
+               "nuclear_taxon", "nuclear_identity", "nuclear_best_ref", "nuclear_novelty",
+               "nuclear_novelty_recorded", "nuclear_tree", "nuclear_tree_support",
+               "plastid_marker", "plastid_taxon", "plastid_identity", "plastid_novelty",
+               "plastid_novelty_recorded", "plastid_tree", "plastid_tree_support",
+               "novelty", "novelty_basis", "novelty_source", "call", "algal", "algal_group", "novel_candidate",
+               "matches_expected_genus", "needs_review", "class", "flags", "reasons"]
+
+
+# --------------------------------------------------------------------------- roll-up
+
+
+def rollup(samples: list[dict], bins: list[dict], rules: NoveltyRules, count_tiers) -> dict:
+    status: dict[str, int] = {}
+    for s in samples:
+        status[s["status"]] = status.get(s["status"], 0) + 1
+    fail_steps: dict[str, int] = {}
+    for s in samples:
+        if s["status"] == "failed":
+            fail_steps[s["failed_step"] or "?"] = fail_steps.get(s["failed_step"] or "?", 0) + 1
+    nuclear = [b for b in bins if b["kind"] == "nuclear_bin"]
+    tiers = {t: sum(1 for b in nuclear if b["tier"] == t) for t in TIER_ORDER}
+    good = [b for b in nuclear if b["tier"] in count_tiers]
+    by_call: dict[str, dict[str, int]] = {}
+    for b in good:
+        by_call.setdefault(b["call"], {t: 0 for t in count_tiers})[b["tier"]] += 1
+    call_order = NOVELTY_ORDER + ["unplaced", "not_algal", "host", "rejected"]
+    calls = [{"call": c, **by_call[c], "total": sum(by_call[c].values())}
+             for c in sorted(by_call, key=lambda c: call_order.index(c) if c in call_order else 99)]
+    classes: dict[str, int] = {}
+    for b in good:
+        if not b["algal"]:
+            continue
+        k = b["class"] or "(no marker)"
+        classes[k] = classes.get(k, 0) + 1
+
+    groups = {}
+    for key in ("slice", "habitat"):
+        g: dict[str, dict] = {}
+        for s in samples:
+            v = s[key] or "(none)"
+            row = g.setdefault(v, {key: v, "jobs": 0, "done": 0, "HQ": 0, "MQ": 0, "algal genomes": 0,
+                                   "novel": 0})
+            row["jobs"] += 1
+            row["done"] += s["status"] == "done"
+            row["HQ"] += s["HQ"]
+            row["MQ"] += s["MQ"]
+            row["algal genomes"] += s["algal_genomes"]
+            row["novel"] += s["novel_candidates"]
+        for row in g.values():
+            row["per done job"] = f"{row['algal genomes'] / row['done']:.2f}" if row["done"] else ""
+        groups[key] = sorted(g.values(), key=lambda r: (-r["algal genomes"], r[key]))
+
+    controls = [s for s in samples if (s["slice"] or "").startswith("E")]
+    novel = sorted((b for b in bins if b["novel_candidate"]),
+                   key=lambda b: (novelty_rank(b["novelty"]) is None, -(novelty_rank(b["novelty"]) or 0),
+                                  _tier_key(b)))
+    hours = [_f(s["total_h"]) for s in samples if _f(s["total_h"])]
+    done_h = [_f(s["total_h"]) for s in samples if s["status"] == "done" and _f(s["total_h"])]
+    rams = [_f(s["peak_ram_gb"]) for s in samples if _f(s["peak_ram_gb"])]
+    thresholds = rules.table()
+    return {
+        "generated": now(), "jobs": len(samples), "status": status, "failed_steps": fail_steps,
+        "bins_checked": len(nuclear), "organelle_circles": sum(1 for b in bins if b["kind"] == "organelle_circle"),
+        "tiers": tiers, "count_tiers": list(count_tiers), "calls": calls,
+        "classes": sorted(({"class": k, "bins": v} for k, v in classes.items()), key=lambda r: (-r["bins"], r["class"])),
+        "by_slice": groups["slice"], "by_habitat": groups["habitat"],
+        "controls": controls, "novel": novel,
+        "review": [b for b in good if b["needs_review"]],
+        "hours_total": round(sum(hours), 1), "hours_per_done_job": round(sum(done_h) / len(done_h), 2) if done_h else None,
+        "peak_ram_gb": max(rams) if rams else None,
+        "thresholds_source": rules.source or "", "thresholds": thresholds,
+        "failures": [s for s in samples if s["status"] == "failed"],
+    }
+
+
+# --------------------------------------------------------------------------- rendering
+
+
+def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
+    """(heading, paragraphs, columns, rows) for each part of the roll-up."""
+    st = r["status"]
+    ct = "+".join(r["count_tiers"])
+    status_line = ", ".join(f"{v} {k}" for k, v in sorted(st.items(), key=lambda kv: -kv[1])) or "none"
+    t = r["tiers"]
+    novel_n = len(r["novel"])
+    sec = []
+    sec.append(("Overview", [
+        f"{r['jobs']} jobs: {status_line}.",
+        f"{r['bins_checked']} bins went through the eukaryote check: {t['HQ']} HQ, {t['MQ']} MQ, "
+        f"{t['LQ']} LQ, {t['unscored']} unscored, {t['rejected']} rejected. "
+        f"{r['organelle_circles']} closed circle{'' if r['organelle_circles'] == 1 else 's'} "
+        "(organelle candidates) placed on their own.",
+        f"{novel_n} {ct} bins are novelty candidates (new species or deeper on the 18S, and on the more "
+        f"conservative of the 18S and plastid calls when both exist; plastid-only calls are listed "
+        f"for review instead).",
+        ("Novelty calls use the cut-offs from " + r["thresholds_source"] + " (table at the end)."
+         if r["thresholds_source"] else
+         "Novelty calls are as recorded at placement time (no thresholds file, and the reference "
+         "sets or algae_markers could not be read)."),
+        f"Compute: {r['hours_total']} h in total"
+        + (f", {r['hours_per_done_job']} h per finished job" if r["hours_per_done_job"] else "")
+        + (f", peak RAM {r['peak_ram_gb']} GB." if r["peak_ram_gb"] else "."),
+    ], [], []))
+    sec.append((f"{ct} bins by novelty call", [] if r["calls"] else ["No HQ or MQ bins yet."],
+                ["call"] + r["count_tiers"] + ["total"], r["calls"]))
+    sec.append((f"Novelty candidates ({ct})",
+                (["Completeness and contamination are euk_qc's marker completeness and effective "
+                  "duplication (%) after cleaning. Identities are to the closest reference; the tree "
+                  "columns give the 18S sister group and its support."] if r["novel"] else ["None yet."]),
+                ["job", "bin", "tier", "completeness", "contamination", "nuclear_taxon", "nuclear_identity",
+                 "plastid_taxon", "plastid_identity", "novelty", "novelty_basis", "nuclear_tree",
+                 "nuclear_tree_support", "needs_review"], r["novel"]))
+    sec.append(("Positive controls (slice E)",
+                [] if r["controls"] else ["No slice E jobs in this selection."],
+                ["job", "expected_genus", "status", "best_tier", "best_completeness", "best_taxon",
+                 "best_call", "expected_genus_found"], r["controls"]))
+    sec.append((f"Algal genomes ({ct}) by class", [] if r["classes"] else ["None yet."], ["class", "bins"],
+                r["classes"]))
+    yield_note = [f"HQ and MQ count bins by QC tier. Algal genomes are the {ct} bins with evidence of being "
+                  "an alga (euk_qc's algal call, a plastid marker or plastid contigs, or an algal 18S "
+                  "lineage) and not called host or non-algal."]
+    sec.append(("Yield by slice", yield_note, ["slice", "jobs", "done", "HQ", "MQ", "algal genomes", "per done job", "novel"],
+                r["by_slice"]))
+    sec.append(("Yield by habitat", [], ["habitat", "jobs", "done", "HQ", "MQ", "algal genomes", "per done job", "novel"],
+                r["by_habitat"]))
+    sec.append((f"{ct} bins that need a human look", [] if r["review"] else ["None."],
+                ["job", "bin", "tier", "call", "needs_review"], r["review"]))
+    fs = ", ".join(f"{v} at {k}" for k, v in sorted(r["failed_steps"].items(), key=lambda kv: -kv[1]))
+    sec.append(("Failed jobs", [f"By step: {fs}."] if fs else ["None."],
+                ["job", "failed_step", "error"], r["failures"]))
+    sec.append(("Novelty cut-offs used (percent identity to the closest reference)", [],
+                ["marker", "set"] + list(SCORED_RANKS), r["thresholds"]))
+    return sec
+
+
+def _cell(v) -> str:
+    return "" if v is None else str(v)
+
+
+def render_md(r: dict) -> str:
+    out = [f"# Algae pilot results\n\nGenerated {r['generated']}. One row per bin is in `pilot_bins.tsv`, "
+           "one row per sample in `pilot_samples.tsv`.\n"]
+    for head, paras, cols, rows in _sections(r):
+        out.append(f"## {head}\n")
+        for p in paras:
+            out.append(p + "\n")
+        if cols and rows:
+            out.append("| " + " | ".join(cols) + " |")
+            out.append("|" + "---|" * len(cols))
+            for row in rows:
+                out.append("| " + " | ".join(_cell(row.get(c)).replace("|", "\\|") for c in cols) + " |")
+            out.append("")
+    return "\n".join(out) + "\n"
+
+
+def render_html(r: dict) -> str:
+    e = html.escape
+    out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Algae pilot results</title>",
+           "<style>body{font-family:system-ui,Segoe UI,sans-serif;margin:2rem;max-width:1400px;color:#222}"
+           "table{border-collapse:collapse;margin:.5rem 0 1.5rem;font-size:.85rem}"
+           "th,td{border:1px solid #ccc;padding:.25rem .5rem;text-align:left;vertical-align:top}"
+           "th{background:#f2f4f3}tr:nth-child(even) td{background:#fafafa}h2{margin-top:2rem}</style>",
+           "</head><body><h1>Algae pilot results</h1>",
+           f"<p>Generated {e(r['generated'])}. One row per bin is in <code>pilot_bins.tsv</code>, one row per "
+           "sample in <code>pilot_samples.tsv</code> (both open in Excel).</p>"]
+    for head, paras, cols, rows in _sections(r):
+        out.append(f"<h2>{e(head)}</h2>")
+        out.extend(f"<p>{e(p)}</p>" for p in paras)
+        if cols and rows:
+            out.append("<table><tr>" + "".join(f"<th>{e(c)}</th>" for c in cols) + "</tr>")
+            for row in rows:
+                out.append("<tr>" + "".join(f"<td>{e(_cell(row.get(c)))}</td>" for c in cols) + "</tr>")
+            out.append("</table>")
+    out.append("</body></html>")
+    return "\n".join(out) + "\n"
+
+
+def _tsv(columns: list[str], rows: list[dict]) -> str:
+    buf = io.StringIO()
+    buf.write("\ufeff")   # so Excel on Windows reads the file as UTF-8
+    w = csv.DictWriter(buf, columns, delimiter="\t", lineterminator="\n", extrasaction="ignore")
+    w.writeheader()
+    for row in rows:
+        w.writerow({k: _cell(row.get(k)).replace("\t", " ").replace("\n", " ") for k in columns})
+    return buf.getvalue()
+
+
+# --------------------------------------------------------------------------- entry points
+
+
+def report_settings(cfg: Config, thresholds: str | Path | None = None, out: str | Path | None = None):
+    rep = cfg.raw["report"]
+    def expand(v):
+        return Path(os.path.expandvars(os.path.expanduser(str(v)))) if v else None
+    th = thresholds if thresholds is not None else rep["novelty_thresholds"]
+    rules = NoveltyRules.load(expand(th), _markers_taxonomy(cfg), expand(cfg.raw["place"]["refs"]))
+    out_dir = expand(out) or expand(rep["out"]) or cfg.data / "report"
+    tiers = [str(t) for t in rep["count_tiers"]]
+    bad = [t for t in tiers if t not in TIER_ORDER]
+    if bad or not tiers:
+        raise ConfigError(f"[report] count_tiers: use some of {', '.join(TIER_ORDER)} (got {tiers})")
+    return rules, out_dir, tiers
+
+
+def build_report(cfg: Config, jobs, store: StateStore, rules: NoveltyRules, count_tiers) -> dict:
+    samples, bins = [], []
+    for job in jobs:
+        s, b = job_rows(cfg, job, store.load(job.name), rules, count_tiers)
+        samples.append(s)
+        bins.extend(b)
+    return {"samples": samples, "bins": bins, "rollup": rollup(samples, bins, rules, count_tiers)}
+
+
+def write_report(cfg: Config, jobs, store: StateStore, *, thresholds=None, out=None) -> Path:
+    rules, out_dir, tiers = report_settings(cfg, thresholds, out)
+    rep = build_report(cfg, jobs, store, rules, tiers)
+    files = {
+        "pilot_bins.tsv": _tsv(BIN_COLUMNS, rep["bins"]),
+        "pilot_samples.tsv": _tsv(SAMPLE_COLUMNS, rep["samples"]),
+        "pilot_report.md": render_md(rep["rollup"]),
+        "pilot_report.html": render_html(rep["rollup"]),
+        "pilot_report.json": json.dumps(rep, indent=1, default=str),
+    }
+    locked = []
+    for name, text in files.items():
+        try:
+            atomic_write_text(out_dir / name, text)
+        except OSError as exc:  # open in Excel: Windows locks it
+            locked.append(f"{name} ({exc})")
+    if locked:
+        log.warning("report: could not update %s; close them and run the report again", ", ".join(locked))
+    return out_dir

@@ -5,6 +5,7 @@
   python -m pilot_runner run    --config pilot.toml      run (or resume) the pilot
   python -m pilot_runner status --config pilot.toml      where every job stands
   python -m pilot_runner reset  --config pilot.toml JOB --from STEP   redo a job from a step
+  python -m pilot_runner report --config pilot.toml      per-bin and per-sample results and the roll-up
   python -m pilot_runner autostart --config pilot.toml   print the command that restarts the runner at log-on
 """
 
@@ -22,6 +23,7 @@ from . import __version__
 from .config import Config, ConfigError, load_config
 from .jobs import build_jobs, select_jobs
 from .report import write_summary
+from .results import write_report
 from .runner import Runner
 from .stages import fetch_estimate_gb, fetch_mode
 from .state import STAGES, StateStore
@@ -148,7 +150,7 @@ def cmd_status(cfg: Config, a) -> int:
             print(f"{j.name}\t{st['status']}\t" + "\t".join(st["stages"][s]["status"] for s in STAGES)
                   + f"\t{(st.get('error') or '')[:120]}")
     print("\n" + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
-    write_summary(cfg, jobs, store)
+    write_summary(cfg, jobs, store, refresh_report=False)  # the runner or 'report' refreshes it
     print(f"summary: {cfg.data / 'pilot_summary.tsv'}")
     return 0
 
@@ -173,6 +175,14 @@ def cmd_reset(cfg: Config, a) -> int:
             store.reset_from(name, a.step, "reset by the user")
         print(f"{name}: {'skipped' if a.skip else 'will redo from ' + a.step}")
     lock.release()
+    return 0
+
+
+def cmd_report(cfg: Config, a) -> int:
+    jobs, sel = _jobs(cfg, a)
+    out = write_report(cfg, sel, StateStore(cfg.state_dir), thresholds=a.thresholds, out=a.out)
+    print(f"report: {out / 'pilot_report.html'}")
+    print(f"        {out / 'pilot_samples.tsv'} (one row per sample), {out / 'pilot_bins.tsv'} (one row per bin)")
     return 0
 
 
@@ -218,6 +228,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("jobs", nargs="+")
     p.add_argument("--from", dest="step", choices=STAGES, default="fetch")
     p.add_argument("--skip", action="store_true", help="mark the job skipped instead")
+    p = sub.add_parser("report", help="per-bin and per-sample results, and the roll-up")
+    common(p)
+    p.add_argument("--thresholds", help="novelty thresholds JSON (overrides [report] novelty_thresholds)")
+    p.add_argument("--out", help="folder for the report (default [report] out, or <data>/report)")
     common(sub.add_parser("autostart", help="print the Task Scheduler command"), selection=False)
     return ap
 
@@ -235,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             jobs, sel = _jobs(cfg, a)
             return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs).run()
         return {"check": cmd_check, "plan": cmd_plan, "status": cmd_status, "reset": cmd_reset,
-                "autostart": cmd_autostart}[a.cmd](cfg, a)
+                "report": cmd_report, "autostart": cmd_autostart}[a.cmd](cfg, a)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
