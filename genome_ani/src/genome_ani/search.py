@@ -181,7 +181,9 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
                 aligned_bp += wbp
         if h.aligned:
             h.ani = ident_bp / aligned_bp
-        h.af_query = 100.0 * aligned_bp / assessed_bp
+        # over the whole bin: windows too sparse to assess (short contigs) count as unaligned,
+        # or a bin's well-matched long contigs would stand for its unmatched short ones
+        h.af_query = 100.0 * aligned_bp / b.bp
         g = h.ref
         h.af_ref = min(100.0, 100.0 * aligned_bp / g.bp) if g.bp else 0.0
         res.hits.append(h)

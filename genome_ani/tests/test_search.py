@@ -206,3 +206,19 @@ def test_uneven_divergence(db, genomes, tmp_path):
         res = compare(sketch_bin(p, d.k, d.scaled), d)
     assert 94.5 < res.best.ani < 96.0, res.best.ani
     assert "ani_near_cutoff" in res.flags
+
+
+def test_af_counts_short_contigs_as_unaligned(db, genomes, tmp_path):
+    """Short contigs too sparse to be assessed (under 10 sampled words) still count in the AF
+    denominator as unaligned: 120 kb of A in 10 kb contigs plus 480 kb of unrelated 1.5 kb
+    contigs is AF 20, not a known species (it read AF about 58 when only assessed bp counted)."""
+    rng = random.Random(21)
+    a = genomes["A"]
+    contigs = [a[i:i + 10_000] for i in range(0, 120_000, 10_000)]
+    contigs += [rand_seq(rng, 1500) for _ in range(320)]
+    p = write_fasta(tmp_path / "short.fa", contigs)
+    with Database(db) as d:
+        res = compare(sketch_bin(p, d.k, d.scaled), d)
+    assert res.assessed_bp < res.bp
+    assert abs(res.best.af_query - 20) < 3, res.best.af_query
+    assert res.call != "known_species"
