@@ -39,7 +39,10 @@ if (-not $Scripts) { $Scripts = J $State 'scripts' }
 $Jobs = J $State 'jobs'
 
 # A simple function (no param block) so arguments such as --job reach Python unchanged.
+# Errors are judged by the exit code; warnings Python prints to stderr must not stop the run
+# (Windows PowerShell 5.1 turns redirected stderr into errors under 'Stop').
 function Invoke-Py {
+    $ErrorActionPreference = 'Continue'
     & $Py @args
     if ($LASTEXITCODE -ne 0) { throw "Stopped: '$($args[0]) $($args[1])' exited with code $LASTEXITCODE." }
 }
