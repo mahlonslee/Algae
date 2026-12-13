@@ -1,4 +1,4 @@
-# Package 4 results (2026-12-13), branch algae/wp4-ceiling at 508af60
+# Package 4 results (2026-12-13), branch algae/wp4-ceiling at cce8be9 (was 508af60)
 
 Chosen ceiling: 200 Mb (all P1, P2, P4, P5, M1, M2 pass at 200). Not merged into windows-port; awaiting review.
 
