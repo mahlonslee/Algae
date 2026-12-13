@@ -293,6 +293,25 @@ def test_config_keeps_user_entries_and_settings(tmp_path):
     assert h["sketches"]["mine"] == "E:\\it's\\mine.hsk"
     assert h["by_job"]["SRR999"] == ["mine"]
     assert h["min_containment"] == 0.4 and h["min_hits"] == 3
+    raw = cfg.read_bytes()
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")     # still CRLF throughout
+
+
+@needs_tomllib
+def test_config_keeps_user_hosts_on_listed_jobs(tmp_path):
+    hosts = ph.load_hosts()
+    jobs = ph.load_jobs(hosts)
+    db = tmp_path / "db"
+    _fake_sketches(db, ["human", "acropora_millepora"])
+    mine = tmp_path / "mine.hsk"
+    mine.write_bytes(b"x")
+    cfg = tmp_path / "pilot.toml"
+    cfg.write_text(f"[host.sketches]\nmine = '{mine}'\n\n[host.by_job]\n"
+                   "SRR10571397 = ['mine']\nSRR29605924 = ['mine']\n")
+    ph.write_config(cfg, db, hosts, jobs, log=lambda *a: None)
+    bj = tomllib.loads(cfg.read_text())["host"]["by_job"]
+    assert bj["SRR10571397"] == ["acropora_millepora", "mine"]
+    assert bj["SRR29605924"] == ["mine"]
 
 
 @needs_tomllib

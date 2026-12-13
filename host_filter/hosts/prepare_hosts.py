@@ -156,7 +156,7 @@ def live_md5(url: str) -> str:
                 parts = line.split()
                 if len(parts) == 2 and parts[1].lstrip("./") == fname:
                     return parts[0].lower()
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         pass
     return ""
 
@@ -478,7 +478,8 @@ def write_config(config: Path, db: Path, hosts: dict, jobs: dict, log=print) -> 
     except ImportError as exc:      # Python 3.10 or older
         raise PrepError("writing pilot.toml needs Python 3.11 or newer (tomllib)") from exc
     db = Path(db).resolve()
-    text = config.read_text(encoding="utf-8")
+    with open(config, encoding="utf-8", newline="") as fh:     # keep \r\n as it is
+        text = fh.read()
     try:
         old_data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -513,6 +514,7 @@ def write_config(config: Path, db: Path, hosts: dict, jobs: dict, log=print) -> 
                 by_job[job] = use
     for job, names in jobs.items():
         use = [n for n in names if n in sketches]
+        use += [n for n in cur.get("by_job", {}).get(job, []) if n in sketches and n not in use]
         for n in names:
             if n not in sketches:
                 missing.setdefault(n, []).append(job)
@@ -593,6 +595,13 @@ def cmd_run(args, hosts, jobs) -> int:
     db = Path(args.db).resolve()
     db.mkdir(parents=True, exist_ok=True)
     names = needed(hosts, jobs, args.only)
+    if args.config:                         # fail now, not after hours of downloads
+        if not Path(args.config).is_file():
+            raise PrepError(f"--config {args.config}: no such file")
+        try:
+            import tomllib  # noqa: F401
+        except ImportError as exc:
+            raise PrepError("--config needs Python 3.11 or newer (tomllib)") from exc
     mc, mh = config_thresholds(args.config) if args.config else (0.3, 3)
     if args.min_containment is not None:
         mc = args.min_containment

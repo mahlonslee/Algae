@@ -23,6 +23,7 @@ python prepare_hosts.py run --db "D:\Algae_Data\db\host" --config "C:\LLM Projec
 - `plan` lists what will be downloaded and which runs use each host, and touches nothing.
 - `run` downloads about 2.2 GB from `ftp.ncbi.nlm.nih.gov` over HTTPS (no NCBI account, e-mail or API key needed), then sketches. Expect roughly half an hour after the download on 24 threads; most of it is human (3.1 Gb) and the three dinoflagellate genomes used for the symbiont check. Peak memory is about 4 GB.
 - It is safe to stop (Ctrl+C, Wi-Fi drop, restart) and run the same command again: downloads resume where they stopped, every file is checked against its MD5, and finished sketches are skipped. A host that fails is reported at the end and the others carry on.
+- Start the pilot only once `plan` shows every host as `sketched`. A job whose host is not sketched yet is screened against human only.
 - `--only human acropora_millepora` prepares just those hosts. `config` rewrites the `pilot.toml` tables from whatever sketches are present, without downloading.
 
 What ends up in `D:\Algae_Data\db\host\`:
@@ -36,7 +37,7 @@ What ends up in `D:\Algae_Data\db\host\`:
 
 ## What it writes to pilot.toml
 
-The `[host]`, `[host.sketches]`, `[host.by_habitat]` and `[host.by_job]` tables are replaced as a whole (the old file is kept as `pilot.toml.<date-time>.bak`); the rest of the file is left as it is. Your own `min_containment`, `min_hits`, `by_habitat` entries and any sketches of your own are kept. A host is only listed once its `.hsk` exists, so the runner's own check never fails on a missing sketch. A sketch path you set yourself is kept when `--db` has no sketch of that name, and the new tables are checked with the pilot runner's own validation before the file is written. With all sketches built it looks like this:
+The `[host]`, `[host.sketches]`, `[host.by_habitat]` and `[host.by_job]` tables are replaced as a whole (the old file is kept as `pilot.toml.<date-time>.bak`); the rest of the file is left as it is. Your own `min_containment`, `min_hits`, `by_habitat` entries, any sketches of your own and any hosts you added to a job's row are kept. A host is only listed once its `.hsk` exists, so the runner's own check never fails on a missing sketch. A sketch path you set yourself is kept when `--db` has no sketch of that name, and the new tables are checked with the pilot runner's own validation before the file is written. With all sketches built it looks like this:
 
 ```toml
 [host]
