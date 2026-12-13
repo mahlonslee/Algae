@@ -1,0 +1,820 @@
+From c8d56291b98b73a649008181583995cf5fd82546 Mon Sep 17 00:00:00 2001
+From: mahlonslee <367970407+mahlonslee@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:22:49 +0000
+Subject: [PATCH] Package 4: evidence-gated eukaryote ceiling (150 Mb, 200 Mb
+ testable)
+
+A bin may grow past max_genome_bp_euk (45 Mb) only when the eukaryote markers
+confirm it is one eukaryote: eukaryote-positive, >= euk_ceiling_min_present (20)
+markers present and its whole eukaryote-marker duplication beyond ploidy at most
+euk_ceiling_max_dup (0.10) of them. Confirmed unions get max_genome_bp_euk_pos.
+
+- euk_merge_terms / EukMatrix::terms return a third value, confirmed.
+- size_ceiling (Python and Rust) picks the ceiling in all four merge evaluators.
+- bin_ceiling: a polymer's own ceiling; used by split_soup_round (size trigger
+  0.78 x the raised ceiling for confirmed bins, literal 35 Mb otherwise), the
+  bucket sub-core extraction (receiving bin) and the eukaryote rejoin (per host).
+- split_soup_round logs why a bin over 45 Mb was not split.
+- Manifest: size_ceiling {ceiling_mb, euk_present, euk_dup_frac, euk_confirmed}
+  per bin when euk_markers is on; [ceiling] log line for bins over 45 Mb.
+- --algae: max_genome_bp_euk 45e6, max_genome_bp_euk_pos 150e6
+  (--set max_genome_bp_euk_pos=200e6 for the 200 Mb runs); warns when
+  euk_markers is off, since then nothing can be confirmed.
+- Three params appended to Params and SolverParamsC; ABI 8 -> 9;
+  bm_solver_debug_euk_terms gains out_conf.
+- max_genome_bp_euk_pos defaults to 0 (= max_genome_bp_euk): no change unless set.
+
+Tests: test_euk_ceiling_gate, test_bin_ceiling_and_soup_trigger,
+test_soup_trigger_follows_ceiling, test_euk_ceiling_parity; test_euk_merge_cases
+checks confirmed in Python and Rust.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01USPmFRGyV4dVcBRXTrDbuU
+---
+ crates/bm-onephase/src/bucket.rs         |   6 +-
+ crates/bm-onephase/src/lib.rs            |  10 ++-
+ crates/bm-onephase/src/solver.rs         |  38 ++++++--
+ python/opus_onephase/bucket_solver.py    |  13 ++-
+ python/opus_onephase/engine.py           |  87 ++++++++++++++++---
+ python/opus_onephase/euk_join.py         |   3 +-
+ python/opus_onephase/run.py              |  29 ++++++-
+ python/opus_onephase/rust_bridge.py      |  21 +++--
+ python/opus_onephase/test_engine.py      | 105 ++++++++++++++++++++++-
+ python/opus_onephase/test_rust_parity.py |  49 ++++++++---
+ 10 files changed, 307 insertions(+), 54 deletions(-)
+
+diff --git a/crates/bm-onephase/src/bucket.rs b/crates/bm-onephase/src/bucket.rs
+index 4a5baeb..060488c 100644
+--- a/crates/bm-onephase/src/bucket.rs
++++ b/crates/bm-onephase/src/bucket.rs
+@@ -8,7 +8,7 @@ use std::thread;
+ 
+ use crate::solver::{
+     merge_depth_cost_one, is_euk_class, np_arg_introselect_pub, np_dot_f32_rows, scg_pot, sgemm_nt_par,
+-    smin2_np, vh, EukMatrix, Rank1Scratch, SolverCtx,
++    size_ceiling, smin2_np, vh, EukMatrix, Rank1Scratch, SolverCtx,
+ };
+ use crate::tnf::resolve_threads;
+ 
+@@ -864,7 +864,7 @@ pub fn bucket_pair_terms_par(
+                             }
+                         }
+                     }
+-                    let (pos, cs_euk) = euk.map_or((false, 0.0), |m| m.terms(a, b, nbac, nar, &ctx.p));
++                    let (pos, cs_euk, conf) = euk.map_or((false, 0.0, false), |m| m.terms(a, b, nbac, nar, &ctx.p));
+                     let is_euk_sparse = is_euk_class(comb_bp, nbac, nar);
+ 
+                     let c_seq = if emb_on {
+@@ -930,7 +930,7 @@ pub fn bucket_pair_terms_par(
+                     .max(0.0);
+                     let cs = (if is_euk_sparse { 0.0 } else { d_scg }) + cs_euk;
+ 
+-                    let max_bp_pair = if is_euk_sparse || pos { p.max_genome_bp_euk } else { p.max_genome_bp };
++                    let max_bp_pair = size_ceiling(p, is_euk_sparse, pos, conf);
+                     let mut size = if comb_bp > max_bp_pair { 1e3 } else { 0.0 };
+                     if p.s1_knn_seq_guard != 0 && s_cnt == 1 && !linked && c_seq > 0.0 {
+                         size = 1e3;
+diff --git a/crates/bm-onephase/src/lib.rs b/crates/bm-onephase/src/lib.rs
+index 6272b4d..08099c4 100644
+--- a/crates/bm-onephase/src/lib.rs
++++ b/crates/bm-onephase/src/lib.rs
+@@ -22,7 +22,7 @@ use crate::solver::{merge_depth_cost_batch, mix_depth_gain, MergeTermsOut, Solve
+ use crate::tnf::{prepare_sp_u_par, tnf_gc_counts_par, window_tnf};
+ use crate::walks::{orf_cover_batch_par, trace_walks_batch_par, BatchWalksOut, WalkGraphView, WalkStatsC, WalkTraceFlags};
+ 
+-pub const ABI_VERSION: i32 = 8;
++pub const ABI_VERSION: i32 = 9;
+ 
+ const TNF_RS_SHA256_C: &[u8] = concat!(env!("BM_TNF_RS_SHA256"), "\0").as_bytes();
+ const LIB_RS_SHA256_C: &[u8] = concat!(env!("BM_LIB_RS_SHA256"), "\0").as_bytes();
+@@ -814,7 +814,8 @@ pub unsafe extern "C" fn bm_debug_merge_terms_free(h: *mut c_void) {
+     }
+ }
+ 
+-/// Parity debug: `EukMatrix::terms` of one pair of polymers in the current state, given the union's prokaryote markers.
++/// Parity debug: `EukMatrix::terms` of one pair of polymers in the current state, given the union's prokaryote markers
++/// (out_conf: the union is eukaryote-confirmed, ABI v9).
+ #[no_mangle]
+ pub unsafe extern "C" fn bm_solver_debug_euk_terms(
+     handle: *const c_void,
+@@ -824,12 +825,15 @@ pub unsafe extern "C" fn bm_solver_debug_euk_terms(
+     nar: i32,
+     out_pos: *mut i32,
+     out_cost: *mut f64,
++    out_conf: *mut i32,
+ ) -> i32 {
+     let res = catch_unwind(AssertUnwindSafe(|| {
+         let ctx = &*(handle as *const SolverCtx);
+-        let (pos, cost) = solver::EukMatrix::new(ctx).map_or((false, 0.0), |m| m.terms(a as usize, b as usize, nbac, nar, &ctx.p));
++        let (pos, cost, conf) =
++            solver::EukMatrix::new(ctx).map_or((false, 0.0, false), |m| m.terms(a as usize, b as usize, nbac, nar, &ctx.p));
+         *out_pos = pos as i32;
+         *out_cost = cost;
++        *out_conf = conf as i32;
+         0
+     }));
+     res.unwrap_or(-1)
+diff --git a/crates/bm-onephase/src/solver.rs b/crates/bm-onephase/src/solver.rs
+index 2f67883..d6ab910 100644
+--- a/crates/bm-onephase/src/solver.rs
++++ b/crates/bm-onephase/src/solver.rs
+@@ -92,6 +92,10 @@ pub struct SolverParams {
+     pub euk_free_frac: f64,
+     pub euk_markers: i32,
+     pub euk_min_present: i32,
++    // evidence-gated eukaryote ceiling (ABI v9)
++    pub max_genome_bp_euk_pos: f64,
++    pub euk_ceiling_max_dup: f64,
++    pub euk_ceiling_min_present: i32,
+ }
+ 
+ // ----------------------------------------------------------------------------------------------
+@@ -153,17 +157,33 @@ fn euk_ploidy(x: &[f64]) -> f64 {
+     if n >= 10 && two as f64 >= 0.6 * n as f64 { 2.0 } else { 1.0 }
+ }
+ 
+-/// `engine.euk_merge_terms` of one pair: (union is eukaryote-positive, nats against the merge).
+-pub fn euk_merge_terms(a: &[f64], b: &[f64], nbac: i32, nar: i32, p: &SolverParams) -> (bool, f64) {
++/// `engine.euk_merge_terms` of one pair: (union is eukaryote-positive, nats against the merge, union is
++/// eukaryote-confirmed).
++pub fn euk_merge_terms(a: &[f64], b: &[f64], nbac: i32, nar: i32, p: &SolverParams) -> (bool, f64, bool) {
+     let both = a.iter().zip(b).filter(|(x, y)| *x + *y > 0.3).count();
+     if (both as i32) < p.euk_min_present || nbac >= 38 || nar >= 15 {
+-        return (false, 0.0);
++        return (false, 0.0, false);
+     }
+     let allow = euk_ploidy(a).max(euk_ploidy(b)) + p.scg_slack;
+-    let dup = np_sum_f64(0, a.len(), &|k| ((a[k] + b[k]) - allow).max(0.0)) - np_dup_sum(a, allow) - np_dup_sum(b, allow);
++    let dup_ab = np_sum_f64(0, a.len(), &|k| ((a[k] + b[k]) - allow).max(0.0));
++    let dup = dup_ab - np_dup_sum(a, allow) - np_dup_sum(b, allow);
+     let pres = |x: &[f64]| x.iter().filter(|&&v| v > 0.3).count() as f64;
+     let free = (p.euk_free_frac * pres(a).min(pres(b))).max(1.0);
+-    (true, p.euk_gamma * (dup - free).max(0.0))
++    let conf = (both as i32) >= p.euk_ceiling_min_present && dup_ab / (both.max(1) as f64) <= p.euk_ceiling_max_dup;
++    (true, p.euk_gamma * (dup - free).max(0.0), conf)
++}
++
++/// `engine.size_ceiling`: the genome-size ceiling in force for a union of the sparse eukaryote class or not,
++/// eukaryote-positive or not, eukaryote-confirmed or not.
++#[inline(always)]
++pub fn size_ceiling(p: &SolverParams, euk_class: bool, pos: bool, conf: bool) -> f64 {
++    if conf {
++        p.max_genome_bp_euk_pos.max(p.max_genome_bp_euk)
++    } else if euk_class || pos {
++        p.max_genome_bp_euk
++    } else {
++        p.max_genome_bp
++    }
+ }
+ 
+ /// Eukaryote marker copies of every polymer that carries any (`engine.euk_matrix`); row 0 is the empty row.
+@@ -204,10 +224,10 @@ impl EukMatrix {
+         Some(m)
+     }
+ 
+-    pub fn terms(&self, a: usize, b: usize, nbac: i32, nar: i32, p: &SolverParams) -> (bool, f64) {
++    pub fn terms(&self, a: usize, b: usize, nbac: i32, nar: i32, p: &SolverParams) -> (bool, f64, bool) {
+         let (ra, rb) = (self.row[a] as usize * self.n_euk, self.row[b] as usize * self.n_euk);
+         if ra == 0 && rb == 0 {
+-            return (false, 0.0);
++            return (false, 0.0, false);
+         }
+         euk_merge_terms(&self.ek[ra..ra + self.n_euk], &self.ek[rb..rb + self.n_euk], nbac, nar, p)
+     }
+@@ -4907,14 +4927,14 @@ impl SolverCtx {
+                                 (nb_c, na_c, ds, ov_c)
+                             }
+                         };
+-                        let (pos, cs_euk) = euk.map_or((false, 0.0), |m| m.terms(a, b, nbac, nar, &ctx.p));
++                        let (pos, cs_euk, conf) = euk.map_or((false, 0.0, false), |m| m.terms(a, b, nbac, nar, &ctx.p));
+                         let is_euk = is_euk_class(comb_bp, nbac, nar);
+                         let cs_v = (if is_euk { 0.0 } else { d_scg }) + cs_euk;
+                         cs_c[loc] = cs_v;
+                         sov_c[loc] = ovl;
+ 
+                         // 4. Size ceiling
+-                        let max_bp = if is_euk || pos { p.max_genome_bp_euk } else { p.max_genome_bp };
++                        let max_bp = size_ceiling(&p, is_euk, pos, conf);
+                         mbp_c[loc] = max_bp;
+                         let g_v = gain[i];
+                         let mut sz_v = if comb_bp > max_bp { 1e3 } else { 0.0 };
+diff --git a/python/opus_onephase/bucket_solver.py b/python/opus_onephase/bucket_solver.py
+index e97e54c..8ae4117 100644
+--- a/python/opus_onephase/bucket_solver.py
++++ b/python/opus_onephase/bucket_solver.py
+@@ -580,7 +580,7 @@ def _bucket_pair_terms(nd: E.NodeData, st: E.State, bstore: BucketStore, P: E.Pa
+     nbac = (MAB[:, nd.mk_is_bac] > 0.3).sum(1) if nd.mk_is_bac.any() else np.zeros(len(pa), np.int64)
+     nar = (MAB[:, nd.mk_is_ar] > 0.3).sum(1) if nd.mk_is_ar.any() else np.zeros(len(pa), np.int64)
+     is_euk_sparse = E.is_euk_class(comb_bp, nbac, nar)
+-    pos_e, cs_euk = E.euk_pair_terms(nd, st, P, pa, pb, nbac, nar) if E.euk_on(nd, P) else (False, 0.0)
++    pos_e, cs_euk, conf_e = E.euk_pair_terms(nd, st, P, pa, pb, nbac, nar) if E.euk_on(nd, P) else (False, 0.0, False)
+ 
+     if nd.emb_active:
+         wa, wb = st.SW[pa], st.SW[pb]
+@@ -624,7 +624,7 @@ def _bucket_pair_terms(nd: E.NodeData, st: E.State, bstore: BucketStore, P: E.Pa
+                        - E._scg_pot_arr(dupB, P.gamma1, P.gamma), 0.0)
+     cs = np.where(is_euk_sparse, 0.0, d_scg) + cs_euk
+ 
+-    max_bp_pair = np.where(is_euk_sparse | pos_e, P.max_genome_bp_euk, P.max_genome_bp)
++    max_bp_pair = E.size_ceiling(P, is_euk_sparse, pos_e, conf_e)
+     size = np.where(comb_bp > max_bp_pair, 1e3, 0.0)
+     if P.s1_knn_seq_guard and nd.S == 1:
+         # Parameter-free Bayes neutrality guard: refuse graph-disconnected S=1 kNN merges
+@@ -1648,6 +1648,11 @@ def break_and_extract_round(nd: E.NodeData, st: E.State, bstore: Optional[Bucket
+         ext_SP = (rs.copy_spg_rows(ext_bins) if use_rs else st.SPg[ext_bins]).astype(np.float64)
+         ext_ld = np.log((st.SY[ext_bins] + 0.25) / np.maximum(st.SE[ext_bins], 1e-9))
+         touched = set()
++        # package 4: a receiving bin the eukaryote markers confirm as one eukaryote may grow to its raised ceiling
++        # (every other bin keeps Xu's max_genome_bp_euk here, whatever its class)
++        raised = E.euk_on(nd, P) and max(P.max_genome_bp_euk_pos, P.max_genome_bp_euk) > P.max_genome_bp_euk
++        ek_b = E.euk_matrix(nd, st.z1, st.z2, st.G) if raised else None
++        ceil_b = {}
+         for A, (bkt, u_groups, short_nodes) in list(bin_reclust.items()):
+             if A in touched or st.CNT[A] == 0 or bkt.K < 2:
+                 continue
+@@ -1673,7 +1678,9 @@ def break_and_extract_round(nd: E.NodeData, st: E.State, bstore: Optional[Bucket
+                     B = int(ext_bins[loc])
+                     if B == A or B in touched or st.CNT[B] == 0:
+                         continue
+-                    if st.BP[B] + bp_sk > P.max_genome_bp_euk:
++                    if raised and st.BP[B] + bp_sk > P.max_genome_bp_euk and B not in ceil_b:
++                        ceil_b[B] = max(P.max_genome_bp_euk, E.bin_ceiling(nd, st, P, B, ek_b)["ceiling_bp"])
++                    if st.BP[B] + bp_sk > ceil_b.get(B, P.max_genome_bp_euk):
+                         continue
+                     uB = pidx_b.get(B)
+                     if len(uB) == 0:
+diff --git a/python/opus_onephase/engine.py b/python/opus_onephase/engine.py
+index 181a0a2..2adaee2 100644
+--- a/python/opus_onephase/engine.py
++++ b/python/opus_onephase/engine.py
+@@ -256,6 +256,13 @@ class Params:
+     bucket_late_attach_margin: float = 0.50
+     bucket_late_attach_tau: float = 0.0
+     bucket_protect_euk: bool = True
++    # Package 4: evidence-gated eukaryote ceiling.  A merge (or a bin) is eukaryote-confirmed when it is
++    # eukaryote-positive, carries >= euk_ceiling_min_present eukaryote markers and its eukaryote-marker duplication
++    # beyond ploidy is <= euk_ceiling_max_dup of them; only then may it grow to max_genome_bp_euk_pos (never less than
++    # max_genome_bp_euk, so the default 0 changes nothing)
++    max_genome_bp_euk_pos: float = 0.0
++    euk_ceiling_min_present: int = 20
++    euk_ceiling_max_dup: float = 0.10
+ 
+ 
+ # ----------------------------------------------------------------------------------------------
+@@ -2159,25 +2166,58 @@ def euk_ploidy(X: np.ndarray) -> np.ndarray:
+ 
+ def euk_merge_terms(XA: np.ndarray, XB: np.ndarray, nbac: np.ndarray, nar: np.ndarray, P: Params):
+     """Eukaryote markers of both sides (rows) and the prokaryote markers present in the union
+-    -> (union is eukaryote-positive, nats against the merge for markers both sides carry beyond ploidy)."""
++    -> (union is eukaryote-positive, nats against the merge for markers both sides carry beyond ploidy,
++        union is eukaryote-confirmed: positive, >= euk_ceiling_min_present markers and its whole duplication beyond
++        ploidy at most euk_ceiling_max_dup of them; a single bin is XB = 0)."""
+     XAB = XA + XB
+-    pos = ((XAB > 0.3).sum(1) >= P.euk_min_present) & (nbac < 38) & (nar < 15)
++    pres = (XAB > 0.3).sum(1)
++    pos = (pres >= P.euk_min_present) & (nbac < 38) & (nar < 15)
+     allow = (np.maximum(euk_ploidy(XA), euk_ploidy(XB)) + P.scg_slack)[:, None]
+-    dup = scg_dup_sum(XAB, allow) - scg_dup_sum(XA, allow) - scg_dup_sum(XB, allow)
++    dup_ab = scg_dup_sum(XAB, allow)
++    dup = dup_ab - scg_dup_sum(XA, allow) - scg_dup_sum(XB, allow)
+     free = np.maximum(1.0, P.euk_free_frac * np.minimum((XA > 0.3).sum(1), (XB > 0.3).sum(1)))
+-    return pos, np.where(pos, P.euk_gamma * np.maximum(dup - free, 0.0), 0.0)
++    conf = pos & (pres >= P.euk_ceiling_min_present) & (dup_ab / np.maximum(pres, 1) <= P.euk_ceiling_max_dup)
++    return pos, np.where(pos, P.euk_gamma * np.maximum(dup - free, 0.0), 0.0), conf
+ 
+ 
+ def euk_pair_terms(nd: NodeData, st: State, P: Params, pa: np.ndarray, pb: np.ndarray, nbac: np.ndarray, nar: np.ndarray):
+-    """euk_merge_terms of candidate merges; pairs too poor in markers to be eukaryote-positive are skipped."""
+-    pos, cost = np.zeros(len(pa), bool), np.zeros(len(pa))
++    """euk_merge_terms of candidate merges; pairs too poor in markers to be eukaryote-positive are skipped
++    (and so cannot be eukaryote-confirmed either)."""
++    pos, cost, conf = np.zeros(len(pa), bool), np.zeros(len(pa)), np.zeros(len(pa), bool)
+     EK, row = euk_matrix(nd, st.z1, st.z2, st.G)
+     some = (EK > 0.0).sum(1)
+     i = np.flatnonzero(some[row[pa]] + some[row[pb]] >= P.euk_min_present)
+     for k in range(0, len(i), 20000):
+         j = i[k:k + 20000]
+-        pos[j], cost[j] = euk_merge_terms(EK[row[pa[j]]], EK[row[pb[j]]], nbac[j], nar[j], P)
+-    return pos, cost
++        pos[j], cost[j], conf[j] = euk_merge_terms(EK[row[pa[j]]], EK[row[pb[j]]], nbac[j], nar[j], P)
++    return pos, cost, conf
++
++
++def size_ceiling(P: Params, euk_class, pos, conf):
++    """The genome-size ceiling in force (package 4): max_genome_bp_euk_pos (never below max_genome_bp_euk) for a
++    eukaryote-confirmed union, max_genome_bp_euk for the sparse class or a eukaryote-positive one, else max_genome_bp."""
++    return np.where(conf, max(P.max_genome_bp_euk_pos, P.max_genome_bp_euk),
++                    np.where(euk_class | pos, P.max_genome_bp_euk, P.max_genome_bp))
++
++
++def bin_ceiling(nd: NodeData, st: State, P: Params, A: int, ek: Optional[Tuple[np.ndarray, np.ndarray]] = None) -> dict:
++    """The size ceiling of polymer A on its own (euk_merge_terms with an empty second side) and the evidence behind it
++    -> {ceiling_bp, euk_present, euk_dup_frac, euk_confirmed}.  ek: euk_matrix(nd, st.z1, st.z2, st.G), when known."""
++    mk = st.MK[A]
++    nbac = int((mk[nd.mk_is_bac] > 0.3).sum()) if nd.mk_is_bac.any() else 0
++    nar = int((mk[nd.mk_is_ar] > 0.3).sum()) if nd.mk_is_ar.any() else 0
++    sparse = bool(is_euk_class(st.BP[A], nbac, nar))
++    pos = conf = False
++    pres, frac = 0, 0.0
++    if euk_on(nd, P):
++        EK, row = ek if ek is not None else euk_matrix(nd, st.z1, st.z2, st.G)
++        x = EK[row[A]][None]
++        p, _, c = euk_merge_terms(x, np.zeros_like(x), np.array([nbac]), np.array([nar]), P)
++        pos, conf = bool(p[0]), bool(c[0])
++        pres = int((x > 0.3).sum())
++        frac = float(scg_dup_sum(x, euk_ploidy(x)[:, None] + P.scg_slack)[0]) / max(pres, 1)
++    return {"ceiling_bp": float(size_ceiling(P, sparse, pos, conf)), "euk_present": pres,
++            "euk_dup_frac": round(frac, 4), "euk_confirmed": conf}
+ 
+ 
+ def euk_vec(nd: NodeData, nodes: np.ndarray) -> np.ndarray:
+@@ -2262,14 +2302,15 @@ def _pair_terms(nd: NodeData, st: State, P: Params, pa: np.ndarray, pb: np.ndarr
+     nbac = (MAB[:, nd.mk_is_bac] > 0.3).sum(1) if nd.mk_is_bac.any() else np.zeros(len(pa), np.int64)
+     nar = (MAB[:, nd.mk_is_ar] > 0.3).sum(1) if nd.mk_is_ar.any() else np.zeros(len(pa), np.int64)
+     is_euk_sparse = is_euk_class(comb_bp, nbac, nar)
+-    pos, cs_euk = euk_pair_terms(nd, st, P, pa, pb, nbac, nar) if euk_on(nd, P) else (False, 0.0)
++    pos, cs_euk, conf = euk_pair_terms(nd, st, P, pa, pb, nbac, nar) if euk_on(nd, P) else (False, 0.0, False)
+     d_scg = np.maximum(_scg_pot_arr(dupAB, P.gamma1, P.gamma)
+                        - _scg_pot_arr(dupA, P.gamma1, P.gamma)
+                        - _scg_pot_arr(dupB, P.gamma1, P.gamma), 0.0)
+     cs = np.where(is_euk_sparse, 0.0, d_scg) + cs_euk
+ 
+-    # 4. Biological size ceiling (16 Mb prokaryotes, 45 Mb sparse-SCG microbial eukaryotes)
+-    max_bp_pair = np.where(is_euk_sparse | pos, P.max_genome_bp_euk, P.max_genome_bp)
++    # 4. Biological size ceiling (16 Mb prokaryotes, 45 Mb sparse-SCG microbial eukaryotes, max_genome_bp_euk_pos
++    #    for a union the eukaryote markers confirm is one eukaryote)
++    max_bp_pair = size_ceiling(P, is_euk_sparse, pos, conf)
+     size = np.where(comb_bp > max_bp_pair, 1e3, 0.0)
+     if P.s1_knn_seq_guard and nd.S == 1:
+         size = np.where((gain <= 0.0) & (c_seq > 0.0), 1e3, size)
+@@ -3209,6 +3250,7 @@ def split_soup_round(nd: NodeData, st: State, P: Params, verbose: bool = True, _
+     free = list(np.where(st.CNT == 0)[0][::-1])
+     thr = 1.0 + P.scg_slack
+     ns = 0
++    ek = None                       # euk_matrix of this round, built on the first large eukaryote candidate
+     for A in labs:
+         if not free:
+             break
+@@ -3221,11 +3263,26 @@ def split_soup_round(nd: NodeData, st: State, P: Params, verbose: bool = True, _
+         is_euk = is_euk_class(st.BP[A], nbac, nar)
+         need_prok = (not is_euk) and (dup >= P.soup_min_dup)
+         need_euk = (nd.S == 1) and (st.BP[A] >= 35.0e6)
++        # package 4: a bin the eukaryote markers confirm as one eukaryote is a size candidate only from 78% of its
++        # raised ceiling on (0.78 * 45 Mb = 35.1 Mb; every other bin keeps the literal 35 Mb)
++        big_euk = need_euk and st.BP[A] > P.max_genome_bp_euk
++        if need_euk and euk_on(nd, P) and max(P.max_genome_bp_euk_pos, P.max_genome_bp_euk) > P.max_genome_bp_euk:
++            if ek is None:
++                ek = euk_matrix(nd, st.z1, st.z2, st.G)
++            bc = bin_ceiling(nd, st, P, int(A), ek)
++            if bc["euk_confirmed"] and st.BP[A] < 0.78 * bc["ceiling_bp"]:
++                need_euk = False
++                if verbose:
++                    print(f"[soup] {A} (bp={st.BP[A]/1e6:.2f}M) not a size candidate: eukaryote-confirmed "
++                          f"({bc['euk_present']} markers, dup {bc['euk_dup_frac']:.3f}), ceiling "
++                          f"{bc['ceiling_bp']/1e6:.0f}M", flush=True)
+         if not (need_prok or need_euk):
+             continue
+         nodes = np.where((st.z1 == A) & (st.z2 < 0))[0]
+         big = nodes[nd.length[nodes] >= 1000.0]
+         if len(big) < 12:
++            if verbose and big_euk:
++                print(f"[soup] {A} (bp={st.BP[A]/1e6:.2f}M) not split: {len(big)} private unitigs >= 1 kb", flush=True)
+             continue
+         # Build normalized joint feature matrix over big unitigs: [Hellinger, UEMB (if active), log-depth]
+         feats = [nd.sp_u[big].astype(np.float64) * math.sqrt(2.0)]
+@@ -3270,6 +3327,9 @@ def split_soup_round(nd: NodeData, st: State, P: Params, verbose: bool = True, _
+             s0 = proj < 0
+             s1 = ~s0
+             if s0.sum() < 2 or s1.sum() < 2:
++                if verbose and big_euk:
++                    print(f"[soup] {A} (bp={st.BP[A]/1e6:.2f}M) not split: principal axis left a side under 2 unitigs",
++                          flush=True)
+                 continue
+             c0 = (X[s0] * W[s0, None]).sum(0) / W[s0].sum()
+             c1 = (X[s1] * W[s1, None]).sum(0) / W[s1].sum()
+@@ -3289,6 +3349,8 @@ def split_soup_round(nd: NodeData, st: State, P: Params, verbose: bool = True, _
+             c0 = (X[m0] * W[m0, None]).sum(0) / W[m0].sum()
+             c1 = (X[m1] * W[m1, None]).sum(0) / W[m1].sum()
+         if (lab == 0).sum() < 2 or (lab == 1).sum() < 2:
++            if verbose and big_euk:
++                print(f"[soup] {A} (bp={st.BP[A]/1e6:.2f}M) not split: 2-means left a side under 2 unitigs", flush=True)
+             continue
+         # Assign all private nodes of A to side 0 or side 1
+         f_all = [nd.sp_u[nodes].astype(np.float64) * math.sqrt(2.0)]
+@@ -3300,6 +3362,9 @@ def split_soup_round(nd: NodeData, st: State, P: Params, verbose: bool = True, _
+         u1, u2 = nodes[~side], nodes[side]
+         df_m = _eval_single_merge_df(nd, P, u1, u2)
+         if df_m <= P.soup_min_df:
++            if verbose and big_euk:
++                print(f"[soup] {A} (bp={st.BP[A]/1e6:.2f}M) not split: dF_merge={df_m:+.1f} <= soup_min_df "
++                      f"{P.soup_min_df}", flush=True)
+             continue
+         B = int(free.pop())
+         st.z1[u2] = B
+diff --git a/python/opus_onephase/euk_join.py b/python/opus_onephase/euk_join.py
+index 56a2b47..2ec0415 100644
+--- a/python/opus_onephase/euk_join.py
++++ b/python/opus_onephase/euk_join.py
+@@ -19,6 +19,7 @@ from .replicon_filter import Candidate, FilterContext, _cross_links, _inloop, me
+ class EukJoinParams:
+     require_depth_explained: bool = True
+     max_bp: float = 45e6             # combined size (the eukaryote ceiling in force)
++    host_max_bp: Optional[Dict[str, float]] = None  # package 4: a host's own ceiling, when raised; others max_bp
+     host_min_bp: float = 3e6
+     host_min_markers: int = 20
+     host_prok_per_mb: float = 6.0    # more bacterial / archaeal markers than this: the host is a prokaryote
+@@ -187,7 +188,7 @@ def evaluate(ctx: FilterContext, cands: Dict[str, Candidate], A: str, B: str, gc
+             ("prok_markers_shared", rec["prok_shared"] <= jp.prok_collide),
+             ("prok_density", cands[B].bp < jp.prok_density_bp or pb.sum() <= jp.prok_per_mb * cands[B].bp / 1e6),
+             ("marker_duplication", rec["dup_rise"] <= jp.dup_rise),
+-            ("size_ceiling", cands[A].bp + cands[B].bp <= jp.max_bp)]
++            ("size_ceiling", cands[A].bp + cands[B].bp <= (jp.host_max_bp or {}).get(A, jp.max_bp))]
+     rec["route"] = "P" if dl <= jp.p_dlam else "L"
+     if rec["route"] == "P":
+         need = jp.p_links if k >= jp.bf_min_k else jp.p_links_poor
+diff --git a/python/opus_onephase/run.py b/python/opus_onephase/run.py
+index 52975e2..c0d6d23 100644
+--- a/python/opus_onephase/run.py
++++ b/python/opus_onephase/run.py
+@@ -14,6 +14,7 @@ from __future__ import annotations
+ 
+ import argparse
+ import subprocess
++import sys
+ import time
+ from dataclasses import asdict
+ from pathlib import Path
+@@ -208,6 +209,15 @@ def emit_walk_bins(g, f, uemb, nd, st, P, out: Path, extra: dict, *, tier: str,
+     if P.euk_join:
+         from .euk_join import EukJoinParams
+         ejp = EukJoinParams(require_depth_explained=P.euk_join_require_depth, max_bp=P.max_genome_bp_euk)
++    # package 4: each bin's own size ceiling and the eukaryote-marker evidence behind it (manifest, and the rejoin's
++    # per-host ceiling when a confirmed eukaryote may grow past max_genome_bp_euk)
++    ceil = {}
++    if E.euk_on(nd, P):
++        ek_all = E.euk_matrix(nd, st.z1, st.z2, st.G)
++        ceil = {b: E.bin_ceiling(nd, st, P, int(meta[b]["label"]), ek_all) for b in members
++                if meta.get(b, {}).get("label") is not None}
++        if ejp is not None:
++            ejp.host_max_bp = {b: c["ceiling_bp"] for b, c in ceil.items() if c["ceiling_bp"] > P.max_genome_bp_euk}
+     contigs, paths, reject, rep = apply_filter(
+         g, f, uemb, {b: (m[0], m[1], shared[b], m[2]) for b, m in members.items()}, paths,
+         h_c0=nd.h_c0, min_bin_bp=P.min_bin_bp, seq_patch=seq_patch, tracer=tr, tracer_kw=tk, seed=P.seed,
+@@ -253,6 +263,14 @@ def emit_walk_bins(g, f, uemb, nd, st, P, out: Path, extra: dict, *, tier: str,
+         if (ek > 0.3).sum() >= P.euk_min_present:
+             print(f"[euk_markers] {b}: {int((ek > 0.3).sum())} markers present, median summed weight "
+                   f"{np.median(ek[ek > 0.3]):.3f}", flush=True)
++        if root in ceil:
++            c = ceil[root]
++            meta[b]["size_ceiling"] = {"ceiling_mb": round(c["ceiling_bp"] / 1e6, 3), "euk_present": c["euk_present"],
++                                       "euk_dup_frac": c["euk_dup_frac"], "euk_confirmed": c["euk_confirmed"]}
++            if us.size and float(nd.length[us].sum()) > P.max_genome_bp_euk:
++                print(f"[ceiling] {b}: {float(nd.length[us].sum()) / 1e6:.1f} Mb, ceiling {c['ceiling_bp'] / 1e6:.0f} Mb, "
++                      f"{c['euk_present']} eukaryote markers, duplication {c['euk_dup_frac']:.3f}, "
++                      f"confirmed={c['euk_confirmed']}", flush=True)
+         two = E.two_eukaryotes_flag(nd, P, us)
+         if two:
+             meta[b]["may_hold_two_eukaryotes"] = two
+@@ -333,7 +351,8 @@ def main():
+                          "(recorded as feature_provenance.features_fresh_or_cached)")
+     ap.add_argument("--backend", choices=["rust", "python"], default=None,
+                     help="compute backend: 'rust' (default, native bm-onephase) or 'python' (pure Python/Numba)")
+-    ap.add_argument("--algae", action="store_true", help="algal profile: no UEMB; genomes up to 150 Mb; rejoin split-off eukaryote pieces, "
++    ap.add_argument("--algae", action="store_true", help="algal profile: no UEMB; genomes up to 150 Mb when the eukaryote markers "
++                    "confirm one eukaryote (else 45 Mb; --set max_genome_bp_euk_pos=200e6 to raise); rejoin split-off eukaryote pieces, "
+                     "marking those whose depth gap is unexplained (needs --set euk_busco_dirs=...)")
+     a = ap.parse_args()
+     eff_backend = "rust" if _rb.use_rust(a.backend) else "python"
+@@ -344,7 +363,9 @@ def main():
+         P.use_uemb = False
+     if a.algae:
+         P.use_uemb, P.euk_join, P.euk_join_require_depth = False, True, False
+-        P.max_genome_bp_euk = 150e6      # Chlamydomonas is 111 Mb; the default splits it at 45 Mb
++        # package 4: Chlamydomonas is 111 Mb, Emiliania about 168 Mb; only a bin the eukaryote markers confirm as one
++        # eukaryote may pass 45 Mb
++        P.max_genome_bp_euk, P.max_genome_bp_euk_pos = 45e6, 150e6
+     for kv in a.set:
+         k, v = kv.split("=", 1)
+         cur = getattr(P, k)
+@@ -355,6 +376,10 @@ def main():
+         ap.error("euk_join needs --set euk_busco_dirs=UNIVERSAL,LINEAGE[,LINEAGE...]")
+     if P.euk_markers and not P.euk_busco_dirs.split(",")[0]:
+         ap.error("euk_markers needs --set euk_busco_dirs=UNIVERSAL[,LINEAGE...]")
++    if max(P.max_genome_bp_euk_pos, P.max_genome_bp_euk) > P.max_genome_bp_euk and not P.euk_markers:
++        print(f"[ceiling] warning: euk_markers is off, so no bin can be eukaryote-confirmed and "
++              f"max_genome_bp_euk_pos={P.max_genome_bp_euk_pos:.3g} has no effect (every eukaryote stays at "
++              f"{P.max_genome_bp_euk / 1e6:.0f} Mb)", file=sys.stderr, flush=True)
+     from .walks import JOIN_POLICIES
+     if P.join_policy not in JOIN_POLICIES:
+         ap.error(f"join_policy={P.join_policy!r}: expected one of {JOIN_POLICIES}")
+diff --git a/python/opus_onephase/rust_bridge.py b/python/opus_onephase/rust_bridge.py
+index 9a36ef3..5a040d6 100644
+--- a/python/opus_onephase/rust_bridge.py
++++ b/python/opus_onephase/rust_bridge.py
+@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
+ 
+ import numpy as np
+ 
+-EXPECTED_ABI_VERSION = 8
++EXPECTED_ABI_VERSION = 9
+ 
+ _PTR_U8 = C.POINTER(C.c_uint8)
+ _PTR_I32 = C.POINTER(C.c_int32)
+@@ -98,6 +98,10 @@ class SolverParamsC(C.Structure):
+         ("euk_free_frac", C.c_double),
+         ("euk_markers", C.c_int32),
+         ("euk_min_present", C.c_int32),
++        # evidence-gated eukaryote ceiling (ABI v9)
++        ("max_genome_bp_euk_pos", C.c_double),
++        ("euk_ceiling_max_dup", C.c_double),
++        ("euk_ceiling_min_present", C.c_int32),
+     ]
+ 
+ 
+@@ -863,6 +867,9 @@ def _make_solver_params(nd, P, threads: int = 0) -> SolverParamsC:
+         euk_free_frac=float(P.euk_free_frac),
+         euk_markers=int(bool(P.euk_markers)),
+         euk_min_present=int(P.euk_min_present),
++        max_genome_bp_euk_pos=float(P.max_genome_bp_euk_pos),
++        euk_ceiling_max_dup=float(P.euk_ceiling_max_dup),
++        euk_ceiling_min_present=int(P.euk_ceiling_min_present),
+     )
+ 
+ 
+@@ -1289,7 +1296,7 @@ class RustSolver:
+                                                  _PTR_F32, _PTR_F64, _PTR_F64, _PTR_SZ]
+         lib.bm_solver_debug_copy_seq.restype = C.c_int32
+         lib.bm_solver_debug_euk_terms.argtypes = [C.c_void_p, C.c_int64, C.c_int64, C.c_int32, C.c_int32,
+-                                                  C.POINTER(C.c_int32), _PTR_F64]
++                                                  C.POINTER(C.c_int32), _PTR_F64, C.POINTER(C.c_int32)]
+         lib.bm_solver_debug_euk_terms.restype = C.c_int32
+         lib.bm_solver_debug_bucket_terms.argtypes = [C.c_void_p, C.POINTER(BucketParamsC), C.c_size_t, _PTR_I64, _PTR_I64,
+                                                      _PTR_F64, _PTR_F64, _PTR_F64, _PTR_F64, _PTR_F64, _PTR_U8]
+@@ -1316,13 +1323,13 @@ class RustSolver:
+         out["nknn"] = int(nk.value)
+         return out
+ 
+-    def debug_euk_terms(self, a: int, b: int, nbac: int, nar: int) -> Tuple[bool, float]:
+-        """EukMatrix::terms of polymers a and b: (eukaryote-positive, nats against the merge)."""
++    def debug_euk_terms(self, a: int, b: int, nbac: int, nar: int) -> Tuple[bool, float, bool]:
++        """EukMatrix::terms of polymers a and b: (eukaryote-positive, nats against the merge, eukaryote-confirmed)."""
+         self._bind_debug()
+-        pos, cost = C.c_int32(0), C.c_double(0.0)
++        pos, cost, conf = C.c_int32(0), C.c_double(0.0), C.c_int32(0)
+         _check_rc(self._lib.bm_solver_debug_euk_terms(self._handle, int(a), int(b), int(nbac), int(nar), C.byref(pos),
+-                                                      C.byref(cost)), "bm_solver_debug_euk_terms")
+-        return bool(pos.value), float(cost.value)
++                                                      C.byref(cost), C.byref(conf)), "bm_solver_debug_euk_terms")
++        return bool(pos.value), float(cost.value), bool(conf.value)
+ 
+     def debug_bucket_terms(self, P, pa, pb, gain, gain_b, openv) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+         """bucket_pair_terms_par of the given pairs: (dF, max_bp_pair, veto)."""
+diff --git a/python/opus_onephase/test_engine.py b/python/opus_onephase/test_engine.py
+index ddc22b5..161cbca 100644
+--- a/python/opus_onephase/test_engine.py
++++ b/python/opus_onephase/test_engine.py
+@@ -269,7 +269,7 @@ def test_euk_merge_terms():
+     part = np.r_[np.ones(40), np.zeros(20)]
+ 
+     def t(a, b, nbac=0, nar=0):
+-        pos, cost = E.euk_merge_terms(a[None], b[None], np.array([nbac]), np.array([nar]), P)
++        pos, cost, _ = E.euk_merge_terms(a[None], b[None], np.array([nbac]), np.array([nar]), P)
+         return bool(pos[0]), float(cost[0])
+     over = 2.0 - (1.0 + P.scg_slack)                                         # excess copies of one shared marker
+     assert t(one, one) == (True, P.euk_gamma * (E.scg_dup_sum(np.full(60, 2.0), 1.0 + P.scg_slack) - 3.0))   # two algae
+@@ -283,6 +283,107 @@ def test_euk_merge_terms():
+     assert t(few, few) == (False, 0.0)                                       # too few markers
+ 
+ 
++def test_euk_ceiling_gate():
++    """Package 4: only a union the eukaryote markers confirm as one eukaryote may pass max_genome_bp_euk; at its
++    default max_genome_bp_euk_pos changes no ceiling."""
++    P = E.Params(euk_markers=True, max_genome_bp_euk_pos=150e6)
++    alga = np.r_[np.ones(50), np.zeros(10)]
++    none = np.zeros(60)
++
++    def gate(a, b, nbac=0, nar=0, bp=60e6, Q=P):
++        pos, _, conf = E.euk_merge_terms(a[None], b[None], np.array([nbac]), np.array([nar]), Q)
++        sparse = E.is_euk_class(np.array([bp]), np.array([nbac]), np.array([nar]))
++        return bool(conf[0]), float(E.size_ceiling(Q, sparse, pos, conf)[0])
++
++    assert gate(alga, none) == (True, 150e6)                                 # a haploid alga beside marker-free DNA
++    second = np.r_[np.ones(40), np.zeros(20)]                                # a second alga sharing 40 markers
++    xab = alga + second
++    frac = float(E.scg_dup_sum(xab, 1.0 + P.scg_slack)) / 50
++    assert frac > 0.4 and gate(alga, second) == (False, 45e6)
++    assert gate(2.0 * alga, none) == (True, 150e6)                           # diploid, copy-2 stems: ploidy base 2
++    assert gate(2.0 * alga, 2.0 * alga)[0] is False                         # two diploids
++    few = np.r_[np.ones(15), np.zeros(45)]
++    assert gate(few, none) == (False, 45e6)                                  # eukaryote-positive, not confirmed
++    assert gate(alga, none, nbac=40) == (False, 16e6)                        # a bacterium
++    assert gate(np.r_[np.ones(19), np.zeros(41)], none)[0] is False         # one marker short of the gate
++    assert gate(np.r_[np.ones(20), np.zeros(40)], none)[0] is True
++    # duplication exactly at the limit passes, just above fails (20 present: 2 markers at 2.0 copies = 1.2 / 20 = 0.06)
++    at = np.r_[np.full(2, 2.0), np.ones(18), np.zeros(40)]
++    assert gate(at, none, Q=E.Params(euk_markers=True, max_genome_bp_euk_pos=150e6, euk_ceiling_max_dup=0.0601))[0]
++    assert not gate(at, none, Q=E.Params(euk_markers=True, max_genome_bp_euk_pos=150e6, euk_ceiling_max_dup=0.0599))[0]
++    # the default changes nothing: every ceiling is Xu's (16 Mb, or 45 Mb for the sparse class / eukaryote-positive)
++    for P0 in (E.Params(euk_markers=True), E.Params(euk_markers=True, max_genome_bp=1e6, max_genome_bp_euk=1.5e6)):
++        for a, b, nbac, bp in [(alga, none, 0, 60e6), (alga, second, 0, 60e6), (few, none, 0, 60e6), (alga, none, 40, 60e6),
++                               (none, none, 40, 8e6), (none, none, 0, 8e6), (few, none, 0, 2e6)]:
++            pos, _, conf = E.euk_merge_terms(a[None], b[None], np.array([nbac]), np.array([0]), P0)
++            sparse = E.is_euk_class(np.array([bp]), np.array([nbac]), np.array([0]))
++            old = np.where(sparse | pos, P0.max_genome_bp_euk, P0.max_genome_bp)
++            assert np.array_equal(E.size_ceiling(P0, sparse, pos, conf), old)
++    # a raised max_genome_bp_euk with the default max_genome_bp_euk_pos never lowers a confirmed union
++    P1 = E.Params(euk_markers=True, max_genome_bp_euk=150e6)
++    assert gate(alga, none, Q=P1) == (True, 150e6)
++
++
++def test_bin_ceiling_and_soup_trigger():
++    """Package 4: bin_ceiling reads a polymer's own markers; split_soup_round leaves a confirmed alga under 78% of its
++    raised ceiling alone and still treats every other bin over 35 Mb as a size candidate."""
++    n, S = 60, 1
++    L = [800000] * n                                                         # 60 x 0.8 Mb = 48 Mb, one alga
++    E_exp = [[x / 150.0] for x in L]
++    y = [[20.0 * E_exp[i][0]] for i in range(n)]
++    g, f = _make_synth_graph(n, S, L, y, E_exp, [])
++    f2 = SimpleNamespace(**vars(f))
++    M0 = len(f.scg_names)
++    f2.scg_u = np.r_[f.scg_u, np.arange(50)]
++    f2.scg_m = np.r_[f.scg_m, M0 + np.arange(50)]
++    f2.scg_w = np.r_[f.scg_w, np.ones(50)].astype(np.float32)
++    f2.scg_names = list(f.scg_names) + [f"E{i}" for i in range(50)]
++    f2.scg_is_bac, f2.scg_is_ar = np.r_[f.scg_is_bac, np.zeros(50, bool)], np.r_[f.scg_is_ar, np.zeros(50, bool)]
++    f2.scg_is_euk = np.arange(M0 + 50) >= M0
++    for pos_bp, confirmed, ceiling in [(0.0, True, 45e6), (45e6, True, 45e6), (150e6, True, 150e6), (200e6, True, 200e6)]:
++        P = E.Params(euk_markers=True, max_genome_bp_euk_pos=pos_bp)
++        nd = E.prepare(g, f2, P, verbose=False)
++        st = E.State(z1=np.zeros(n, np.int64), z2=np.full(n, -1, np.int64), G=n + 16)
++        E.recompute_stats(nd, st, P)
++        bc = E.bin_ceiling(nd, st, P, 0)
++        assert bc == {"ceiling_bp": ceiling, "euk_present": 50, "euk_dup_frac": 0.0, "euk_confirmed": confirmed}, bc
++    # without the markers nothing is confirmed and the bin keeps the 45 Mb sparse-class ceiling
++    P = E.Params(max_genome_bp_euk_pos=150e6)
++    nd = E.prepare(g, f, P, verbose=False)
++    st = E.State(z1=np.zeros(n, np.int64), z2=np.full(n, -1, np.int64), G=n + 16)
++    E.recompute_stats(nd, st, P)
++    assert E.bin_ceiling(nd, st, P, 0)["ceiling_bp"] == 45e6 and not E.bin_ceiling(nd, st, P, 0)["euk_confirmed"]
++
++
++def test_soup_trigger_follows_ceiling(capsys):
++    """Package 4: the 48 Mb alga of test_bin_ceiling_and_soup_trigger is a soup size candidate at the default (over
++    35 Mb), and not once its 150 Mb ceiling is raised (under 0.78 x 150 Mb)."""
++    n, S = 60, 1
++    L = [800000] * n
++    E_exp = [[x / 150.0] for x in L]
++    y = [[20.0 * E_exp[i][0]] for i in range(n)]
++    g, f = _make_synth_graph(n, S, L, y, E_exp, [])
++    f2 = SimpleNamespace(**vars(f))
++    M0 = len(f.scg_names)
++    f2.scg_u = np.r_[f.scg_u, np.arange(50)]
++    f2.scg_m = np.r_[f.scg_m, M0 + np.arange(50)]
++    f2.scg_w = np.r_[f.scg_w, np.ones(50)].astype(np.float32)
++    f2.scg_names = list(f.scg_names) + [f"E{i}" for i in range(50)]
++    f2.scg_is_bac, f2.scg_is_ar = np.r_[f.scg_is_bac, np.zeros(50, bool)], np.r_[f.scg_is_ar, np.zeros(50, bool)]
++    f2.scg_is_euk = np.arange(M0 + 50) >= M0
++    out = {}
++    for pos_bp in (0.0, 150e6):
++        P = E.Params(euk_markers=True, max_genome_bp_euk_pos=pos_bp)
++        nd = E.prepare(g, f2, P, verbose=False)
++        st = E.State(z1=np.zeros(n, np.int64), z2=np.full(n, -1, np.int64), G=n + 16)
++        E.recompute_stats(nd, st, P)
++        capsys.readouterr()
++        E.split_soup_round(nd, st, P, verbose=True)
++        out[pos_bp] = capsys.readouterr().out
++    assert "not a size candidate" not in out[0.0]
++    assert "0 (bp=48.00M) not a size candidate: eukaryote-confirmed (50 markers, dup 0.000), ceiling 150M" in out[150e6]
++
++
+ def test_euk_markers_hidden_and_flag():
+     """Package 3: the INLOOP matrix never sees eukaryote columns, and a bin holding two algae is flagged."""
+     rng = np.random.default_rng(5)
+@@ -884,6 +985,8 @@ if __name__ == "__main__":
+         test_copy2_scale_invariance,
+         test_piecewise_scg_and_euk_guard,
+         test_euk_merge_terms,
++        test_euk_ceiling_gate,
++        test_bin_ceiling_and_soup_trigger,
+         test_euk_markers_hidden_and_flag,
+         test_uemb_auto_disable_low_snr,
+         test_fork_rshift_and_s1_dup_guard,
+diff --git a/python/opus_onephase/test_rust_parity.py b/python/opus_onephase/test_rust_parity.py
+index 666bf4b..2f88c04 100644
+--- a/python/opus_onephase/test_rust_parity.py
++++ b/python/opus_onephase/test_rust_parity.py
+@@ -38,15 +38,29 @@ def test_rust_lib_loaded_and_abi():
+     assert lp is not None and lp.is_file(), f"missing library: {lp}"
+     sha = RB.lib_sha256()
+     assert len(sha) == 64 and sha != "none", f"bad lib sha: {sha}"
+-    assert RB.EXPECTED_ABI_VERSION == 8
++    assert RB.EXPECTED_ABI_VERSION == 9
+ 
+ 
+ def test_euk_markers_parity():
+     """Package 3: random polymers with eukaryote markers, fractional copies and copy-2 unitigs: every merge term of
+     Rust and Python is bit-identical, and so is the solve."""
++    _euk_markers_parity({})
++
++
++def test_euk_ceiling_parity():
++    """Package 4: the same tier with ceilings small enough to bite (1 Mb prokaryote, 1.5 Mb eukaryote) and a raised
++    ceiling for eukaryote-confirmed unions: eukaryote-positive pairs that are and are not confirmed, and pairs whose
++    size veto the confirmation lifts, all bit-identical in pair_terms_par and bucket_pair_terms_par, and so is the solve."""
++    n_conf, n_pos_only, n_lifted = _euk_markers_parity(dict(max_genome_bp=1.0e6, max_genome_bp_euk=1.5e6,
++                                                            max_genome_bp_euk_pos=150e6))
++    assert n_conf > 10 and n_pos_only > 10, (n_conf, n_pos_only)
++    assert n_lifted > 0, "no confirmed pair was over the 1.5 Mb ceiling, so the raised ceiling was never exercised"
++
++
++def _euk_markers_parity(extra: dict):
+     from types import SimpleNamespace
+     from .test_engine import _make_synth_graph
+-    hit = bkt_hit = 0
++    hit = bkt_hit = n_conf = n_pos_only = n_lifted = 0
+     for seed in range(6):
+         rng = np.random.default_rng(seed)
+         n, S = 120, 1 + seed % 2
+@@ -66,7 +80,7 @@ def test_euk_markers_parity():
+         f.scg_names = list(f.scg_names) + [f"E{i}" for i in range(60)]
+         f.scg_is_bac, f.scg_is_ar = np.r_[f.scg_is_bac, np.zeros(60, bool)], np.r_[f.scg_is_ar, np.zeros(60, bool)]
+         f.scg_is_euk = np.arange(M0 + 60) >= M0
+-        P = E.Params(euk_markers=True)
++        P = E.Params(euk_markers=True, **extra)
+         nd = E.prepare(g, f, P, verbose=False)
+         part = np.repeat([0, 1], n // 2)                                    # two algae, 10% of unitigs misplaced, some shared
+         z1 = np.where(rng.random(n) < 0.1, rng.integers(0, 6, n), part)
+@@ -82,10 +96,16 @@ def test_euk_markers_parity():
+             assert np.array_equal(T[k], dt[k]), (seed, k, np.abs(T[k] - dt[k]).max())
+         hit += int((E.euk_pair_terms(nd, st, P, pa, pb, np.zeros(len(pa)), np.zeros(len(pa)))[1] > 0).sum())
+         bkt_hit += _assert_bucket_terms(nd, st, P, pa, pb, gain, gain_b, openv)
++        MAB = st.MK[pa] + st.MK[pb]
++        pos, _, conf = E.euk_pair_terms(nd, st, P, pa, pb, (MAB[:, nd.mk_is_bac] > 0.3).sum(1), (MAB[:, nd.mk_is_ar] > 0.3).sum(1))
++        n_conf += int(conf.sum())
++        n_pos_only += int((pos & ~conf).sum())
++        n_lifted += int((conf & (st.BP[pa] + st.BP[pb] > P.max_genome_bp_euk)).sum())
+         a, b = E.solve(nd, P, verbose=False, backend="rust"), E.solve(nd, P, verbose=False, backend="python")
+         assert np.array_equal(a.z1, b.z1) and np.array_equal(a.z2, b.z2), seed
+     assert hit > 10, "the eukaryote penalty never fired, so the parity above proves nothing about it"
+     assert bkt_hit > 10, "no penalised eukaryote-positive pair reached bucket_pair_terms_par"
++    return n_conf, n_pos_only, n_lifted
+ 
+ 
+ def _assert_bucket_terms(nd, st, P, pa, pb, gain, gain_b, openv, rtol: float = 0.0) -> int:
+@@ -98,7 +118,7 @@ def _assert_bucket_terms(nd, st, P, pa, pb, gain, gain_b, openv, rtol: float = 0
+     T, v = BS._bucket_pair_terms(nd, st, BS.BucketStore(nd, st, P), P, pa, pb, gain, gain_b, openv)
+     assert np.allclose(T["dF"], df, rtol=rtol, atol=0.0) and np.array_equal(T["max_bp_pair"], mbp) and np.array_equal(v, veto)
+     MAB = st.MK[pa] + st.MK[pb]
+-    pos, cost = E.euk_pair_terms(nd, st, P, pa, pb, (MAB[:, nd.mk_is_bac] > 0.3).sum(1), (MAB[:, nd.mk_is_ar] > 0.3).sum(1))
++    pos, cost, _ = E.euk_pair_terms(nd, st, P, pa, pb, (MAB[:, nd.mk_is_bac] > 0.3).sum(1), (MAB[:, nd.mk_is_ar] > 0.3).sum(1))
+     return int((pos & (cost > 0.0)).sum())
+ 
+ 
+@@ -120,21 +140,21 @@ def test_euk_merge_cases():
+     f.scg_names = list(f.scg_names) + [f"E{i}" for i in range(70)]
+     f.scg_is_bac, f.scg_is_ar = np.r_[f.scg_is_bac, np.zeros(70, bool)], np.r_[f.scg_is_ar, np.zeros(70, bool)]
+     f.scg_is_euk = np.arange(M0 + 70) >= M0
+-    P = E.Params(euk_markers=True)
++    P = E.Params(euk_markers=True, max_genome_bp_euk_pos=150e6)
+     nd = E.prepare(g, f, P, verbose=False)
+     assert nd.n_euk == 70 and len(nd.ek_id) == n, "no marker may be lost to the copy cap here"
+     over = 1.0 - P.scg_slack                                                 # excess of one marker with one copy too many
+     fine = P.euk_gamma * (60 * over - 3.0)
+-    cases = {                                                                # side 0, side 1, copy-2 -> positive, nats
+-        "two haploid algae": (A, B, False, True, fine),
+-        "an alga and its own piece": (A[:45], A[45:], False, True, 0.0),
+-        "a diploid and its own piece": (A[:45], A[45:], True, True, 0.0),
+-        "two diploids": (A, B, True, True, P.euk_gamma * (60 * (2.0 - P.scg_slack) - 3.0)),
+-        "two bacteria": (np.arange(120, 130), np.arange(130, 140), False, False, 0.0),
++    cases = {                                       # side 0, side 1, copy-2 -> positive, nats, confirmed (package 4)
++        "two haploid algae": (A, B, False, True, fine, False),
++        "an alga and its own piece": (A[:45], A[45:], False, True, 0.0, True),
++        "a diploid and its own piece": (A[:45], A[45:], True, True, 0.0, True),
++        "two diploids": (A, B, True, True, P.euk_gamma * (60 * (2.0 - P.scg_slack) - 3.0), False),
++        "two bacteria": (np.arange(120, 130), np.arange(130, 140), False, False, 0.0, False),
+     }
+     assert fine > 100.0
+     pa, pb, one = np.array([0]), np.array([1]), np.zeros(1)
+-    for name, (s0, s1, copy2, pos, cost) in cases.items():
++    for name, (s0, s1, copy2, pos, cost, conf) in cases.items():
+         z1 = 2 + np.arange(n)
+         z1[s0], z1[s1] = 0, 1
+         both = np.r_[s0, s1]
+@@ -146,11 +166,12 @@ def test_euk_merge_cases():
+         MAB = st.MK[0] + st.MK[1]
+         nbac, nar = int((MAB[nd.mk_is_bac] > 0.3).sum()), int((MAB[nd.mk_is_ar] > 0.3).sum())
+         assert nbac == (50 if name == "two bacteria" else 0)
+-        p, c = E.euk_pair_terms(nd, st, P, pa, pb, np.array([nbac]), np.array([nar]))
++        p, c, cf = E.euk_pair_terms(nd, st, P, pa, pb, np.array([nbac]), np.array([nar]))
+         assert bool(p[0]) == pos and np.isclose(c[0], cost, rtol=1e-12, atol=0.0), (name, p, c, cost)
++        assert bool(cf[0]) == conf, name
+         with RB.RustSolver(nd, P, threads=2) as rs:
+             rs.sync_z_from_py(st.z1, st.z2)
+-            assert rs.debug_euk_terms(0, 1, nbac, nar) == (pos, float(c[0])), name
++            assert rs.debug_euk_terms(0, 1, nbac, nar) == (pos, float(c[0]), conf), name
+         # bucket.rs adds bacterial duplicates up one by one and NumPy pairwise: with 8 or more the last bit can differ
+         rtol = 1e-14 if name == "two bacteria" else 0.0
+         assert _assert_bucket_terms(nd, st, P, pa, pb, one, one, np.zeros(st.G), rtol) == (cost > 0.0), name
+-- 
+2.43.0
+
