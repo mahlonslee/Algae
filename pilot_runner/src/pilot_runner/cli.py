@@ -9,6 +9,8 @@
   python -m pilot_runner controls --config pilot.toml    pass/fail for the four positive controls
   python -m pilot_runner ani    --config pilot.toml      genome ANI check for finished jobs that lack it
   python -m pilot_runner autostart --config pilot.toml   print the command that restarts the runner at log-on
+  python -m pilot_runner run --until assemble --config cloud.toml    cloud machine: assemble and export graphs only
+  python -m pilot_runner import-graphs --from DIR --config pilot.toml  PC: take those graphs, start at binning
 """
 
 from __future__ import annotations
@@ -308,6 +310,54 @@ def cmd_ani(cfg: Config, a) -> int:
         lock.release()
 
 
+def cmd_import_graphs(cfg: Config, a) -> int:
+    """Take graphs exported by `run --until assemble` on another machine."""
+    from .transfer import ImportProblem, find_exports, import_graph
+    src = Path(a.src)
+    found = find_exports(src)
+    if not found:
+        print(f"no exported graphs (<job>/graph.json) under {src}", file=sys.stderr)
+        return 2
+    jobs, sel = _jobs(cfg, a)
+    by_name = {j.name: j for j in sel}
+    unknown = sorted(set(found) - {j.name for j in jobs})
+    store = StateStore(cfg.state_dir)
+    cfg.data.mkdir(parents=True, exist_ok=True)
+    lock = RunnerLock(cfg.data / "runner.lock")
+    if not lock.acquire():
+        print("the runner is working right now; stop it first (STOP file or Ctrl+C)", file=sys.stderr)
+        return 3
+    imported = skipped = bad = 0
+    try:
+        for name, folder in found.items():
+            if name not in by_name:
+                if name in unknown:
+                    print(f"{name}: not in the shortlist or co-assembly sets; left alone")
+                    bad += 1
+                continue
+            try:
+                res = import_graph(cfg, store, by_name[name], folder, force=a.force)
+            except ImportProblem as exc:
+                print(f"{name}: NOT imported: {exc}")
+                bad += 1
+                continue
+            except OSError as exc:
+                print(f"{name}: NOT imported: {exc}")
+                bad += 1
+                continue
+            print(f"{name}: {res}")
+            if res == "imported":
+                imported += 1
+            else:
+                skipped += 1
+    finally:
+        lock.release()
+    write_summary(cfg, jobs, store, refresh_report=False)
+    print(f"{imported} imported, {skipped} skipped, {bad} not imported. "
+          f"`run` now starts the imported jobs at binning.")
+    return 1 if bad else 0
+
+
 def _backfill_ani(cfg: Config, a, jobs, sel, store) -> int:
     env = dict(os.environ)
     env.update(cfg.env_for("place"))
@@ -387,6 +437,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run", help="run or resume")
     common(p)
     p.add_argument("--retry-failed", action="store_true", help="give failed jobs another go from the failed step")
+    p.add_argument("--until", choices=["assemble"],
+                   help="stop each job after this step and export its graph (for a cloud machine)")
+    p.add_argument("--export", help="with --until assemble: folder for the graphs (default <data>/graphs)")
     p = sub.add_parser("status", help="where every job stands")
     common(p)
     p.add_argument("--all", action="store_true", help="also list jobs not started")
@@ -408,6 +461,11 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.add_argument("--redo", action="store_true", help="run it again for jobs that already have a result")
     common(sub.add_parser("autostart", help="print the Task Scheduler command"), selection=False)
+    p = sub.add_parser("import-graphs", help="take graphs assembled on another machine; jobs start at binning")
+    common(p)
+    p.add_argument("--from", dest="src", required=True, help="folder holding <job>/graph.json and <job>/graph")
+    p.add_argument("--force", action="store_true",
+                   help="replace a graph already made here, or take one made under another read cap")
     return ap
 
 
@@ -422,10 +480,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             jobs, sel = _jobs(cfg, a)
-            return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs).run()
+            return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs,
+                          until=a.until, export=a.export).run()
         return {"check": cmd_check, "plan": cmd_plan, "status": cmd_status, "reset": cmd_reset,
                 "report": cmd_report, "controls": cmd_controls, "ani": cmd_ani,
-                "autostart": cmd_autostart}[a.cmd](cfg, a)
+                "autostart": cmd_autostart, "import-graphs": cmd_import_graphs}[a.cmd](cfg, a)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2

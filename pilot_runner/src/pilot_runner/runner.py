@@ -30,6 +30,7 @@ from .stages import (STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_esti
                      read_archive_stamps)
 from .state import INPUTS, STAGES, StateStore, now
 from .system import RunnerLock, Stopped, dir_size, free_gb, prevent_sleep, promote_dir, remove_tree
+from .transfer import export_dir, export_graph, is_exported
 
 log = logging.getLogger("pilot_runner")
 
@@ -41,8 +42,12 @@ def _stamp(stage_state: dict) -> str:
 
 class Runner:
     def __init__(self, cfg: Config, jobs: list[Job], *, retry_failed: bool = False,
-                 all_jobs: list[Job] | None = None):
+                 all_jobs: list[Job] | None = None, until: str | None = None, export: str | None = None):
+        if until not in (None, "assemble"):
+            raise ValueError(f"--until {until}: only 'assemble' is supported")
         self.cfg = cfg
+        self.until = until                    # "assemble": assemble and export, nothing after
+        self.export = export_dir(cfg, export)
         self.jobs = jobs
         self.all_jobs = all_jobs or jobs      # for the summary table
         self.retry_failed = retry_failed
@@ -364,6 +369,9 @@ class Runner:
                 remove_tree(self.ctx(job).job_dir)     # left by a stop just after archiving
             if st["status"] in ("done", "failed", "skipped"):
                 continue
+            if self.until and is_exported(self.export, job):
+                # already exported, by this machine or (its manifest fetched back) by an earlier one
+                continue
             if self.cfg.run["skip_single_end"] and any(r.layout == "SINGLE" for r in job.runs) \
                     and not self.cfg.has_command("assemble_single"):
                 self.store.update(job.name, lambda s: s.update(
@@ -451,6 +459,9 @@ class Runner:
                     raise Stopped()
                 if self.job_status(job) in ("failed", "skipped", "done"):
                     return
+                if self.until and self.store.load(job.name)["stages"]["assemble"]["status"] == "done":
+                    self._export(job)
+                    return
                 stage = self.next_stage(job)
                 if stage is None:
                     return
@@ -482,6 +493,28 @@ class Runner:
             self.current_main = None
             with self.cond:
                 self.cond.notify_all()
+
+    def _export(self, job: Job) -> None:
+        """--until assemble: copy the finished graph to the export folder and free the scratch."""
+        if is_exported(self.export, job):
+            return
+        graph = self.ctx(job).stage_dir("assemble")
+        if not graph.is_dir():
+            # assembled in an earlier session whose scratch is gone: make it again
+            self.store.reset_from(job.name, "fetch", "graph missing before export")
+            log.warning("%s: the graph is gone from scratch before it was exported; it will be made again "
+                        "next time", job.name)
+            return
+        try:
+            folder = export_graph(self.cfg, job, self.store.load(job.name), graph, self.export)
+        except OSError as exc:
+            log.error("%s: export to %s failed (%s); the graph stays in scratch, run again to retry",
+                      job.name, self.export, exc)
+            return
+        self.store.note(job.name, f"graph exported to {folder}")
+        log.info("%s: graph exported to %s", job.name, folder)
+        if not self.cfg.run["keep_work"]:
+            remove_tree(self.ctx(job).job_dir)
 
     # ------------------------------------------------------------------ signals
     def _install_signals(self):

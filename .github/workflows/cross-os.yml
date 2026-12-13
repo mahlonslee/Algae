@@ -1,0 +1,99 @@
+name: cross-os solver check
+
+# Builds the assembler, the solver library and the marker scanner on Linux and on Windows from the
+# same source (mag-research-algae/), assembles the same simulated reads on both, and fails if the
+# two assemblies are not the same bytes. See cross_os/README.md.
+
+on:
+  push:
+    paths: ["mag-research-algae/**", "cross_os/**", ".github/workflows/cross-os.yml"]
+  pull_request:
+    paths: ["mag-research-algae/**", "cross_os/**", ".github/workflows/cross-os.yml"]
+  workflow_dispatch:
+
+jobs:
+  build-and-assemble:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: libdeflate (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdeflate-dev zlib1g-dev
+
+      - name: libdeflate and zlib (Windows, static, same triplet as the PC)
+        if: runner.os == 'Windows'
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install libdeflate:x64-windows-static-md zlib:x64-windows-static-md
+          lib="$(cygpath -w "$VCPKG_INSTALLATION_ROOT/installed/x64-windows-static-md/lib")"
+          echo "LIBDEFLATE_LIB_DIR=$lib" >> "$GITHUB_ENV"
+          echo "ZLIB_LIB_DIR=$lib" >> "$GITHUB_ENV"
+
+      - name: Build bm-graph, bm-onephase, bm-scg-m4
+        run: |
+          rustc --version
+          for c in bm-graph bm-onephase bm-scg-m4; do
+            cargo build --release --manifest-path "mag-research-algae/crates/$c/Cargo.toml"
+          done
+
+      - name: Rust unit tests (bm-onephase)
+        run: cargo test --release --manifest-path mag-research-algae/crates/bm-onephase/Cargo.toml
+
+      - name: Solver unit tests that need no external data
+        run: |
+          pip install numpy scipy pandas numba pytest
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export BM_ONEPHASE_LIB="$(cygpath -w "$PWD/mag-research-algae/crates/bm-onephase/target/release/bm_onephase.dll")"
+          else
+            export BM_ONEPHASE_LIB="$PWD/mag-research-algae/crates/bm-onephase/target/release/libbm_onephase.so"
+          fi
+          cd mag-research-algae/python
+          export PYTHONIOENCODING=utf-8
+          python -m pytest -q opus_onephase/test_euk_join.py opus_onephase/test_gc_exposure.py
+          python -m opus_onephase.test_overlaps
+          python -m opus_onephase.test_bucket_solver
+
+      - name: Assemble the simulated reads (2 and 4 threads)
+        run: |
+          python cross_os/simulate.py sim
+          exe=mag-research-algae/crates/bm-graph/target/release/bm-graph
+          for t in 2 4; do
+            "$exe" --out "sim/graph_$t" --threads $t --pairs sim/r_1.fastq,sim/r_2.fastq \
+                   --max-bases 10000000000 --max-ram-gb 8 > "sim/bm-graph_$t.log" 2>&1 || { tail -30 "sim/bm-graph_$t.log"; exit 1; }
+            python cross_os/fingerprint.py make "sim/graph_$t" "sim/fingerprint_$t.json" --ref sim/ref.fa \
+                   --label "${{ runner.os }}-${t}t"
+          done
+          # the same machine must agree with itself whatever the thread count
+          python cross_os/fingerprint.py compare sim/fingerprint_2.json sim/fingerprint_4.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fingerprint-${{ runner.os }}
+          path: |
+            sim/fingerprint_*.json
+            sim/bm-graph_*.log
+
+  compare:
+    needs: build-and-assemble
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: fp
+      - name: Windows against Linux
+        run: |
+          python3 cross_os/fingerprint.py compare fp/fingerprint-Linux/fingerprint_4.json fp/fingerprint-Windows/fingerprint_4.json | tee -a "$GITHUB_STEP_SUMMARY"
+          exit ${PIPESTATUS[0]}
