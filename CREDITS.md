@@ -100,6 +100,12 @@ Several packages rebuild a published method in plain Python so it runs on Window
 
 Software and services: NumPy, SciPy, pandas, Numba, pyarrow, pytest, libdeflate, zlib, the Rust toolchain, and the AWS CLI and EC2 for cloud assembly. The other tools Xu used and benchmarked against (MetaBAT2, SemiBin2, VAMB, DAS Tool, skani, GUNC and more) are listed in [his README](https://github.com/ry-xu/mag-research#readme).
 
+## Compute and funding
+
+- **D. Slee** (project owner): the Claude Max subscription that all of the project's Claude work runs on, the API credit that comes with it and its usage, the PC that builds, tests and runs the pilot, and any cloud spend (none yet). From December 2026.
+
+Month-by-month amounts, with which figures are measured and which are estimates, are in [research/contribution-log.md](research/contribution-log.md).
+
 ## How the work was done
 
 Most of the code and reports in this repository were written by Claude (Anthropic), working as an AI agent directed by the project owner, mirroring how Xu's agents worked. That is a disclosure, not authorship: responsibility for the project's choices and any errors stays with the owner.
