@@ -124,6 +124,7 @@ DEFAULTS: dict = {
         "out": "",                    # default <data>/report
         "count_tiers": ["HQ", "MQ"],  # tiers counted as genomes in the headline numbers
         "after_each_job": True,       # refresh the report with pilot_summary.tsv
+        "controls_file": "",          # JSON overriding the positive controls' expected values (controls.py)
     },
     "coassembly": [],                 # [{name = "...", runs = ["SRR...", ...]}]
 }

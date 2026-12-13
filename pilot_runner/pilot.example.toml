@@ -101,6 +101,7 @@ novelty_thresholds = ''   # '' = algae_markers' own defaults; or the calibrated 
                           # 'C:\LLM Projects\Algae_ID\marker_placement\calibration\thresholds.json'
 count_tiers = ["HQ", "MQ"]  # tiers counted as genomes in the headline numbers
 out = ''                  # '' = <data>\report
+controls_file = ''        # '' = the expected values in controls.py; or a JSON of overrides (CONTROLS.md)
 
 # Co-assembly sets from the shortlist README. The read cap is shared equally between the runs.
 [[coassembly]]
