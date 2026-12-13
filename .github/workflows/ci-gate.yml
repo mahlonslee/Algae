@@ -1,0 +1,52 @@
+name: ci gate
+
+# One check that branch protection on main can require. The other workflows only run
+# when their own folders change, so none of them can be required directly: a PR that
+# does not touch a folder would wait forever for a check that never starts. This job
+# runs on every PR, waits for every other check run on the PR's head commit (the
+# Windows and Linux jobs of whichever workflows started) and passes only when none of
+# them failed. A PR that starts no other workflow passes at once.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  checks: read
+  contents: read
+
+concurrency:
+  group: ci-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Wait for the Windows and Linux checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # give the other workflows, started by the same event, time to register
+          sleep 45
+          while true; do
+            runs=$(gh api "repos/$REPO/commits/$SHA/check-runs?filter=latest&per_page=100" \
+              --jq '[.check_runs[] | select(.name != "ci-gate")]')
+            pending=$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")
+            failed=$(jq -r '.[] | select(.status == "completed")
+              | select(.conclusion as $c | ["success","skipped","neutral"] | index($c) | not)
+              | "\(.name): \(.conclusion)"' <<<"$runs")
+            if [ -n "$failed" ]; then
+              echo "Failed checks:"; echo "$failed"; exit 1
+            fi
+            if [ "$pending" -eq 0 ]; then
+              echo "All $(jq length <<<"$runs") other checks passed:"
+              jq -r '.[] | "  \(.name): \(.conclusion)"' <<<"$runs"
+              exit 0
+            fi
+            echo "$pending check(s) still running"; sleep 30
+          done
