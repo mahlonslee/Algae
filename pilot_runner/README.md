@@ -35,7 +35,7 @@ The next job's reads are downloaded while the current job assembles (`fetch_ahea
 1. Copy `pilot.example.toml` to `pilot.toml` and fix the lines marked `ADJUST`: paths to sra-tools, `bm-graph.exe`, the solver's library and marker files, the DIAMOND database, taxonomy and organelle list (all three built by `euk_qc\scripts\build_qc_db.ps1`, see `euk_qc/README.md`), and the marker references built with `python -m algae_markers build-ref`.
 2. Check the solver command in `[commands] bin` against the `windows-port` branch (`--algae` and `--no-uemb` are the flags from the solver plan).
 3. Fill in `[commands] markers` with the BUSCO odb12 lineage folders on the PC (the green-algae and stramenopile sets used in the solver work). It runs `python -m euk_qc scan-markers` (see `euk_qc/README.md`) with the `bm-scg-m4` scanner named in `[env] BM_BM_SCG_M4`, and writes one completeness table per bin. Without it euk_qc cannot measure completeness and every bin is graded `unscored`, so the positive controls fail their tier and completeness checks. Install pyhmmer in the runner's Python (`pip install pyhmmer`) so the scanner's hits are confirmed with real HMMER.
-4. Optional but recommended for host-associated samples: run `python "C:\LLM Projects\Algae_ID\host_filter\hosts\prepare_hosts.py" run --db "D:\Algae_Data\db\host" --config "C:\LLM Projects\Algae_ID\pilot_runner\pilot.toml" --threads 24` once. It downloads and sketches human plus the host genome of each coral, sponge, jellyfish, Paramecium and lichen run, and fills `[host]` (see `host_filter/hosts/README.md`). Every job is screened against `default` (for example human), plus the hosts listed for its habitat or for the job itself.
+4. Optional but recommended for host-associated samples: run `python "C:\LLM Projects\Algae_ID\host_filter\hosts\prepare_hosts.py" run --db "D:\Algae_Data\db\host" --config "C:\LLM Projects\Algae_ID\pilot_runner\pilot.toml" --threads 24` once. It downloads and sketches human plus the host genome of each coral, sponge, jellyfish, Paramecium and lichen run, and fills `[host]` (see `host_filter/hosts/README.md`). Every job is screened against `default` (for example human), plus the hosts listed for its habitat or for the job itself. A co-assembly also takes the hosts listed under `[host.by_job]` for each of its runs' accessions.
 5. Optional but recommended: build the published-genome catalog once for the genome-level novelty check (see `genome_ani/README.md`): `python -m genome_ani catalog --db D:\Algae_Data\db\genome_ani`, then `python -m genome_ani fetch --db D:\Algae_Data\db\genome_ani --threads 16`. It downloads and sketches one genome per algal species from NCBI; it can be stopped and restarted. Set `[ani] db` and `[paths] genome_ani_src`. It can also be done after the pilot has started: `python -m pilot_runner ani` then checks the finished jobs.
 6. Add Microsoft Defender exclusions for the scratch, data and database folders (plan section 6.4).
 7. Run the checks:
@@ -93,7 +93,11 @@ Each row carries size, contigs, N50, depth, tier, lineage, completeness and dupl
 | `D:\…\sra\` | Cached `.sra` files (small runs only) |
 | `C:\AlgaePilot\scratch\<job>\` | Working files of the current and next job. Emptied after archiving |
 
-Peak RAM is measured for the whole process tree of each step (Job Object accounting on Windows), so the first few jobs give the measured memory figure that plan section 7 risk 2 asks for.
+Peak RAM is measured for the whole process tree of each step (Job Object accounting on Windows), so the first few jobs give the measured memory figure that plan section 7 risk 2 asks for. On Linux and macOS it is the peak of the step's own tool and the processes that tool waited for, not of other jobs.
+
+When a step is redone, the old `results\<job>\` is first renamed to `results\<job>.old`. It is deleted only after the new folder is in place. If a file in the old folder is open (Excel, antivirus), the rename fails, the step fails, and the old results stay whole. A `.old` folder left by a crash is put back or deleted when the runner next starts.
+
+Job names must be unique, ignoring case: a duplicate shortlist row, or two co-assembly sets whose names become the same (`pond a` and `pond_a` both become `co_pond_a`), is refused.
 
 ## The results report
 

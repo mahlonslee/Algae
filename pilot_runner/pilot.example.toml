@@ -102,7 +102,7 @@ min_hits = 3              # these two override host_kmer_* in euk_qc_config
 # symbiont_host = ["acropora"]
 
 [host.by_job]
-# job name (accession, or co_<set name>) -> extra hosts, e.g.
+# job name (accession, or co_<set name>) -> extra hosts; a co-assembly also takes its runs' entries, e.g.
 # SRR12345678 = ["acropora"]
 
 [place]

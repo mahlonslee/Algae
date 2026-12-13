@@ -56,7 +56,7 @@ def _float(v) -> float | None:
 def build_jobs(cfg: Config) -> list[Job]:
     rows = read_shortlist(cfg.path("shortlist"))
     cap = float(cfg.run["cap_gbp"])
-    by_acc = {r["acc"]: r for r in rows}
+    by_acc = {r["acc"].strip(): r for r in rows}
     jobs: list[Job] = []
     for r in sorted(rows, key=lambda r: int(r.get("rank") or 10**9)):
         acc = r["acc"].strip()
@@ -81,16 +81,28 @@ def build_jobs(cfg: Config) -> list[Job]:
                             (row.get("habitat") or "").strip()))
         name = "co_" + re.sub(r"[^A-Za-z0-9_.-]", "_", str(co["name"]))
         jobs.append(Job(name, runs, 100000 + i, "coassembly", {"runs": ",".join(accs)}))
+    # Each job owns a state file and folders named after it; Windows disks ignore case.
+    seen: dict[str, str] = {}
+    for j in jobs:
+        key = j.name.lower()
+        if key in seen:
+            raise ConfigError(f"two jobs would share the name {j.name!r} (also {seen[key]!r}; names are "
+                              "compared ignoring case): remove the duplicate shortlist row or rename "
+                              "the co-assembly set")
+        seen[key] = j.name
     return jobs
 
 
 def host_names(cfg: Config, job: Job) -> list[str]:
     """Host genomes to screen this job's bins against: [host] default, plus those
-    for the habitat of any of its runs, plus those named for the job itself."""
+    for the habitat of any of its runs, plus those named for the job itself or, for a
+    co-assembly, for any of its runs' accessions."""
     h = cfg.raw["host"]
     names = list(h["default"])
     for run in job.runs:
         names += h["by_habitat"].get(run.habitat, [])
+        if run.acc != job.name:  # a co-assembly: [host.by_job] is keyed by run accession
+            names += h["by_job"].get(run.acc, [])
     names += h["by_job"].get(job.name, [])
     return list(dict.fromkeys(names))
 

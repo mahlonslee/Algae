@@ -77,6 +77,19 @@ def test_host_names_by_habitat_and_coassembly(tmp):
     assert host_names(cfg, jobs["co_set"]) == ["human", "hydra", "acropora"]
 
 
+def test_coassembly_takes_its_runs_by_job_hosts(tmp):
+    """HF-1: prepare_hosts keys [host.by_job] by run accession; a co-assembly of those runs needs them."""
+    cfg = make(tmp, host={"sketches": {"human": "h.hsk", "acropora": "a.hsk", "hydra": "y.hsk"},
+                          "default": ["human"],
+                          "by_job": {"SRR0000001": ["acropora"], "SRR0000004": ["hydra", "acropora"]}},
+               coassembly=[{"name": "set", "runs": ["SRR0000001", "SRR0000004"]},
+                           {"name": "other", "runs": ["SRR0000002"]}])
+    jobs = {j.name: j for j in build_jobs(cfg)}
+    assert host_names(cfg, jobs["co_set"]) == ["human", "acropora", "hydra"]
+    assert host_names(cfg, jobs["co_other"]) == ["human"]
+    assert host_names(cfg, jobs["SRR0000001"]) == ["human", "acropora"]
+
+
 @pytest.mark.parametrize("host,msg", [
     ({"sketches": {"human": "h.hsk"}, "default": ["coral"]}, "no sketch for host"),
     ({"sketches": {"human": ""}}, "must map each host name"),
