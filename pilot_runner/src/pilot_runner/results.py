@@ -22,6 +22,8 @@ Writes, to ``[report] out`` (default ``<data>/report``):
 * ``pilot_samples.tsv``  one row per job
 * ``pilot_report.md`` and ``pilot_report.html``  the roll-up, readable as is
 * ``pilot_report.json``  everything above, for scripts
+* ``pilot_dashboard.html``  charts of the same data (quality, novelty, tree
+  placement, yield), one file with the data inside, works offline
 
 Pure standard library, so it runs anywhere the runner runs.
 """
@@ -42,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config, ConfigError
+from .dashboard import render_dashboard
 from .controls import CHECK_COLUMNS, check_controls, genus_names, load_controls
 from .state import STAGES, StateStore, now
 from .system import atomic_write_text
@@ -528,6 +531,10 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "class": _rank(summ.get("nuclear_lineage", ""), 4) or _rank(summ.get("plastid_lineage", ""), 4),
         "flags": "; ".join(p_flags + q_flags),
         "reasons": qc.get("reasons", ""),
+        # full 9-rank lineages, for the dashboard's tree view (JSON only, not in pilot_bins.tsv)
+        "lineage_18S": summ.get("nuclear_lineage", "") or "",
+        "lineage_plastid": summ.get("plastid_lineage", "") or "",
+        "tree_lineage_18S": (pn or {}).get("tree_lineage", "") or "",
     }
 
 
@@ -896,6 +903,10 @@ def write_report(cfg: Config, jobs, store: StateStore, *, thresholds=None, out=N
         "pilot_report.html": render_html(rep["rollup"]),
         "pilot_report.json": json.dumps(rep, indent=1, default=str),
     }
+    try:
+        files["pilot_dashboard.html"] = render_dashboard(rep)
+    except Exception as exc:  # the charts must never cost the report or the controls verdict
+        log.warning("report: could not build pilot_dashboard.html (%s); the other report files are written", exc)
     locked = []
     for name, text in files.items():
         try:
