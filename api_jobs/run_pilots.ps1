@@ -38,6 +38,12 @@ $State = if ($env:OFFLOAD_HOME) { $env:OFFLOAD_HOME } else { J $HOME '.api-credi
 if (-not $Scripts) { $Scripts = J $State 'scripts' }
 $Jobs = J $State 'jobs'
 
+# Clear answers left by an earlier pilot of the same job name, so only this run's are copied.
+function Clear-Pilot([string]$Job) {
+    $old = J $Jobs $Job 'pilot'
+    if (Test-Path $old) { Remove-Item -Recurse -Force $old }
+}
+
 # A simple function (no param block) so arguments such as --job reach Python unchanged.
 # Errors are judged by the exit code; warnings Python prints to stderr must not stop the run
 # (Windows PowerShell 5.1 turns redirected stderr into errors under 'Stop').
@@ -77,6 +83,7 @@ if ($Only -in 'all', 'code-review') {
         --input-dir (J $Here 'code_review' 'inputs') --glob '*.md' `
         --instructions (J $Here 'code_review' 'instructions.md') `
         --model sonnet --max-tokens 6000
+    Clear-Pilot $job
     Invoke-Py $BatchRun pilot --job $job -n 3 --ext .md
     Copy-PilotOutputs $job
 }
@@ -92,6 +99,7 @@ if ($Only -in 'all', 'tier5') {
         --input-dir $inputs --glob '*.md' `
         --instructions (J $Here 'tier5_triage' 'instructions.md') `
         --model haiku --max-tokens 500
+    Clear-Pilot $job
     Invoke-Py $BatchRun pilot --job $job -n 5 --ext .json
     Copy-PilotOutputs $job
 }
@@ -108,6 +116,7 @@ if ($Only -in 'all', 'habitat') {
         --input-dir $inputs --glob '*.md' `
         --instructions (J $Here 'habitat_metadata' 'instructions.md') `
         --model haiku --max-tokens 1500
+    Clear-Pilot $job
     Invoke-Py $BatchRun pilot --job $job -n 4 --ext .json
     Copy-PilotOutputs $job
 }

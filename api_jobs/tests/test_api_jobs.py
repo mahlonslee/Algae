@@ -104,13 +104,19 @@ def test_gather_writes_one_file_per_run(eutils, tmp_path):
     assert "- env_biome: freshwater biome" in a
     assert "Algal production ponds" in a and "monitor contamination" in a
     assert "secret" not in a  # only the chosen columns
-    b = (out / "ERR2.md").read_text(encoding="utf-8")
-    assert "Sponge tissue" in b  # found by its ERS alias
-    assert "## Source BioProject PRJEB2\n\n(not found at NCBI)" in b
-    assert not (out / "SRR3.md").exists()  # BioSample missing: left for the next run to retry
     # one esearch+efetch per database, not per run
     assert [c[0] for c in _Eutils.calls] == ["esearch", "efetch", "esearch", "efetch"]
     assert "PRJNA1[PRJA]" in _Eutils.calls[2][1]["term"][0]
+    # BioProject PRJEB2 is missing: no file, so the next run retries it
+    assert not (out / "ERR2.md").exists()
+    assert not (out / "SRR3.md").exists()  # BioSample missing: likewise
+    # history fetches must ask for every record, not E-utilities' default of 20
+    assert all(c[1].get("retmax") == ["2"] for c in _Eutils.calls if c[0] == "efetch")
+    assert eutils.main(["--table", str(_table(tmp_path)), "--runs", str(runs), "--out", str(out),
+                        "--allow-missing-bioproject", "--pause", "0"]) == 0
+    b = (out / "ERR2.md").read_text(encoding="utf-8")
+    assert "Sponge tissue" in b  # found by its ERS alias
+    assert "## Source BioProject PRJEB2\n\n(not found at NCBI)" in b
 
 
 def test_gather_skips_existing_and_rejects_unknown(eutils, tmp_path):
@@ -120,9 +126,9 @@ def test_gather_skips_existing_and_rejects_unknown(eutils, tmp_path):
     n = len(_Eutils.calls)
     # exit 1: the one run left to fetch is still missing at NCBI
     assert eutils.main(["--table", str(t), "--runs", "all", "--out", str(out), "--pause", "0"]) == 1
-    # only SRR3, whose BioSample was missing, is looked up again
+    # only ERR2 and SRR3, the runs left incomplete, are looked up again
     assert len(_Eutils.calls) == n + 4
-    assert "SAMN404[accn]" == _Eutils.calls[n][1]["term"][0]
+    assert _Eutils.calls[n][1]["term"][0] == "ERS2[accn] OR SAMN404[accn]"
     bad = tmp_path / "bad.txt"
     bad.write_text("SRR999\n")
     assert eutils.main(["--table", str(t), "--runs", str(bad), "--out", str(out), "--pause", "0"]) == 2
@@ -178,6 +184,26 @@ def test_gather_review_from_git(tmp_path):
     s = out.read_text(encoding="utf-8")
     assert "+x = 2" in s and "big.txt" not in s.split("## Note")[0]
     assert "Left out of the diff (data files, not code): data/big.txt" in s
+
+
+def test_review_fence_survives_backticks_in_the_diff(tmp_path):
+    d = tmp_path / "x.diff"
+    d.write_text("diff --git a/R.md b/R.md\n ```\n+text\n ```\n")
+    out = tmp_path / "r.md"
+    subprocess.run([sys.executable, str(JOBS / "code_review" / "gather_review.py"), "--title", "T",
+                    "--diff", str(d), "--out", str(out)], check=True, capture_output=True)
+    s = out.read_text(encoding="utf-8")
+    assert "````diff\n" in s and "\n````\n" in s
+
+
+def test_esearch_error_is_reported(eutils, tmp_path, monkeypatch):
+    def bad(self, tool, **params):
+        return json.dumps({"esearchresult": {"ERROR": "Invalid query"}}).encode()
+    monkeypatch.setattr(eutils.Eutils, "get", bad)
+    runs = tmp_path / "runs.txt"
+    runs.write_text("SRR1\n")
+    assert eutils.main(["--table", str(_table(tmp_path)), "--runs", str(runs), "--out", str(tmp_path / "o"),
+                        "--pause", "0"]) == 1
 
 
 def test_committed_review_inputs_exist():

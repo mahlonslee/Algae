@@ -13,7 +13,7 @@ From diff files already on disk (as for the package 3 review):
 
 From a commit in the repository (a squash-merged pull request, or a branch head):
   py gather_review.py --title "PR 28: mag_submit" --git-commit f228633 ^
-      --description pr28_body.md --exclude "*/data/*" --out inputs\\pr28.md
+      --description pr28_body.md --exclude "*/data/*" --exclude "data/*" --out inputs\\pr28.md
 
 Standard library and git only. No API calls.
 """
@@ -37,6 +37,14 @@ def git_diff(commit: str, base: str | None, repo: Path) -> str:
     if r.returncode != 0:
         raise SystemExit(f"git diff failed: {r.stderr.strip()}")
     return r.stdout
+
+
+def fenced(lang: str, body: str) -> list[str]:
+    """A code block whose fence is longer than any backtick run inside, so a diff of
+    Markdown that itself holds ``` cannot close it early."""
+    longest = max((len(m) for m in re.findall(r"`+", body)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence + lang, body.rstrip(), fence]
 
 
 def drop_files(diff: str, patterns: list[str]) -> tuple[str, list[str]]:
@@ -76,13 +84,13 @@ def main(argv=None) -> int:
     note = []
     for i, d in enumerate(a.diff, 1):
         label = f" (part {i} of {len(a.diff)}: {d.name})" if len(a.diff) > 1 else f" ({d.name})"
-        out += [f"## Diff{label}", "", "```diff", d.read_text(encoding="utf-8", errors="replace").rstrip(), "```", ""]
+        out += [f"## Diff{label}", "", *fenced("diff", d.read_text(encoding="utf-8", errors="replace")), ""]
     if a.git_commit:
         diff, dropped = drop_files(git_diff(a.git_commit, a.git_base, a.repo), a.exclude)
         if dropped:
             note.append("Left out of the diff (data files, not code): " + ", ".join(dropped))
-        out += [f"## Diff (git {a.git_base + '..' if a.git_base else ''}{a.git_commit})", "", "```diff",
-                diff.rstrip(), "```", ""]
+        out += [f"## Diff (git {a.git_base + '..' if a.git_base else ''}{a.git_commit})", "",
+                *fenced("diff", diff), ""]
     for r in a.results:
         out += [f"## Results ({r.name})", "", r.read_text(encoding="utf-8").strip(), ""]
     if note:

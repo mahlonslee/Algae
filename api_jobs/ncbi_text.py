@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import http.client
 import json
 import os
 import sys
@@ -76,16 +77,22 @@ class Eutils:
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=self.timeout) as r:
                     return r.read()
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            # OSError covers URLError, socket.timeout (Python 3.9) and ConnectionError
+            except (OSError, http.client.HTTPException) as exc:
                 last = exc
         raise FetchError(f"{url}: {last}")
 
     def search_fetch(self, db: str, term: str, **fetch) -> bytes:
         j = json.loads(self.get("esearch", db=db, term=term, usehistory="y", retmode="json", retmax="0"))
         r = j.get("esearchresult", {})
-        if int(r.get("count", 0) or 0) == 0:
+        if "ERROR" in r or "count" not in r:
+            raise FetchError(f"esearch {db}: {r.get('ERROR') or j}")
+        n = int(r["count"] or 0)
+        if n == 0:
             return b""
-        return self.get("efetch", db=db, WebEnv=r["webenv"], query_key=r["querykey"], **fetch)
+        # history fetches return only 20 records unless retmax is given
+        return self.get("efetch", db=db, WebEnv=r["webenv"], query_key=r["querykey"], retstart="0",
+                        retmax=str(n), **fetch)
 
 
 def _chunks(xs: list[str], n: int):
@@ -209,10 +216,12 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True, type=Path, help="folder for one <run>.md per run")
     p.add_argument("--columns", help="comma-separated table columns to copy into each file (default: all)")
     p.add_argument("--refresh", action="store_true", help="rewrite files that already exist")
+    p.add_argument("--allow-missing-bioproject", action="store_true",
+                   help="write runs whose BioProject is not found (default: leave them for a retry)")
     p.add_argument("--pause", type=float, help=argparse.SUPPRESS)
     a = p.parse_args(argv)
 
-    with open(a.table, newline="", encoding="utf-8") as f:
+    with open(a.table, newline="", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     for need in ("acc", "biosample", "bioproject"):
         if rows and need not in rows[0]:
@@ -237,23 +246,30 @@ def main(argv=None) -> int:
     try:
         bs = fetch_biosamples(eu, [by_acc[r]["biosample"] for r in todo])
         bp = fetch_bioprojects(eu, [by_acc[r]["bioproject"] for r in todo])
-    except (FetchError, ET.ParseError, json.JSONDecodeError) as exc:
+    except (FetchError, ET.ParseError, json.JSONDecodeError, ValueError) as exc:
         print(f"error: NCBI lookup failed: {exc}", file=sys.stderr)
         return 1
-    written, no_bs, no_bp = 0, [], 0
+    written, no_bs, no_bp, no_bp_written = 0, [], [], 0
     for r in todo:
         row = by_acc[r]
         s, j = bs.get(row["biosample"]), bp.get(row["bioproject"])
         if s is None:
             no_bs.append(r)  # not written, so the next run tries it again
             continue
-        no_bp += j is None
+        if j is None and (row.get("bioproject") or "").strip():
+            if not a.allow_missing_bioproject:
+                no_bp.append(r)  # likewise left for a retry
+                continue
+            no_bp_written += 1
         (a.out / f"{r}.md").write_text(render(row, s, j, cols), encoding="utf-8")
         written += 1
-    print(f"wrote {written} files to {a.out}; BioProject text not found for {no_bp} of them")
-    if no_bs:
-        print(f"warning: BioSample not found for {len(no_bs)} run(s), no file written: {', '.join(no_bs[:20])}"
-              + (" ..." if len(no_bs) > 20 else ""), file=sys.stderr)
+    print(f"wrote {written} files to {a.out}"
+          + (f"; {no_bp_written} without BioProject text" if no_bp_written else ""))
+    for what, lst in (("BioSample", no_bs), ("BioProject", no_bp)):
+        if lst:
+            print(f"warning: {what} not found for {len(lst)} run(s), no file written (run again to retry"
+                  + (", or add --allow-missing-bioproject" if what == "BioProject" else "")
+                  + f"): {', '.join(lst[:20])}" + (" ..." if len(lst) > 20 else ""), file=sys.stderr)
     if not written:
         print("error: no BioSample was found at all; check the network or NCBI status", file=sys.stderr)
         return 1

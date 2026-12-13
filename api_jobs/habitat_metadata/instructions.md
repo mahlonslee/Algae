@@ -27,7 +27,7 @@ For each field give `value`, `from` and `quote`:
 3. ENVO identifiers: copy an id only if it appears in the input text or in the reference table below. You may choose a more specific ENVO label than the default when the text supports it (for example "sea ice" for a sea-ice sample), but then give the label without an id, as "sea ice [ENVO:?]", and add it to `needs_envo_id`. Never write an id from memory.
 4. Old MIxS names count as the new ones: env_biome is env_broad_scale, env_feature is env_local_scale, env_material is env_medium, country is geo_loc_name.
 5. A submitter value that is itself an ENVO term in another form (for example "ENVO:00002149" alone, or a label with no id) may be normalised to "label [ENVO:id]" only if both the label and the id are in the input or the reference table.
-6. Conflicts: list every disagreement you see, each as one sentence naming the two sources. Examples: the BioSample organism says seawater but the project habitat is snow and ice; lat_lon falls in a different country from geo_loc_name; the BioProject describes a culture but the BioSample says environmental sample; collection_date is after the run's release.
+6. Conflicts: list every disagreement you see, each as one sentence naming the two sources. Examples: the BioSample organism says seawater but the project habitat is snow and ice; lat_lon falls in a different country from geo_loc_name; the BioProject describes a culture but the BioSample says environmental sample.
 7. Never copy personal names, email addresses or institutions into any field.
 
 ## Reference: the project's habitat defaults
