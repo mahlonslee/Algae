@@ -37,7 +37,7 @@ The assembler (`bm-graph`) and the solver were stand-ins in every test so far. T
 
 ## 3. Expected results
 
-The report finds, in each control's results, the best bin named as the expected genus (by its 18S or its plastid marker, or an 18S that stops at the expected class; not rejected; best tier, then completeness) and checks it against the values below. **Target** passes; between target and **fail line** warns; past the fail line fails.
+The report finds, in each control's results, the best bin named as the expected genus (not rejected; a bin named as the genus by its 18S or plastid marker comes before one whose 18S only stops at the expected class; then best tier, then completeness) and checks it against the values below. **Target** passes; between target and **fail line** warns; past the fail line fails.
 
 | | *Phaeodactylum tricornutum* | *Nannochloropsis* | *Chlamydomonas reinhardtii* | *Chlorella variabilis* |
 |---|---|---|---|---|
