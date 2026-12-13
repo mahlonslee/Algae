@@ -3,7 +3,7 @@
     python set_ani_toml.py PILOT_TOML GENOME_ANI_SRC DB_DIR
 
 Edits only those two lines (adding them, and the [ani] section, when missing), keeps a
-timestamped .bak copy, and checks the result still parses. Prints what it changed.
+timestamped .bak copy, and checks the result still parses; a comment at the end of a rewritten line is dropped. Prints what it changed.
 """
 import datetime
 import re
@@ -25,7 +25,7 @@ def quoted(p):
 
 def set_key(text, section, key, value):
     """Set key = value inside [section]; add the key (or the section) if missing."""
-    m = re.search(r"(?m)^[ \t]*\[" + re.escape(section) + r"\][ \t]*(#.*)?$", text)
+    m = re.search(r"(?m)^[ \t]*\[[ \t]*" + re.escape(section) + r"[ \t]*\][ \t]*(#.*)?$", text)
     if not m:
         return text.rstrip("\n") + f"\n\n[{section}]\n{key} = {value}\n"
     start = m.end()

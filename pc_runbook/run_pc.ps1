@@ -662,6 +662,7 @@ Add-Step 'genome-ani' 'prep' 'Catalog and sketch the published algal genomes for
     $c = 1; $pass = 0
     while ($c -eq 1 -and $pass -lt 2) {
         $pass++
+        if ($pass -gt 1) { Say '  some genomes failed; retrying those in 60 s' 'Yellow'; Start-Sleep -Seconds 60 }
         $c = With-LowPriority { Invoke-Native -Exe $PY -ArgList @('-m', 'genome_ani', 'fetch', '--db', $ani, '--threads', "$PrepThreads") -Log $log }
         if ($c -ne 0 -and $c -ne 1) { throw "genome_ani fetch failed (exit code $c); see $log" }
     }
@@ -670,6 +671,9 @@ Add-Step 'genome-ani' 'prep' 'Catalog and sketch the published algal genomes for
         if (-not (Test-Path -LiteralPath (Join-Path $ani 'index.json'))) { throw "genome_ani fetch built no index; see $log" }
         $ft = Join-Path $ani 'fetch_failures.tsv'
         if (Test-Path -LiteralPath $ft) { $failed = @(Get-Content -LiteralPath $ft | Select-Object -Skip 1 | Where-Object { $_.Trim() }).Count }
+        $total = @(Get-Content -LiteralPath (Join-Path $ani 'catalog.tsv') | Select-Object -Skip 1 | Where-Object { $_.Trim() }).Count
+        $cap = [math]::Max(10, [math]::Floor($total * 0.02))
+        if ($failed -gt $cap) { throw "${failed} of ${total} genomes failed to fetch or sketch (more than ${cap}), so the novelty check would miss too many; likely an NCBI or network problem. Run this step again later; see ${ft}" }
         Say "  WARNING: ${failed} genome(s) still failed after two passes and are left out (listed in ${ft}). To retry them later: delete $(Marker 'genome-ani') and run -Step genome-ani." 'Yellow'
     }
     Must -Exe $PY -ArgList @('-m', 'genome_ani', 'info', '--db', $ani) -Log $log -What 'genome_ani info'
