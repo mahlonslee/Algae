@@ -125,7 +125,12 @@ function Must {
 
 function GitRun([string]$repo, [string[]]$a) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { $out = & git.exe -C $repo @a 2>&1 | ForEach-Object { "$_" }; $code = $LASTEXITCODE }
+    try {
+        $out = & git.exe -C $repo @a 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+        }
+        $code = $LASTEXITCODE
+    }
     finally { $ErrorActionPreference = $old }
     return @{ code = $code; out = ($out -join "`n").Trim() }
 }
@@ -229,7 +234,7 @@ function Download([string]$url, [string]$dest, [string]$log) {
     if (Test-Path -LiteralPath $dest) { return }
     New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
     Say "  downloading $url"
-    Must -Exe 'curl.exe' -ArgList @('-fsSL', '--retry', '5', '-C', '-', '-o', "$dest.part", $url) -Log $log -What "download $url"
+    Must -Exe 'curl.exe' -ArgList @('-fL', '--no-progress-meter', '--retry', '5', '-C', '-', '-o', "$dest.part", $url) -Log $log -What "download $url"
     Move-Item -LiteralPath "$dest.part" -Destination $dest -Force
 }
 
