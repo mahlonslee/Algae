@@ -85,7 +85,7 @@ class OrganelleFile:
 
     @property
     def circular(self) -> bool:
-        return any(k.contig.circular for k in self.calls if k.category in ORGANELLE_TYPES)
+        return any(k.contig.circular for k in self.calls)
 
 
 def read_bin_summary(path: str | Path) -> list[NuclearBin]:

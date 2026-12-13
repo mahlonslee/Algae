@@ -245,3 +245,10 @@ def test_host_mitochondrion_with_shallow_lineage_is_not_paired():
                       lineage=parse_lineage_string("d__Eukaryota;k__Metazoa"), depth=2000.0)
     pair_file(f, [NuclearBin("bin.1", "MQ", "alga", parse_lineage_string(CHLAMY_BIN), 30.0)])
     assert f.paired_bin == "" and "0 candidate bins" in f.pair_basis
+
+
+def test_circle_without_any_evidence_is_still_reported_as_a_circle(tmp_path):
+    # no hits, no Tiara (as in the Windows dry run): class unknown, but still a closed circle
+    s = Sample().nuclear("bin.1", CHLAMY_BIN, 30.0).seq("ns1circ0001", "c1", 4_570, 200.0)
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*")["files"]["ns1circ0001"]
+    assert f["kind"] == "circle" and f["circular"] == "True" and f["category"] == "unknown"
