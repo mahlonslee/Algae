@@ -44,6 +44,10 @@ PR2 asks users to cite Guillou et al. (2013), *The Protist Ribosomal Reference d
 
 The RbcL protein seeds in `marker_placement/src/algae_markers/data/rbcl_seeds.faa` and `marker_placement/tests/data/rbcl_swissprot_lineage.fasta.gz` are UniProtKB/Swiss-Prot entries, used under the [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/) licence. Source: [UniProt](https://www.uniprot.org/), the UniProt Consortium. Records are cited by accession in the FASTA headers. Also `marker_placement/tests/data/rbcl_query.faa` (entry Q0P3J3). `marker_placement/tests/data/rbcl_swissprot_lineage.fasta.gz` is modified: the proteins were back-translated to DNA with one codon per amino acid and given lineages from PR2.
 
+## EMBL-EBI genome_uploader (Apache-2.0)
+
+`mag_submit/src/mag_submit/data/metagenomes.txt` is the list of metagenome taxa ENA accepts, taken from [genome_uploader](https://github.com/EBI-Metagenomics/genome_uploader) 3.1.1 (`constants.METAGENOMES`), Copyright 2017-2025 EMBL-EBI, licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
 ## Public sequencing data (INSDC)
 
 The pilot works on public reads from NCBI SRA / ENA / DDBJ. Following Xu's own practice, every genome this project produces should keep its source Run, BioSample and BioProject accessions, and any work that uses a specific genome should cite the originating BioProject(s), crediting the teams that collected and sequenced the samples.

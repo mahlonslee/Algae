@@ -37,6 +37,6 @@ Each package folder's README explains how to install, run and test it.
 
 ## Licence and credit
 
-The project is under the [MIT licence](LICENSE), the same as Xu's original code. [`mag-research-algae/`](mag-research-algae/) keeps Xu's own MIT notice. No GPL-3.0 code is included. If any is added later (for example from Xu's GPL-3.0 tool patches), it will sit in its own folder under GPL-3.0. Upstream credits and the licences of bundled reference data (PR2, UniProt/Swiss-Prot) are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The project is under the [MIT licence](LICENSE), the same as Xu's original code. [`mag-research-algae/`](mag-research-algae/) keeps Xu's own MIT notice. No GPL-3.0 code is included. If any is added later (for example from Xu's GPL-3.0 tool patches), it will sit in its own folder under GPL-3.0. Upstream credits and the licences of bundled reference data (PR2, UniProt/Swiss-Prot) are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The people whose work, data and methods the project relies on are credited, with references, in [CREDITS.md](CREDITS.md), as completely as we know how.
 
-If you use this work, please credit Ryan Xu's [mag-research](https://github.com/ry-xu/mag-research) as the origin of the pipeline, and cite the BioProject(s) of any public sequencing data a genome came from.
+If you use this work, please credit Ryan Xu's [mag-research](https://github.com/ry-xu/mag-research) as the origin of the pipeline, cite the BioProject(s) of any public sequencing data a genome came from, and cite the tools and databases in [CREDITS.md](CREDITS.md) that your result depends on.
