@@ -12,18 +12,21 @@ The driver remembers each finished step in `C:\LLM Projects\Algae_ID\work\runboo
 | 2 | `wp4-branch` | solver | Branch `algae/wp4-ceiling`, add the three new test tiers (below), extract *A. thaliana* chromosome 1 | seconds | |
 | 3 | `wp4-baseline` | solver | Package 3 baseline on the same commit, before the patch: unit tests, T6/T6s switch off, six tiers at 45 Mb, ten tiers with `--algae` | about half a day (T5e and T9 assemble here) | |
 | 4 | `wp4-apply` | solver | `git am -3 patches\wp4_ceiling.patch`, rebuild (ABI 9), `cargo test` | minutes | The patch does not apply |
-| 5 | `wp4-tests` | solver | The plan's S1 to S4, P1 to P5, M1, M2, at 150 and 200 Mb (P1 and P2 also at 45 and 80) | about 2 days, unattended | |
+| 5 | `wp4-tests` | solver | The plan's S runs first, then P1 to P5, M1, M2 at 150 and 200 Mb (P1 and P2 also at 45 and 80) | about 2 days, unattended | S1, S2 or S4 fails (checked before the two-day matrix): do not merge |
 | 6 | `wp4-evaluate` | solver | [`wp4_check.py`](wp4_check.py) scores every check, picks 200 Mb only if P1, P2, P4, P5, M1 and M2 all pass at 200, else 150, and applies the exit test | seconds | The exit test fails: do not merge |
 | 7 | `wp4-h1` | solver | H1: T7 once at the chosen value | about 1 h | H1 fails |
 | 8 | `wp4-finish` | solver | Writes 200 Mb into `--algae` if chosen, commits `results\wp4_results.md`, exports `work\runbook\wp4_review\` (patches plus results) | seconds | |
 | 9 | `wp4-merge` | solver | Merge `algae/wp4-ceiling` into `windows-port`, rebuild | minutes | Always, first time: send `wp4_review\` to an independent review session (Dan's rule), then rerun with `-Wp4ReviewPassed` |
 | 10 | `tools` | prep | sra-tools, DIAMOND, BLAST+, MAFFT, FastTree (official Windows builds, same sources as the CI dry run) into `C:\bio`, added to the user PATH | 10 min | |
+| 10a | `pydeps` | prep | pytest and pyhmmer into the solver's `.venv` (pyhmmer confirms the completeness scanner's hits) | 1 min | |
+| 10b | `qc-db` | prep | `euk_qc\scripts\build_qc_db.ps1 -PlanOnly`, then the build: `D:\Algae_Data\db\algae_ref.dmnd`, `taxdump\`, `organelle_subjects.tsv` (12 to 25 GB, about twice that at peak) | a few hours, mostly download | The script is not merged yet (PR 19) |
 | 11 | `pr2-refs` | prep | Download PR2 5.1.0, `algae_markers build-ref` into `D:\Algae_Data\db\marker_refs` | 5 min | |
 | 12 | `rbcl-build` | prep | `algae_markers build-rbcl-ncbi` | about 1 h, network-bound | No NCBI e-mail given: rerun with `-NcbiEmail` |
 | 13 | `rbcl-calibrate` | prep | `algae_markers calibrate --marker rbcL` (resumes with `--reuse-trials`) | a few hours | |
 | 14 | `rbcl-apply` | prep | Rebuild the rbcL reference from the downloaded records with the calibrated cut-offs | minutes | |
-| 15 | `host-sketches` | prep | `host_filter build` for the host genomes: human always, the rest from the host list once it is in the repo | 15 min for human | |
-| 16 | `pilot-config` | pilot | Copies [`pilot.pc.toml`](pilot.pc.toml) to `pilot_runner\pilot.toml` (once) and checks that every database and command it names exists | seconds | Something is missing (see "Waiting on other threads") |
+| 14a | `pilot-toml` | prep | Copies [`pilot.pc.toml`](pilot.pc.toml) to `pilot_runner\pilot.toml`, only if there is none yet | seconds | |
+| 15 | `host-sketches` | prep | `host_filter\hosts\prepare_hosts.py run`: downloads (about 2.2 GB) and sketches the eight host genomes and writes the `[host]` tables into `pilot.toml` itself, with a backup | about 1 h | The script is not merged yet (PR 15) |
+| 16 | `pilot-config` | pilot | Checks that every database, sketch, lineage folder and command `pilot.toml` names exists ([`helpers\check_pilot_toml.py`](helpers/check_pilot_toml.py)) | seconds | Something is missing |
 | 17 | `smoke` | pilot | CONTROLS.md section 1: runner tests, the dry run, `bm-graph --help` has the flags the runner passes, `pilot_runner check`, `plan --slice E` lists the four controls | 10 min | `bm-graph` flag names differ: fix `[commands] assemble` |
 | 18 | `batch-4a` | pilot | `pilot_runner run --slice E`: the positive controls | about 10.5 h | Three controls in a row fail at one step (runner exit code 4) |
 | 19 | `controls` | pilot | `pilot_runner controls` | seconds | A control fails: CONTROLS.md section 4 |
@@ -56,7 +59,9 @@ and the solver track in a second window once the package 3 review passes:
 powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -Track solver -MergeFixApproved
 ```
 
-Each step takes a lock, so the two windows can never run the same step twice. If a P1 wall-time check fails by a small margin while the calibration was running beside it, redo that run alone: `-From wp4-tests` keeps every finished run except the ones you delete from `work\runbook\done\` (files named `wp4-tests__<label>__<tier>.json`).
+Each step takes a lock, so the two windows can never run the same step twice. If a P1 wall-time check fails by a small margin while the calibration was running beside it, redo that run alone with `-Redo wp4_pos150__T4` (label and tier, as in the table below). That reruns only that run, then evaluates again. `-From wp4-tests` would redo the whole two-day matrix.
+
+The QC database download and the host downloads come from ftp.ncbi.nlm.nih.gov and figshare, so the prep track also needs the internet for a few hours.
 
 When both tracks are done, and the two other threads' outputs are in `pilot.toml`:
 
@@ -71,10 +76,12 @@ powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -Track pilot
 | `-List` | Show every step and whether it is done |
 | `-Track solver / prep / pilot / all` | Which steps (default all) |
 | `-Step NAME` | Run only this step |
-| `-From NAME` | Forget this step and every later step of its track, then run |
+| `-From NAME` | Forget this step and every later step of its track (including every run they made), then run |
+| `-Redo LABEL__TIER ...` | Redo single package 4 test runs, then evaluate again |
+| `-PilotWithoutWp4` | Dan's call only: let the pilot track start on `windows-port` without package 4 |
 | `-MergeFixApproved` | The package 3 review passed: allowed to merge `algae/wp3-merge` |
 | `-Wp4ReviewPassed` | The independent package 4 review passed: allowed to merge `algae/wp4-ceiling` |
-| `-NcbiEmail`, `-NcbiApiKey` | For the rbcL download (or set `NCBI_EMAIL`, `NCBI_API_KEY`). Never written to any file |
+| `-NcbiEmail`, `-NcbiApiKey` | For the rbcL download (or set `NCBI_EMAIL`, `NCBI_API_KEY`). Masked as `***` in the logs |
 | `-Threads` (24), `-PrepThreads` (8) | Threads for the solver tests and pilot, and for the side jobs |
 
 Logs: `work\runbook\logs\<step>.log` (every command with its full output) and a transcript of each session. Each solver run also appends its row to `mag-research\results\solver_changes_log.tsv` as before.
@@ -118,24 +125,48 @@ One change from the plan: P4 asked for "the T6 bacteria", but T6 is a real gut m
 
 How `wp4_check.py` reads each check: bins are compared by the `bins_sha` that `run_tiers.py` logs (S1, S2, S3); "unchanged" is within 0.5 points of completeness and purity for every nuclear reference against `wp4_base_algae`; "confirmed" is the solver's `[ceiling] ... confirmed=True` line for the best bin; a bin's size is its 31-mer count from `ref_score.py`; P2 must pass at all four settings. The table goes to `work\runbook\wp4_results.md` and the decision to `wp4_choice.json`.
 
-## Waiting on other threads
+## Pieces from other threads
 
-`pilot-config` stops until these exist. They are separate threads in the project:
+The driver calls these scripts. Until their pull requests are merged, it stops at the step with a note and picks them up after the next `git pull`.
 
-| What | Where it goes in `pilot.toml` | Thread |
+| What | Step | Pull request |
 |---|---|---|
-| DIAMOND reduced protein database and NCBI taxdump | `[qc] diamond_db`, `[qc] taxdump` (`D:\Algae_Data\db\algae_ref.dmnd`, `D:\Algae_Data\db\taxdump`) | Build the quality-check protein database |
-| Eukaryote completeness scanner. Without it every bin is "unscored" and every control fails | `[commands] markers`, `[qc] marker_list`, `markers_format` | Hook up the completeness scanner |
-| The full host genome list | `[host]`, `[host.by_habitat]`, `[host.by_job]`, and `host_filter\hosts\build_hosts.ps1`, which `host-sketches` runs if present | Prepare host genomes for the filter |
+| QC protein database (DIAMOND), taxdump and organelle list: `euk_qc\scripts\build_qc_db.ps1` | `qc-db` | 19 |
+| Completeness scanner: `euk_qc scan-markers`, already set as `[commands] markers` in `pilot.pc.toml` with the chlorophyte and stramenopile odb12 sets on D: (not eukaryota_odb12, which the solver bins with) | checked by `pilot-config` and `pilot_runner check` | 17 |
+| Host genomes: `host_filter\hosts\prepare_hosts.py`, which writes `[host]`, `[host.sketches]`, `[host.by_habitat]` and `[host.by_job]` itself | `host-sketches` | 15 |
 
 ## Fixes made with this runbook
 
 - `pilot.example.toml`: the `bin` command lacked `--set euk_busco_dirs=...`. `--algae` turns on the eukaryote rejoin, and `run.py` exits with "euk_join needs --set euk_busco_dirs" without it, so every `bin` step would have failed. `euk_markers=true` is now set explicitly too, so the package 4 gate can confirm a bin.
-- `pilot.pc.toml`: the PC's real paths. The example assumed the crates and solver in `C:\LLM Projects\Algae_ID\crates` and `...\python`; they are under `mag-research\`. The marker HMMs are `pfam_prok.hmm.gz` and `tigrfam_prok.hmm.gz`, the ones the solver tests use.
+- `pilot.pc.toml`: the PC's real paths, the completeness scanner command, and the three QC database paths. The example assumed the crates and solver in `C:\LLM Projects\Algae_ID\crates` and `...\python`; they are under `mag-research\`. The marker HMMs are `pfam_prok.hmm.gz` and `tigrfam_prok.hmm.gz`, the ones the solver tests use.
 - CONTROLS.md: the runner's tests need `set PYTHONPATH=src`, and the solver command check now names `euk_busco_dirs` and package 4.
 
 ## Checked, and not checked
 
-Checked in the cloud with PowerShell 7 on Linux, against a stand-in `mag-research` git repo, a stand-in `run_tiers.py` and a stand-in patch: the script parses; the solver track runs from the merge checkpoint through the merge, the branch, the tier commit, the baseline, `git am`, the test matrix, the evaluation, H1, the 200 Mb edit, the review bundle, the review checkpoint and the final merge; a run that fails part-way resumes with every finished run skipped and the cut-off assembly redone; `-From` forgets the right steps; a failure at 200 Mb picks 150 Mb and leaves `--algae` alone. `wp4_check.py` and `unit_tests.py` ran for real there. The pilot runner's 86 tests still pass, and `pilot.pc.toml` and the edited example load with the runner's own config reader.
+An independent review found that Windows PowerShell 5.1 would have broken the inline Python the first version passed with `-c` (5.1 does not escape the `"` inside it). All of that Python is now in [`helpers/`](helpers/), and no argument to a program contains a `"`. The review also caught two scoring rules that could fail a working package 4: P2 and P3 now compare only the *O. tauri* bin with the baseline, as the plan says. Its other findings are fixed too:
+- The driver never switches branches over uncommitted work, and it commits only its own files.
+- Rows run from a dirty tree do not count.
+- The patch is found anywhere on the branch.
+- Bin sizes are real lengths, not k-mer counts.
+- An assembly is redone only when it was cut off.
+- The S checks run before the two-day matrix.
+- `-Redo` was added.
 
-Not checked: Windows PowerShell 5.1 itself (the script avoids 7-only syntax), the real downloads (NCBI and the tool sites are blocked in the cloud), the real `git am -3` of the package 4 patch onto the merged `windows-port`, and any real solver or pilot run. The first real run of each step is the test.
+Checked in the cloud with PowerShell 7 on Linux, against a stand-in `mag-research` git repo, a stand-in `run_tiers.py` and a stand-in patch:
+- The script parses.
+- The solver track runs from the merge checkpoint through the review checkpoint and the final merge.
+- After a failed run the driver resumes, skips every finished run, and redoes a cut-off assembly (only that one).
+- A solver failure after a good assembly does not reassemble.
+- A broken S1 stops before the P runs.
+- `-Redo` redoes one run.
+- A failure at 200 Mb picks 150 Mb and leaves `--algae` alone.
+
+`wp4_check.py`, `unit_tests.py` and the helpers ran for real there. The pilot runner's 86 tests still pass, and `pilot.pc.toml` loads with the runner's own config reader.
+
+Not checked:
+- Windows PowerShell 5.1 itself.
+- The real downloads (NCBI and the tool sites are blocked in the cloud).
+- The real `git am -3` of the package 4 patch onto the merged `windows-port`.
+- Any real solver or pilot run.
+
+The first real run of each step is the test.

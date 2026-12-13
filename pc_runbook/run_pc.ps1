@@ -19,7 +19,8 @@
   powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -Track prep -NcbiEmail you@example.org
   powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -Track solver -MergeFixApproved
   powershell -ExecutionPolicy Bypass -File .\run_pc.ps1                       # everything, in order
-  powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -From wp4-tests       # redo from a step
+  powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -From wp4-evaluate    # redo from a step
+  powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -Redo wp4_pos150__T4  # redo one test run
 #>
 [CmdletBinding()]
 param(
@@ -27,8 +28,10 @@ param(
     [string]$Step,                     # run only this step
     [string]$From,                     # forget this step and every later one of the same track, then run
     [switch]$List,                     # show the steps and which are done, then stop
+    [string[]]$Redo,                   # redo single package 4 test runs, e.g. -Redo wp4_pos150__T4 (label__tier)
     [switch]$MergeFixApproved,         # package 3 review items A to D passed: merge algae/wp3-merge
     [switch]$Wp4ReviewPassed,          # the independent review of package 4 passed: merge algae/wp4-ceiling
+    [switch]$PilotWithoutWp4,          # Dan's call only: run the pilot on windows-port without package 4
     [string]$NcbiEmail = $env:NCBI_EMAIL,     # NCBI asks for a contact e-mail (rbcL download)
     [string]$NcbiApiKey = $env:NCBI_API_KEY,  # optional, about 3x faster
     [int]$Threads = 24,                # solver tests and the pilot
@@ -93,7 +96,9 @@ function Get-DoneInfo([string]$name) {
 function Invoke-Native {
     # Run a program, show and log its output, return its exit code. Never throws on stderr.
     param([string]$Exe, [string[]]$ArgList = @(), [string]$Log, [string]$Cwd)
-    Add-Content -LiteralPath $Log -Value "`r`n>>> $(Get-Date -Format s) [$Cwd] $Exe $($ArgList -join ' ')" -Encoding UTF8
+    $shown = @(); $hide = $false
+    foreach ($x in $ArgList) { if ($hide) { $shown += '***' } else { $shown += $x }; $hide = ($x -eq '--email' -or $x -eq '--api-key') }
+    Add-Content -LiteralPath $Log -Value "`r`n>>> $(Get-Date -Format s) [$Cwd] $Exe $($shown -join ' ')" -Encoding UTF8
     if ($Cwd) { Push-Location -LiteralPath $Cwd }
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
@@ -170,17 +175,36 @@ function Assert-CleanTree([string]$repo) {
 
 function Current-Branch { (GitRun $MR @('rev-parse', '--abbrev-ref', 'HEAD')).out }
 
+function Use-Branch([string]$b) {
+    # Never move HEAD over someone else's uncommitted work.
+    if ((Current-Branch) -eq $b) { return }
+    Assert-CleanTree $MR
+    $r = GitRun $MR @('checkout', $b)
+    if ($r.code) { throw "git checkout ${b}: $($r.out)" }
+}
+
+function Test-Wp4Applied {
+    # Is the package 4 patch anywhere on algae/wp4-ceiling (not only at its tip)?
+    $r = GitRun $MR @('log', '--format=%s', 'windows-port..algae/wp4-ceiling')
+    return ($r.code -eq 0 -and ($r.out -split "`n" | Where-Object { $_ -like "$WP4_SUBJECT*" }))
+}
+
+function Test-Wp3Merged { (GitRun $MR @('merge-base', '--is-ancestor', 'algae/wp3-merge', 'windows-port')).code -eq 0 }
+
 function Run-Tier {
     # One solver test run through tools\algae\run_tiers.py, remembered as its own sub-step.
     param([string]$StepName, [string]$Label, [string]$Tier, [string[]]$Extra = @())
     $key = "${StepName}__${Label}__${Tier}"
     if (Test-Done $key) { Say "  $Label ${Tier}: done before" 'DarkGray'; return }
     $asmDir = Join-Path $Root "work\tiers\$Tier\asm"
+    $asmLog = Join-Path $Root "work\tiers\$Tier\asm.log"
     $started = "asm_started__$Tier"
     $args2 = @((Join-Path $MR 'tools\algae\run_tiers.py'), '--label', $Label, '--tiers', $Tier, '--threads', "$Threads")
+    $finished = (Test-Path -LiteralPath $asmLog) -and (Select-String -LiteralPath $asmLog -Pattern 'max footprint' -Quiet)
     if (-not (Test-Path -LiteralPath (Join-Path $asmDir 'unitig_graph.gfa'))) {
         Set-Done $started            # an assembly is about to start
-    } elseif ((Test-Done $started) -and -not (Test-Done "asm_ok__$Tier")) {
+    } elseif ((Test-Done $started) -and -not $finished) {
+        # this driver started an assembly here and bm-graph never wrote its closing line: it was cut off
         Say "  ${Tier}: the last assembly was cut off; assembling again" 'Yellow'
         $args2 += '--fresh-assembly'
     }
@@ -189,7 +213,6 @@ function Run-Tier {
     Set-SolverEnv
     $log = Join-Path $LOGS "$StepName.log"
     Must -Exe $PY -ArgList $args2 -Log $log -Cwd $MR -What "run_tiers $Label $Tier"
-    Set-Done "asm_ok__$Tier"
     Set-Done $key @{ label = $Label; tier = $Tier; extra = ($Extra -join ' ') }
 }
 
@@ -277,8 +300,8 @@ Add-Step 'merge-fix' 'solver' 'Merge algae/wp3-merge (package 3 with review item
             Gate ("Package 3 is not merged yet. Wait until the review of items A to D passes (thread `"Adapt Xu's genome pipeline for algae`"), " +
                   "then run again with -MergeFixApproved. Nothing was changed.")
         }
+        Use-Branch 'windows-port'
         Assert-CleanTree $MR
-        $r = GitRun $MR @('checkout', 'windows-port'); if ($r.code) { throw "git checkout windows-port: $($r.out)" }
         $r = GitRun $MR @('merge', '--no-ff', '-m', 'Merge algae/wp3-merge: package 3 eukaryote markers (review items A to D closed)', 'algae/wp3-merge')
         Add-Content -LiteralPath $log -Value $r.out -Encoding UTF8
         if ($r.code) {
@@ -286,7 +309,7 @@ Add-Step 'merge-fix' 'solver' 'Merge algae/wp3-merge (package 3 with review item
             Gate "The merge of algae/wp3-merge into windows-port had conflicts and was undone:`n$($r.out)`nResolve it by hand (or ask the package 3 thread), then run again."
         }
     }
-    $r = GitRun $MR @('checkout', 'windows-port'); if ($r.code) { throw "git checkout windows-port: $($r.out)" }
+    Use-Branch 'windows-port'
     Build-Crates $log
     $run = Get-Content -LiteralPath (Join-Path $MR 'python\opus_onephase\run.py') -Raw
     if ($run -notmatch 'euk_markers\s*=\s*True') {
@@ -297,50 +320,21 @@ Add-Step 'merge-fix' 'solver' 'Merge algae/wp3-merge (package 3 with review item
 
 Add-Step 'wp4-branch' 'solver' 'Branch algae/wp4-ceiling; add test tiers T4d, T5e, T9; extract A. thaliana chromosome 1' {
     $log = Join-Path $LOGS 'wp4-branch.log'
+    if (-not (Test-Wp3Merged)) { throw 'package 3 (algae/wp3-merge) is not in windows-port yet: run step merge-fix first' }
     Assert-CleanTree $MR
     $have = GitRun $MR @('rev-parse', '--verify', '--quiet', 'refs/heads/algae/wp4-ceiling')
-    if ($have.code -eq 0) { $r = GitRun $MR @('checkout', 'algae/wp4-ceiling') }
-    else { $r = GitRun $MR @('checkout', '-b', 'algae/wp4-ceiling', 'windows-port') }
-    if ($r.code) { throw "git checkout: $($r.out)" }
+    if ($have.code -eq 0) { Use-Branch 'algae/wp4-ceiling' }
+    else { $r = GitRun $MR @('checkout', '-b', 'algae/wp4-ceiling', 'windows-port'); if ($r.code) { throw "git checkout -b: $($r.out)" } }
     $chr1 = Join-Path $Data 'sim\athaliana_chr1.fna.gz'
     if (-not (Test-Path -LiteralPath $chr1)) {
         $src = Join-Path $Data 'refs\athaliana\GCF_000001735.4_TAIR10.1_genomic.fna.gz'
-        $code = @'
-import gzip, os, sys
-src, dst = sys.argv[1], sys.argv[2]
-n = 0
-with gzip.open(src, "rt") as i, gzip.open(dst + ".part", "wt", newline="\n") as o:
-    for line in i:
-        if line.startswith(">"):
-            n += 1
-            if n == 2:
-                break
-            print("first sequence:", line.strip())
-        o.write(line)
-os.replace(dst + ".part", dst)
-'@
-        Must -Exe $PY -ArgList @('-c', $code, $src, $chr1) -Log $log -What 'extract A. thaliana chromosome 1'
+        Must -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'helpers\extract_first_seq.py'), $src, $chr1) -Log $log -What 'extract A. thaliana chromosome 1'
     }
-    $merge = @'
-import json, sys
-tiers, new = sys.argv[1], sys.argv[2]
-cfg = json.load(open(tiers, encoding="utf-8"))
-add = json.load(open(new, encoding="utf-8"))
-added = [k for k in add if k not in cfg]
-for k in added:
-    cfg[k] = add[k]
-if added:
-    with open(tiers, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(cfg, fh, indent=1)
-        fh.write("\n")
-print("added:", " ".join(added) or "none")
-'@
     $tj = Join-Path $MR 'tools\algae\tiers.json'
-    Must -Exe $PY -ArgList @('-c', $merge, $tj, (Join-Path $PSScriptRoot 'wp4_tiers.json')) -Log $log -What 'add the package 4 tiers'
+    Must -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'helpers\merge_tiers.py'), $tj, (Join-Path $PSScriptRoot 'wp4_tiers.json')) -Log $log -What 'add the package 4 tiers'
     $st = GitRun $MR @('status', '--porcelain', 'tools/algae/tiers.json')
     if ($st.out) {
-        GitRun $MR @('add', 'tools/algae/tiers.json') | Out-Null
-        $r = GitRun $MR @('commit', '-m', 'Add package 4 test tiers T4d (depth stress), T5e (equal-depth host) and T9 (marker-poor soup)')
+        $r = GitRun $MR @('commit', '-m', 'Add package 4 test tiers T4d (depth stress), T5e (equal-depth host) and T9 (marker-poor soup)', '--', 'tools/algae/tiers.json')
         if ($r.code) { throw "git commit: $($r.out)" }
     }
     @{ head = (GitRun $MR @('rev-parse', '--short', 'HEAD')).out }
@@ -348,9 +342,8 @@ print("added:", " ".join(added) or "none")
 
 Add-Step 'wp4-baseline' 'solver' 'Package 3 baseline runs before the patch (about half a day; new tiers assemble here)' {
     $log = Join-Path $LOGS 'wp4-baseline.log'
-    if ((Current-Branch) -ne 'algae/wp4-ceiling') { $r = GitRun $MR @('checkout', 'algae/wp4-ceiling'); if ($r.code) { throw $r.out } }
-    $am = GitRun $MR @('log', '-1', '--format=%s')
-    if ($am.out -like "$WP4_SUBJECT*") { throw 'the package 4 patch is already applied; the baseline must run before it (use -From wp4-branch after resetting the branch)' }
+    Use-Branch 'algae/wp4-ceiling'
+    if (Test-Wp4Applied) { throw 'the package 4 patch is already on algae/wp4-ceiling; the baseline must run before it. To redo the baseline, reset the branch to its tier commit first.' }
     Build-Crates $log
     Set-SolverEnv
     Ensure-Pytest $log
@@ -360,11 +353,10 @@ Add-Step 'wp4-baseline' 'solver' 'Package 3 baseline runs before the patch (abou
     foreach ($t in 'T1', 'T2', 'T3a', 'T3b', 'T3s', 'T4', 'T5', 'T5e', 'T9', 'T7') { Run-Tier 'wp4-baseline' 'wp4_base_algae' $t $ALG }
 }
 
-Add-Step 'wp4-apply' 'solver' 'Apply research/package4/wp4_ceiling.patch with git am -3, rebuild (ABI 9), cargo test' {
+Add-Step 'wp4-apply' 'solver' 'Apply pc_runbook\patches\wp4_ceiling.patch (= research/package4) with git am -3, rebuild (ABI 9), cargo test' {
     $log = Join-Path $LOGS 'wp4-apply.log'
-    if ((Current-Branch) -ne 'algae/wp4-ceiling') { $r = GitRun $MR @('checkout', 'algae/wp4-ceiling'); if ($r.code) { throw $r.out } }
-    $subj = (GitRun $MR @('log', '-1', '--format=%s')).out
-    if ($subj -notlike "$WP4_SUBJECT*") {
+    Use-Branch 'algae/wp4-ceiling'
+    if (-not (Test-Wp4Applied)) {
         Assert-CleanTree $MR
         $r = GitRun $MR @('am', '-3', $PATCH)
         Add-Content -LiteralPath $log -Value $r.out -Encoding UTF8
@@ -381,8 +373,8 @@ Add-Step 'wp4-apply' 'solver' 'Apply research/package4/wp4_ceiling.patch with gi
 
 Add-Step 'wp4-tests' 'solver' 'Package 4 tests S1-S4, P1-P5, M1, M2 at 150 and 200 Mb (about 2 days, unattended)' {
     $log = Join-Path $LOGS 'wp4-tests.log'
-    if ((Current-Branch) -ne 'algae/wp4-ceiling') { $r = GitRun $MR @('checkout', 'algae/wp4-ceiling'); if ($r.code) { throw $r.out } }
-    if ((GitRun $MR @('log', '-1', '--format=%s')).out -notlike "$WP4_SUBJECT*") { throw 'the package 4 patch is not the last commit on algae/wp4-ceiling' }
+    Use-Branch 'algae/wp4-ceiling'
+    if (-not (Test-Wp4Applied)) { throw 'the package 4 patch is not on algae/wp4-ceiling: run step wp4-apply' }
     Set-SolverEnv
     Ensure-Pytest $log
     if (-not (Test-Done 'wp4-tests__unit')) {
@@ -392,6 +384,11 @@ Add-Step 'wp4-tests' 'solver' 'Package 4 tests S1-S4, P1-P5, M1, M2 at 150 and 2
     # S: nothing changes by accident
     foreach ($t in 'T6', 'T6s') { Run-Tier 'wp4-tests' 'wp4_S1_off' $t }
     foreach ($t in 'T1', 'T2', 'T3a', 'T3b', 'T3s', 'T5') { Run-Tier 'wp4-tests' 'wp4_S2' $t ($ALG + @('--set', 'max_genome_bp_euk_pos=45e6')) }
+    # The plan runs the switch-off checks first: stop before two days of runs if the patch changed anything by accident
+    $c = Invoke-Native -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'wp4_check.py'), '--repo', $MR, '--only', 'S',
+        '--unit-base', (Join-Path $W 'wp4_unit_base.txt'), '--unit-new', (Join-Path $W 'wp4_unit_new.txt'), '--out', (Join-Path $W 'wp4_S.md')) -Log $log
+    if ($c -eq 1) { Gate "A switch-off check (S1, S2 or S4) FAILED: package 4 changed results it must not change. See $W\wp4_S.md and post it to the package 4 thread. Do not merge." }
+    if ($c -ne 0) { throw "wp4_check.py --only S exited with $c; see $log" }
     # P: the ceiling does its job (P1 and P2 also at 45 and 80 Mb, recorded only)
     foreach ($v in 45, 80, 150, 200) {
         foreach ($t in 'T4', 'T5') { Run-Tier 'wp4-tests' "wp4_pos$v" $t ($ALG + @('--set', "max_genome_bp_euk_pos=${v}e6")) }
@@ -410,9 +407,10 @@ Add-Step 'wp4-evaluate' 'solver' 'Score every test, pick 150 or 200 Mb by the pl
     $out = Join-Path $W 'wp4_results.md'
     $c = Invoke-Native -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'wp4_check.py'), '--repo', $MR,
         '--unit-base', (Join-Path $W 'wp4_unit_base.txt'), '--unit-new', (Join-Path $W 'wp4_unit_new.txt'), '--out', $out) -Log $log
-    if ($c -eq 2) { throw "some package 4 runs are missing; see $out (run -From wp4-tests to redo them)" }
+    if ($c -eq 2) { throw "some package 4 runs are missing or were run from a dirty tree; see $out. Redo them with -Redo <label>__<tier>." }
+    if ($c -ne 0 -and $c -ne 1) { throw "wp4_check.py failed (exit code $c); see $log" }
     $ch = Read-Choice
-    if ($c -ne 0) {
+    if ($c -eq 1) {
         Gate ("The package 4 exit test FAILED at $($ch.value) Mb. Results: $out`n" +
               "Per the plan, stop here: do not merge package 4. Post wp4_results.md to the package 4 thread. " +
               "The pilot can still run on windows-port without package 4 (blunt 150 Mb cap) only if Dan decides so.")
@@ -426,12 +424,13 @@ Add-Step 'wp4-h1' 'solver' 'Hold-out H1: T7 diploid diatom once, at the chosen v
     $v = (Read-Choice).value
     Run-Tier 'wp4-h1' "wp4_h1_$v" 'T7' ($ALG + @('--set', "max_genome_bp_euk_pos=${v}e6"))
     $c = Invoke-Native -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'wp4_check.py'), '--repo', $MR, '--h1', "$v", '--out', (Join-Path $W 'wp4_h1.md')) -Log $log
+    if ($c -eq 2 -or $c -eq 3) { throw "wp4_check.py --h1 could not evaluate (exit code $c); see $log" }
     if ($c -ne 0) { Gate "H1 failed at $v Mb (T7 moved more than 0.5 points). See $W\wp4_h1.md. Do not merge package 4; post it to the package 4 thread." }
 }
 
 Add-Step 'wp4-finish' 'solver' 'Write the chosen value into --algae, commit the results, export the review bundle' {
     $log = Join-Path $LOGS 'wp4-finish.log'
-    if ((Current-Branch) -ne 'algae/wp4-ceiling') { $r = GitRun $MR @('checkout', 'algae/wp4-ceiling'); if ($r.code) { throw $r.out } }
+    Use-Branch 'algae/wp4-ceiling'
     $v = (Read-Choice).value
     $runpy = Join-Path $MR 'python\opus_onephase\run.py'
     $txt = [System.IO.File]::ReadAllText($runpy)
@@ -439,15 +438,17 @@ Add-Step 'wp4-finish' 'solver' 'Write the chosen value into --algae, commit the 
     if ($v -eq 200 -and $txt.Contains($old)) {
         if (([regex]::Matches($txt, [regex]::Escape($old))).Count -ne 1) { throw "expected one '$old' in run.py" }
         [System.IO.File]::WriteAllText($runpy, $txt.Replace($old, 'P.max_genome_bp_euk, P.max_genome_bp_euk_pos = 45e6, 200e6'))
-        GitRun $MR @('add', 'python/opus_onephase/run.py') | Out-Null
     }
+    $paths = @('results/wp4_results.md')
+    if ($v -eq 200) { $paths += 'python/opus_onephase/run.py' }   # also after a stop between the edit and the commit
     $res = Join-Path $MR 'results\wp4_results.md'
     Copy-Item -LiteralPath (Join-Path $W 'wp4_results.md') -Destination $res -Force
     Add-Content -LiteralPath $res -Value ("`n" + (Get-Content -LiteralPath (Join-Path $W 'wp4_h1.md') -Raw)) -Encoding UTF8
-    GitRun $MR @('add', 'results/wp4_results.md') | Out-Null
-    $st = GitRun $MR @('diff', '--cached', '--name-only')
+    $r = GitRun $MR (@('add', '-f', '--') + $paths); if ($r.code) { throw "git add: $($r.out)" }
+    $st = GitRun $MR (@('diff', '--cached', '--name-only', '--') + $paths)
     if ($st.out) {
-        $r = GitRun $MR @('commit', '-m', "Package 4 exit test passed; --algae confirmed-eukaryote ceiling $v Mb")
+        # commit only these paths, whatever else may be staged
+        $r = GitRun $MR (@('commit', '-m', "Package 4 exit test passed; --algae confirmed-eukaryote ceiling $v Mb", '--') + $paths)
         if ($r.code) { throw "git commit: $($r.out)" }
     }
     $bundle = Join-Path $W 'wp4_review'
@@ -467,13 +468,13 @@ Add-Step 'wp4-merge' 'solver' 'After the independent review passes: merge algae/
             Gate ("Package 4 passed its tests. Dan's rule: an independent review before merging. Send the folder $W\wp4_review " +
                   "(the patches plus wp4_results.md) to a review session. When it passes, run again with -Wp4ReviewPassed.")
         }
+        Use-Branch 'windows-port'
         Assert-CleanTree $MR
-        $r = GitRun $MR @('checkout', 'windows-port'); if ($r.code) { throw $r.out }
         $r = GitRun $MR @('merge', '--no-ff', '-m', 'Merge algae/wp4-ceiling: package 4 evidence-gated eukaryote ceiling (reviewed)', 'algae/wp4-ceiling')
         Add-Content -LiteralPath $log -Value $r.out -Encoding UTF8
         if ($r.code) { GitRun $MR @('merge', '--abort') | Out-Null; Gate "Merging algae/wp4-ceiling had conflicts and was undone:`n$($r.out)" }
     }
-    $r = GitRun $MR @('checkout', 'windows-port'); if ($r.code) { throw $r.out }
+    Use-Branch 'windows-port'
     Build-Crates $log
     @{ windows_port = (GitRun $MR @('rev-parse', '--short', 'windows-port')).out }
 }
@@ -526,14 +527,41 @@ Add-Step 'tools' 'prep' 'Install sra-tools, DIAMOND, BLAST+, MAFFT, FastTree int
         if (-not $ok) { throw 'could not download FastTree.exe' }
     }
     # C:\bio\bin and MAFFT on the user PATH, so pilot_runner and algae_markers find them in any window
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    # Read and write the raw registry value so %VAR% entries in it stay unexpanded.
+    $key = Get-Item 'HKCU:\Environment'
+    $userPath = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $newPath = $userPath
     foreach ($d in $BIOBIN, (Get-MafftDir)) {
-        if ($d -and ($userPath -split ';') -notcontains $d) { $userPath = ($userPath.TrimEnd(';') + ";$d").TrimStart(';') }
+        if ($d -and ($newPath -split ';') -notcontains $d) { $newPath = ($newPath.TrimEnd(';') + ";$d").TrimStart(';') }
     }
-    [Environment]::SetEnvironmentVariable('Path', $userPath, 'User')
+    if ($newPath -ne $userPath) {
+        New-ItemProperty -Path 'HKCU:\Environment' -Name Path -Value $newPath -PropertyType ExpandString -Force | Out-Null
+        [Environment]::SetEnvironmentVariable('ALGAE_RUNBOOK_PATH_REFRESH', '1', 'User')     # tells open programs that the user environment changed
+        [Environment]::SetEnvironmentVariable('ALGAE_RUNBOOK_PATH_REFRESH', $null, 'User')
+        Say "  added C:\bio\bin and MAFFT to your user PATH (new windows see it)"
+    }
     Set-AlgaeEnv (Join-Path $AL 'marker_placement\src')
     Must -Exe $PY -ArgList @('-m', 'algae_markers', '--tool-dir', $BIOBIN, 'check') -Log $log -What 'algae_markers check'
     & "$BIOBIN\prefetch.exe" --version | Out-String | ForEach-Object { Say "  $($_.Trim())" }
+}
+
+Add-Step 'pydeps' 'prep' 'Install pytest and pyhmmer into the solver .venv (pyhmmer confirms the completeness scanner hits)' {
+    $log = Join-Path $LOGS 'pydeps.log'
+    Ensure-Pytest $log
+    $c = Invoke-Native -Exe $PY -ArgList @('-c', 'import pyhmmer') -Log $log
+    if ($c -ne 0) { Must -Exe $PY -ArgList @('-m', 'pip', 'install', 'pyhmmer') -Log $log -What 'pip install pyhmmer' }
+}
+
+Add-Step 'qc-db' 'prep' 'Build the QC protein database: DIAMOND .dmnd, taxdump, organelle list (euk_qc\scripts\build_qc_db.ps1; a few hours, mostly download)' {
+    $log = Join-Path $LOGS 'qc-db.log'
+    $script = Join-Path $AL 'euk_qc\scripts\build_qc_db.ps1'
+    if (-not (Test-Path -LiteralPath $script)) { Gate "euk_qc\scripts\build_qc_db.ps1 is not in this repo yet (PR 19). Run again once it is merged; the driver pulls it in." }
+    $ps = (Get-Process -Id $PID).Path
+    $common = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script)
+    Must -Exe $ps -ArgList ($common + @('-PlanOnly')) -Log $log -Cwd $AL -What 'build_qc_db.ps1 -PlanOnly'
+    With-LowPriority {
+        Must -Exe $ps -ArgList ($common + @('-DbDir', $DB, '-Diamond', "$BIOBIN\diamond.exe", '-Python', $PY, '-Threads', "$PrepThreads")) -Log $log -Cwd $AL -What 'build_qc_db.ps1'
+    }
 }
 
 Add-Step 'pr2-refs' 'prep' 'Download PR2 5.1.0 and build the 18S and plastid 16S references (a few minutes)' {
@@ -577,60 +605,39 @@ Add-Step 'rbcl-apply' 'prep' 'Rebuild the rbcL reference with the calibrated cut
     Say "  rbcL cut-offs: $th. Send the folder $CALIB back to the project so the calibration can go into marker_placement\calibration." 'Green'
 }
 
-Add-Step 'host-sketches' 'prep' 'Sketch the host genomes for the host-DNA filter (human always; the rest from the host list)' {
+Add-Step 'pilot-toml' 'prep' 'Write pilot_runner\pilot.toml from pc_runbook\pilot.pc.toml (only if it does not exist)' {
+    if (Test-Path -LiteralPath $PILOT_TOML) { Say "  $PILOT_TOML already exists; left as it is" ; return }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'pilot.pc.toml') -Destination $PILOT_TOML
+    Say "  wrote $PILOT_TOML"
+}
+
+Add-Step 'host-sketches' 'prep' 'Download and sketch the host genomes and write the [host] tables into pilot.toml (host_filter\hosts\prepare_hosts.py)' {
     $log = Join-Path $LOGS 'host-sketches.log'
+    $script = Join-Path $AL 'host_filter\hosts\prepare_hosts.py'
+    if (-not (Test-Path -LiteralPath $script)) { Gate "host_filter\hosts\prepare_hosts.py is not in this repo yet (PR 15). Run again once it is merged; the driver pulls it in." }
+    if (-not (Test-Path -LiteralPath $PILOT_TOML)) { throw "no ${PILOT_TOML}: run step pilot-toml first" }
     New-Item -ItemType Directory -Force $HOSTDIR | Out-Null
-    $hostScript = Join-Path $AL 'host_filter\hosts\build_hosts.ps1'
-    Set-AlgaeEnv (Join-Path $AL 'host_filter\src')
-    if (Test-Path -LiteralPath $hostScript) {
-        # The full host list (thread "Prepare host genomes for the filter") downloads and sketches every host itself.
-        With-LowPriority {
-            Must -Exe 'powershell' -ArgList @('-ExecutionPolicy', 'Bypass', '-File', $hostScript, '-Data', $Data, '-Threads', "$PrepThreads", '-Python', $PY) -Log $log -What 'host list download and sketch'
-        }
-    } else {
-        Say '  the host list script is not in the repo yet; sketching human only' 'Yellow'
+    $env:PYTHONPATH = Join-Path $AL 'host_filter\src'; $env:PYTHONIOENCODING = 'utf-8'
+    With-LowPriority {
+        $c = Invoke-Native -Exe $PY -ArgList @($script, 'run', '--db', $HOSTDIR, '--config', $PILOT_TOML, '--threads', "$PrepThreads") -Log $log
+        if ($c -eq 1) { throw "some hosts are not finished yet (prepare_hosts.py exit code 1); run again to resume. See $log" }
+        if ($c -ne 0) { throw "prepare_hosts.py setup error (exit code $c); see $log" }
     }
-    $human = Join-Path $HOSTDIR 'human.hsk'
-    if (-not (Test-Path -LiteralPath $human)) {
-        $fa = Join-Path $HOSTDIR 'genomes\GCF_000001405.40_GRCh38.p14_genomic.fna.gz'
-        Download 'https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/405/GCF_000001405.40_GRCh38.p14/GCF_000001405.40_GRCh38.p14_genomic.fna.gz' $fa $log
-        With-LowPriority {
-            Must -Exe $PY -ArgList @('-m', 'host_filter', 'build', '--fasta', $fa, '--name', 'human', '--out', $human, '--threads', "$PrepThreads") -Log $log -What 'host_filter build human'
-        }
-    }
-    Must -Exe $PY -ArgList @('-m', 'host_filter', 'info', $human) -Log $log -What 'host_filter info'
+    Must -Exe $PY -ArgList @($script, 'plan', '--db', $HOSTDIR) -Log $log -What 'prepare_hosts.py plan'
 }
 
 # ---------------- pilot track: config, smoke checks, batch 4a, controls, forecast
-Add-Step 'pilot-config' 'pilot' 'Write pilot_runner\pilot.toml from pilot.pc.toml; check every database it names exists' {
+Add-Step 'pilot-config' 'pilot' 'Check that every database, sketch and command pilot.toml names exists' {
     $log = Join-Path $LOGS 'pilot-config.log'
-    $need = @('wp4-merge', 'tools', 'pr2-refs', 'rbcl-apply', 'host-sketches') | Where-Object { -not (Test-Done $_) }
-    if ($need) { Gate "The pilot needs these steps first: $($need -join ', '). Run them (for example -Track prep, -Track solver), then this again." }
-    if (-not (Test-Path -LiteralPath $PILOT_TOML)) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'pilot.pc.toml') -Destination $PILOT_TOML
-        Say "  wrote $PILOT_TOML"
-    }
+    $pre = @('pilot-toml', 'tools', 'pydeps', 'qc-db', 'pr2-refs', 'rbcl-apply', 'host-sketches')
+    if (-not $PilotWithoutWp4) { $pre = @('wp4-merge') + $pre }
+    $need = $pre | Where-Object { -not (Test-Done $_) }
+    if ($need) { Gate "The pilot needs these steps first: $($need -join ', '). Run them (-Track prep, -Track solver), then this again." }
+    if ($PilotWithoutWp4) { Say '  -PilotWithoutWp4: the pilot runs on windows-port without package 4 (blunt 150 Mb cap)' 'Yellow' }
     New-Item -ItemType Directory -Force 'C:\AlgaePilot\scratch', 'C:\AlgaePilot\solver_scratch', (Join-Path $Data 'pilot') | Out-Null
-    $probe = @'
-import sys, tomllib, os
-c = tomllib.load(open(sys.argv[1], "rb"))
-miss = []
-q = c.get("qc", {})
-for k in ("diamond_db", "taxdump"):
-    if not q.get(k) or not os.path.exists(q[k]):
-        miss.append(f"[qc] {k} = {q.get(k)!r} does not exist (thread: Build the quality-check protein database)")
-if not c.get("commands", {}).get("markers"):
-    miss.append("[commands] markers is not set: every bin would be 'unscored' (thread: Hook up the completeness scanner)")
-for n, p in c.get("host", {}).get("sketches", {}).items():
-    if not os.path.exists(p):
-        miss.append(f"[host.sketches] {n} = {p} does not exist")
-if not os.path.exists(c.get("place", {}).get("refs", "")):
-    miss.append("[place] refs does not exist")
-print("\n".join(miss) if miss else "OK")
-'@
-    $res = (& $PY -c $probe $PILOT_TOML | Out-String).Trim()
+    $res = (& $PY (Join-Path $PSScriptRoot 'helpers\check_pilot_toml.py') $PILOT_TOML | Out-String).Trim()
     Add-Content -LiteralPath $log -Value $res -Encoding UTF8
-    if ($res -ne 'OK') { Gate "pilot.toml ($PILOT_TOML) is not ready:`n$res`nFill these in from the threads named, then run again." }
+    if ($res -ne 'OK') { Gate "pilot.toml ($PILOT_TOML) is not ready:`n$res`nRun the steps named, then this again." }
     $v = Get-DoneInfo 'wp4-evaluate'
     Say "  pilot.toml ready; --algae ceiling for confirmed eukaryotes: $(if ($v) { $v.value } else { '?' }) Mb"
 }
@@ -651,14 +658,18 @@ Add-Step 'smoke' 'pilot' 'Smoke checks from CONTROLS.md section 1: tests, dry ru
         Set-Done 'smoke__dryrun'
     }
     $bmg = Join-Path $MR 'crates\bm-graph\target\release\bm-graph.exe'
-    $help = (& $bmg --help 2>&1 | Out-String)
-    Add-Content -LiteralPath $log -Value $help -Encoding UTF8
+    $hlog = Join-Path $LOGS 'smoke_bm-graph-help.log'
+    Remove-Item -LiteralPath $hlog -ErrorAction SilentlyContinue
+    Invoke-Native -Exe $bmg -ArgList @('--help') -Log $hlog | Out-Null
+    $help = Get-Content -LiteralPath $hlog -Raw
     $missing = @('--max-bases', '--max-ram-gb', '--threads', '--pairs', '--out') | Where-Object { $help -notmatch [regex]::Escape($_) }
-    if ($missing) { Gate "bm-graph --help does not list $($missing -join ', '). Fix [commands] assemble in pilot.toml to the real flag names (see $log), then run again." }
+    if ($missing) { Gate "bm-graph --help does not list $($missing -join ', '). Fix [commands] assemble in pilot.toml to the real flag names (see $hlog), then run again." }
     $env:PYTHONPATH = $src; $env:PATH = "$BIOBIN$SEP$(Get-MafftDir)$SEP$env:PATH"
     Must -Exe $PY -ArgList @('-m', 'pilot_runner', 'check', '--config', $PILOT_TOML) -Log $log -What 'pilot_runner check'
-    Must -Exe $PY -ArgList @('-m', 'pilot_runner', 'plan', '--config', $PILOT_TOML, '--slice', 'E') -Log $log -What 'pilot_runner plan'
-    $plan = Get-Content -LiteralPath $log -Raw
+    $plog = Join-Path $LOGS 'smoke_plan.log'
+    Remove-Item -LiteralPath $plog -ErrorAction SilentlyContinue
+    Must -Exe $PY -ArgList @('-m', 'pilot_runner', 'plan', '--config', $PILOT_TOML, '--slice', 'E') -Log $plog -What 'pilot_runner plan'
+    $plan = Get-Content -LiteralPath $plog -Raw
     $acc = 'SRR37784535', 'ERR13834996', 'SRR7526649', 'ERR10493237' | Where-Object { $plan -notmatch $_ }
     if ($acc) { Gate "plan --slice E does not list $($acc -join ', '); check the shortlist path in pilot.toml." }
 }
@@ -695,7 +706,19 @@ Add-Step 'estimate' 'pilot' 'Update the time and RAM forecast from the measured 
 # ================================================================ main
 $sel = $Steps | Where-Object { $_.Track -eq 'common' -or $Track -eq 'all' -or $_.Track -eq $Track }
 
-if ($From) {
+if ($Step -and -not ($Steps | Where-Object { $_.Name -eq $Step })) { throw "no step named $Step (run -List)" }
+
+if ($Redo -and -not $List) {
+    foreach ($r in $Redo) {
+        $m = Marker "wp4-tests__$r"
+        if (-not (Test-Path -LiteralPath $m)) { throw "no finished run wp4-tests__$r (names are <label>__<tier>, as in work\runbook\done)" }
+        Remove-Item -LiteralPath $m -Force
+    }
+    foreach ($n in 'wp4-tests', 'wp4-evaluate', 'wp4-h1', 'wp4-finish') { Remove-Item -LiteralPath (Marker $n) -ErrorAction SilentlyContinue }
+    Say "will redo $($Redo -join ', '), then evaluate again"
+}
+
+if ($From -and -not $List) {
     $f = $Steps | Where-Object { $_.Name -eq $From }
     if (-not $f) { throw "no step named $From (run -List)" }
     $after = $false

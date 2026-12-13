@@ -1,6 +1,6 @@
 # Settings for the algae pilot runner on Dan's PC (AMDTRPC). pc_runbook\run_pc.ps1 copies this to
 # pilot_runner\pilot.toml the first time; edit pilot.toml after that, not this file.
-# Paths are the PC's real ones as of 2026-12-13. Lines still marked ADJUST wait on work in other threads.
+# Paths are the PC's real ones as of 2026-12-13.
 # Single quotes ('C:\like\this') keep Windows backslashes as they are.
 # Anything left out takes the default listed in src/pilot_runner/config.py.
 
@@ -65,26 +65,29 @@ bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{ou
 # Optional extra inputs for the eukaryote check. Each must write its result to {out}.
 # {query} is all candidate bins in one FASTA; {bins_dir} holds them one file per bin.
 # tiara = ['C:\envs\tiara\Scripts\tiara.exe', "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
-# ADJUST: the completeness scanner from the thread "Hook up the completeness scanner". Without it every bin is
-# "unscored" and every positive control fails its QC-tier and completeness checks.
-# markers = [ ...the ported bm-qc / bm-scg-m4 eukaryote scanner, writing marker<TAB>contig<TAB>start<TAB>end to {out}... ]
+# Completeness and duplication (euk_qc scan-markers, PR 17): the bm-scg-m4 scanner from [env] BM_BM_SCG_M4 over
+# the BUSCO odb12 lineage sets already on D:. Not eukaryota_odb12: the solver bins with it. Without this every bin
+# is "unscored" and every control fails. pyhmmer in the solver's .venv confirms hits (run_pc.ps1 step pydeps).
+markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "--out", "{out}", "--threads", "{threads}",
+           "--lineage", 'D:\Algae_Data\busco\x_chlorophyta\chlorophyta_odb12.2', 'D:\Algae_Data\busco\x_stramenopiles\stramenopiles_odb12.2']
 
 [qc]
 min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)
-diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'           # ADJUST: from the thread \"Build the quality-check protein database\"
-taxdump = 'D:\Algae_Data\db\taxdump'                     # nodes.dmp and names.dmp (same thread)
-organelle_subjects = ''
-marker_list = ''          # all marker ids of the set, when [commands] markers is used
+# These three come from one build: euk_qc\scripts\build_qc_db.ps1 (PR 19; run_pc.ps1 step qc-db)
+diamond_db = 'D:\Algae_Data\db\algae_ref.dmnd'
+taxdump = 'D:\Algae_Data\db\taxdump'
+organelle_subjects = 'D:\Algae_Data\db\organelle_subjects.tsv'
+markers_format = "busco"  # what euk_qc scan-markers writes
 euk_qc_config = ''        # optional params.json for euk_qc thresholds
 place_tiers = ["HQ", "MQ", "LQ", "unscored"]
 
 [host]
 # Host-genome screen before the eukaryote check (host_filter, see host_filter/README.md).
-# Sketch each host reference once:
-#   python -m host_filter build --fasta <genome.fna.gz> --name human --out 'D:\Algae_Data\db\host\human.hsk' --threads 24
 # Contigs of a job's bins that match one of its hosts are removed as host DNA. Leave
 # [host.sketches] empty to skip the screen (host DNA is then caught only by protein votes).
-default = ["human"]       # run_pc.ps1 step host-sketches builds human.hsk; the host thread adds the rest
+# host_filter\hosts\prepare_hosts.py (PR 15; run_pc.ps1 step host-sketches) rewrites the four [host] tables
+# below itself, with a .bak backup. Do not edit them by hand.
+default = ["human"]
 min_containment = 0.3     # share of a contig's sampled 21-mers in one host genome
 min_hits = 3              # these two override host_kmer_* in euk_qc_config
 
