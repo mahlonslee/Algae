@@ -34,7 +34,7 @@ The next job's reads are downloaded while the current job assembles (`fetch_ahea
 
 1. Copy `pilot.example.toml` to `pilot.toml` and fix the lines marked `ADJUST`: paths to sra-tools, `bm-graph.exe`, the solver's library and marker files, the DIAMOND database and taxonomy, and the marker references built with `python -m algae_markers build-ref`.
 2. Check the solver command in `[commands] bin` against the `windows-port` branch (`--algae` and `--no-uemb` are the flags from the solver plan).
-3. Optional but recommended for host-associated samples: sketch the host genomes once with `python -m host_filter build` (see `host_filter/README.md`) and list them under `[host]`. Every job is screened against `default` (for example human), plus the hosts listed for its habitat or for the job itself.
+3. Optional but recommended for host-associated samples: run `python "C:\LLM Projects\Algae_ID\host_filter\hosts\prepare_hosts.py" run --db "D:\Algae_Data\db\host" --config "C:\LLM Projects\Algae_ID\pilot_runner\pilot.toml" --threads 24` once. It downloads and sketches human plus the host genome of each coral, sponge, jellyfish, Paramecium and lichen run, and fills `[host]` (see `host_filter/hosts/README.md`). Every job is screened against `default` (for example human), plus the hosts listed for its habitat or for the job itself.
 4. Add Microsoft Defender exclusions for the scratch, data and database folders (plan section 6.4).
 5. Run the checks:
 
