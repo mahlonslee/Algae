@@ -15,7 +15,7 @@ from . import __version__
 from .core import NUCLEAR_KEEP, evaluate_bin
 from .params import Params
 from .readers import (read_busco_table, read_depth_table, read_fasta, read_generic_markers,
-                      read_id_list, read_rrna, read_tiara, write_fasta)
+                      read_host_screen, read_id_list, read_rrna, read_tiara, write_fasta)
 from .taxonomy import Taxonomy
 from .votes import DEFAULT_COLUMNS, build_votes, read_diamond, read_organelle_subjects
 
@@ -26,7 +26,8 @@ SUMMARY_COLUMNS = [
     "duplication_effective", "duplication_haplotig_like", "duplication_cross_taxon",
     "fragmented_pct", "strict_score", "markers_total", "completeness_before", "duplication_before",
     "chimera", "host_veto", "input_bp", "nuclear_bp", "nuclear_contigs", "eukaryote_fraction",
-    "nuclear_depth", "removed_prokaryote_bp", "removed_host_bp", "removed_foreign_eukaryote_bp",
+    "nuclear_depth", "removed_prokaryote_bp", "removed_host_bp", "removed_host_kmer_bp",
+    "removed_foreign_eukaryote_bp",
     "plastid_bp", "plastid_circular", "mitochondrion_bp", "mitochondrion_circular",
     "nuclear_rrna", "flags", "reasons",
 ]
@@ -94,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--depth", nargs="*", default=[], help="contig<tab>depth TSV(s); else read from headers")
     r.add_argument("--circular", nargs="*", default=[], help="file(s) listing circular contig ids")
     r.add_argument("--config", help="JSON file overriding parameters (see params.py)")
+    r.add_argument("--host-screen", nargs="*", default=[],
+                   help="host_filter screen TSV(s): contigs matching a host reference genome are host")
+    r.add_argument("--host-kmer-min-containment", type=float,
+                   help="share of a contig's sampled k-mers in one host genome to call it host (default 0.3)")
+    r.add_argument("--host-kmer-min-hits", type=int, help="and at least this many k-mers (default 3)")
     r.add_argument("--host-clades", nargs="*", help="override host clades (default Metazoa Embryophyta Fungi)")
     r.add_argument("--no-ploidy-aware", action="store_true", help="count haplotig-like duplicates as contamination")
     r.add_argument("--purge-foreign", action="store_true", help="move other-phylum eukaryote contigs out of failing bins")
@@ -144,6 +150,10 @@ def cmd_run(args) -> int:
     params = Params.from_json(args.config) if args.config else Params()
     if args.host_clades is not None:
         params.host_clades = list(args.host_clades)
+    if args.host_kmer_min_containment is not None:
+        params.host_kmer_min_containment = args.host_kmer_min_containment
+    if args.host_kmer_min_hits is not None:
+        params.host_kmer_min_hits = args.host_kmer_min_hits
     if args.no_ploidy_aware:
         params.ploidy_aware = False
     if args.purge_foreign:
@@ -159,6 +169,11 @@ def cmd_run(args) -> int:
     tiara = _merge(read_tiara, args.tiara)
     depths = _merge(read_depth_table, args.depth)
     rrna = _merge(read_rrna, args.rrna)
+    try:
+        host_screen = _merge(read_host_screen, args.host_screen)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     circular = set()
     for f in args.circular:
         circular |= read_id_list(f)
@@ -221,7 +236,7 @@ def cmd_run(args) -> int:
                          else read_generic_markers(mpath, marker_list))
         result = evaluate_bin(name, contigs, tiara=tiara, votes=votes, depths=depths,
                               circular_ids=circular, markers=table, marker_subset=subset,
-                              rrna=rrna, params=params)
+                              rrna=rrna, host_screen=host_screen, params=params)
         write_bin_outputs(out, result, not args.no_fasta)
         rows.append(result.summary)
         s = result.summary
@@ -238,14 +253,15 @@ def write_bin_outputs(out: Path, result, fasta: bool) -> None:
     name = result.name
     (out / f"{name}.qc.json").write_text(json.dumps(result.summary, indent=2, default=list), encoding="utf-8")
     with open(out / f"{name}.contigs.tsv", "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("contig\tlength\tdepth\tcircular\tcategory\treason\ttiara\tdiamond_loci\tlineage\n")
+        fh.write("contig\tlength\tdepth\tcircular\tcategory\treason\ttiara\tdiamond_loci\tlineage\thost_kmers\n")
         for k in result.calls:
             t = f"{k.tiara.first}/{k.tiara.second}" if k.tiara else ""
             loci = k.vote.n_loci if k.vote else 0
             lin = k.vote.lineage.as_string() if k.vote else ""
             depth = "" if k.depth is None else f"{k.depth:g}"
+            hk = f"{k.host_kmer.host}:{k.host_kmer.hits}/{k.host_kmer.sampled}" if k.host_kmer else ""
             fh.write(f"{k.contig.id}\t{k.contig.length}\t{depth}\t{int(k.contig.circular)}\t"
-                     f"{k.category}\t{k.reason}\t{t}\t{loci}\t{lin}\n")
+                     f"{k.category}\t{k.reason}\t{t}\t{loci}\t{lin}\t{hk}\n")
     if fasta:
         groups = {"nuclear": NUCLEAR_KEEP, "plastid": ("plastid",), "mitochondrion": ("mitochondrion",),
                   "removed": ("prokaryote", "host", "foreign_eukaryote", "short")}

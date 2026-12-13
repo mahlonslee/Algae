@@ -5,7 +5,7 @@ from pathlib import Path
 a = sys.argv[1:]
 assert a[0] == "run"
 bins, out = Path(a[a.index("--bins") + 1]), Path(a[a.index("--out") + 1])
-for flag in ("--diamond", "--taxdump", "--tiara"):
+for flag in ("--diamond", "--taxdump", "--tiara", "--host-screen"):
     if flag in a:
         assert Path(a[a.index(flag) + 1]).exists(), flag
 out.mkdir(parents=True, exist_ok=True)
