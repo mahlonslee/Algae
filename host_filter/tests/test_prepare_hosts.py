@@ -21,6 +21,7 @@ from host_filter.screen import screen  # noqa: E402
 from host_filter.sketch import Sketch  # noqa: E402
 
 SHORTLIST = ROOT / "research" / "pilot-shortlist" / "algae_pilot_shortlist.csv"
+HOST_SHORTLIST = ROOT / "research" / "host-shortlist" / "algae_host_shortlist.csv"
 EXAMPLE_TOML = ROOT / "pilot_runner" / "pilot.example.toml"
 PILOT_SRC = ROOT / "pilot_runner" / "src"
 
@@ -47,6 +48,17 @@ def test_every_pilot_run_has_a_decision():
         accs = {r["acc"] for r in csv.DictReader(fh)}
     pilot = {j for j, row in _job_rows().items() if row["source"] == "pilot"}
     assert pilot == accs
+
+
+def test_every_second_wave_run_has_a_decision():
+    if not HOST_SHORTLIST.exists():
+        pytest.skip("second-wave shortlist not in this checkout")
+    jobs = ph.load_jobs(ph.load_hosts())
+    assert ph.coverage(jobs, [HOST_SHORTLIST]) == []
+    with open(HOST_SHORTLIST, newline="", encoding="utf-8-sig") as fh:
+        accs = {r["acc"] for r in csv.DictReader(fh)}
+    wave2 = {j for j, row in _job_rows().items() if row["source"] == "host_wave2"}
+    assert wave2 == accs
 
 
 def _job_rows():

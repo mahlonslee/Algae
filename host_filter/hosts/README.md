@@ -5,7 +5,7 @@ Which host reference genomes the host-DNA screen uses for each pilot run, and on
 | File | What it is |
 |---|---|
 | `hosts.csv` | Every genome: short name, NCBI accession, assembly folder, download size, MD5, and why it was picked. `role` is `host` (sketched and screened against) or `check` (an algal symbiont used only to clean a host reference, see below) |
-| `job_hosts.csv` | One row per shortlist run: the hosts it is screened against on top of human, and the reason. Every one of the 111 pilot runs has a row, including the ones that get human only |
+| `job_hosts.csv` | One row per shortlist run: the hosts it is screened against on top of human, and the reason. Every one of the 111 pilot runs (`source` = `pilot`) and the 47 second-wave host-genome runs (`host_wave2`, from `research/host-shortlist/algae_host_shortlist.csv`) has a row, including the ones that get human only |
 | `prepare_hosts.py` | Download, symbiont check, sketch, `pilot.toml` |
 
 Accessions, sizes and MD5s were read from NCBI (Datasets API and the genomes FTP site) on 13 December 2026.
@@ -16,12 +16,12 @@ PowerShell or cmd, from anywhere; quote paths with spaces:
 
 ```
 cd "C:\LLM Projects\Algae_ID\host_filter\hosts"
-python prepare_hosts.py plan --shortlist "C:\LLM Projects\Algae_ID\research\pilot-shortlist\algae_pilot_shortlist.csv"
+python prepare_hosts.py plan --shortlist "C:\LLM Projects\Algae_ID\research\pilot-shortlist\algae_pilot_shortlist.csv" "C:\LLM Projects\Algae_ID\research\host-shortlist\algae_host_shortlist.csv"
 python prepare_hosts.py run --db "D:\Algae_Data\db\host" --config "C:\LLM Projects\Algae_ID\pilot_runner\pilot.toml" --threads 24
 ```
 
 - `plan` lists what will be downloaded and which runs use each host, and touches nothing.
-- `run` downloads about 2.2 GB from `ftp.ncbi.nlm.nih.gov` over HTTPS (no NCBI account, e-mail or API key needed), then sketches. Expect roughly half an hour after the download on 24 threads; most of it is human (3.1 Gb) and the three dinoflagellate genomes used for the symbiont check. Peak memory is about 4 GB.
+- `run` downloads about 2.9 GB from `ftp.ncbi.nlm.nih.gov` over HTTPS (no NCBI account, e-mail or API key needed), then sketches. Expect roughly half an hour after the download on 24 threads; most of it is human (3.1 Gb) and the three dinoflagellate genomes used for the symbiont check. Peak memory is about 4 GB.
 - It is safe to stop (Ctrl+C, Wi-Fi drop, restart) and run the same command again: downloads resume where they stopped, every file is checked against its MD5, and finished sketches are skipped. A host that fails is reported at the end and the others carry on.
 - Start the pilot only once `plan` shows every host as `sketched`. A job whose host is not sketched yet is screened against human only.
 - `--only human acropora_millepora` prepares just those hosts. `config` rewrites the `pilot.toml` tables from whatever sketches are present, without downloading.
@@ -75,6 +75,36 @@ Jobs are matched by name, so `by_job` is used rather than `by_habitat`: the `sym
 | SRR10694906, SRR10694917, SRR5052276, SRR24739291 | Coral-reef seawater | none | Water, not host tissue |
 | The other 92 runs | Free-living samples and the 4 positive controls | none | |
 
+### Second wave (host-genome shortlist, 47 runs)
+
+The rule is the same: a host sketch is added when there is a genome of the same species, or of the same genus where the genus is a tight group. Otherwise the run gets human only and its host DNA is left to the protein votes, because the k-mer screen finds only very close relatives (about 95% identity or more).
+
+| Runs | Sample | Hosts besides human |
+|---|---|---|
+| SRR10571409, SRR10571413 | *Acropora millepora* | `acropora_millepora` |
+| SRR11177409 (strain DK2), SRR10803125 (DK1) | *Paramecium bursaria* | `paramecium_bursaria_186b`, `_dd1`, `_dk2` (GCA_043974975.1, the DK2 genome) |
+| SRR40544581, and *P. tritobursaria* SRR40544408, SRR40544417 | *Paramecium* | `paramecium_bursaria_186b`, `_dd1` (no *P. tritobursaria* genome) |
+| SRR29319683 | Lichen *Lepraria finkii* | `lepraria_finkii` (GCA_042464665.1) |
+| SRR14722228, SRR13685159 | Lichen *Icmadophila ericetorum* | `icmadophila_ericetorum` (GCA_022814295.1) |
+| SRR2387885 | Lichen *Lasallia pustulata* | `lasallia_pustulata` (GCA_053477785.1), checked against *Trebouxia* and *Myrmecia* |
+| SRR14722188 | Lichen *Xylographa vitiligo* | `xylographa_vitiligo` (GCA_022813765.1) |
+| ERR12033602, ERR12033606 | Lichen *Stereocaulon vesuvianum* | `stereocaulon_virgatum` (GCA_042464655.1, same genus) |
+| SRR25885163, SRR11456921 (*P. evansiana*), SRR11456915 (*P. aphthosa*) | Lichens, *Peltigera* | `peltigera_leucophlebia` |
+| ERR15764299 | Sponge *Hexadella* sp. | `hexadella_sp` (GCA_977009195.1, the same specimen) |
+| SRR15711138 | Sponge metagenome of *Halichondria panicea* (biosample host) | `halichondria_panicea` (GCA_963675165.1) |
+| ERR16728429 | Glass sponge *Asconema foliatum* | `asconema_megaatrialia` (GCA_965113215.1, same genus) |
+| ERR13306325, ERR13308855 | Moss metagenomes on *Polytrichum piliferum* | `polytrichum_piliferum` (GCA_975525945.1) |
+| SRR18184108 | Moss *Sphagnum fallax* | `sphagnum_fallax` (GCA_021442195.1) |
+| SRR7548999, SRR7548973, SRR31677312 | Duckweed *Spirodela polyrhiza* | `spirodela_polyrhiza` (GCA_060665495.1) |
+| SRR27840059 | Duckweed *Lemna* sp. | `lemna_minuta` (GCA_024174645.1, the only *Lemna* genome) |
+| SRR1692423 | Seagrass *Zostera marina* | `zostera_marina` (GCA_059996175.1) |
+| SRR10443735, DRR747072 | Soft corals *Anthelia glauca* (Xeniidae), *Hanabira yukibana* (Clavulariidae) | none: no genome in the genus |
+| SRR22046647, SRR41376827, SRR15145661 | Sponges *Eurypon* sp., *Haliclona* sp., *Haliclona oculata* | none: no genome in the family (*Eurypon*), and *Haliclona* is polyphyletic with no genome of these species |
+| SRR26398973, SRR25319307, SRR25319289, ERR4180008 | Moss *Arvernella*, liverworts *Lophocolea* and *Peltolepis*, water plant *Cabomba* | none: no genome in the genus |
+| SRR36073021, SRR36073003 and the 8 coral-reef metagenomes | Seawater, or benthic reef biofilm for the two Gulf of Maine runs (per the biosamples) | none |
+
+The moss, duckweed and lichen references are checked against the algae those samples carry (Coccomyxa, Chlorella and Micractinium), as are the Paramecium strains.
+
 Human is T2T-CHM13v2.0 (GCF_009914755.1), the complete human genome, screened in every job.
 
 ## The symbiont check
@@ -83,9 +113,12 @@ A host reference assembled from whole animals or lichen thalli can contain conti
 
 | Host | Check genomes |
 |---|---|
-| Paramecium bursaria (both strains) | Chlorella variabilis NC64A, Micractinium conductrix |
+| Paramecium bursaria (all three strains) | Chlorella variabilis NC64A, Micractinium conductrix |
 | Acropora millepora, Cassiopea andromeda | Breviolum minutum Mf 1.05b (the "Symbiodinium sp. Mf1.05b" the shortlist found in these runs), Symbiodinium microadriaticum, Cladocopium goreaui |
-| Peltigera leucophlebia, Solorina crocea | Coccomyxa subellipsoidea C-169, the lichen phycobiont Coccomyxa SAG 216-7, Coccomyxa viridis |
+| Peltigera leucophlebia, Solorina crocea, Lepraria finkii, Icmadophila ericetorum, Xylographa vitiligo, Stereocaulon virgatum | Coccomyxa subellipsoidea C-169, the lichen phycobiont Coccomyxa SAG 216-7, Coccomyxa viridis |
+| Lasallia pustulata | Trebouxia lynnae, Myrmecia bisecta |
+| Polytrichum piliferum, Sphagnum fallax | the three Coccomyxa |
+| Spirodela polyrhiza, Lemna minuta | Chlorella variabilis, Micractinium conductrix |
 
 What it can and cannot catch: a contaminating contig is found only if it is within about 95% identity of one of the check genomes. Algal contamination from a strain far from all of them stays in the host sketch, and if the sample carries that same strain, the screen would remove the sample's alga there. That is why the check genomes include the exact symbiont strain the shortlist found in the cnidarian runs, and lichen-derived Coccomyxa. Two signs show it on the first real runs: a `host_reference_conflict` flag from `euk_qc`, or an algal bin with a large `removed_host_kmer_bp`. Then add the bin's contigs that matched (column `host` in `host_screen.tsv`) to `<host>.exclude.txt` and run `prepare_hosts.py run` again. The sketch is rebuilt because its exclude list changed. Note that a re-run of the check rewrites the exclude list, so for a lasting fix add a closer check genome to `hosts.csv`.
 
