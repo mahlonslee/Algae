@@ -125,7 +125,7 @@ def test_ena_files(pilot):
     assert d["geographic location (latitude)"] == "44.7986"
     assert d["geographic location (longitude)"] == "-110.7207"
     assert d["scientific_name"] == "uncultured Chlorella sp."
-    assert d["assembly quality"].startswith("High-quality draft eukaryotic MAG")
+    assert d["assembly quality"].startswith("Multiple fragments")
     assert d["sample derived from"] == "SAMN1000001"
     checks = read_tsv(res.out / "checks.tsv")
     assert any(c["check"] == "organelle_fragments_left_out" and c["isolate"] == iso for c in checks)
@@ -324,21 +324,21 @@ def test_solver_circ_suffix_is_a_closed_circle(pilot):
     assert len(pt) == 1 and "[topology=circular]" in pt[0]
 
 
-def test_hq_assembly_quality_is_eukaryotic(pilot):
-    """MS-2: the ENA text states the euk_qc HQ basis, not the bacterial MIMAG rRNA/tRNA wording."""
+def test_assembly_quality_is_a_checklist_value(pilot):
+    """ERC000047 'assembly quality' takes fixed values only: HQ and MQ MAGs get the checklist texts verbatim."""
+    from mag_submit.build import HQ_TEXT, MQ_TEXT
     pilot.run("SRR7000002")
     pilot.add_bin("SRR7000002", "bin.1", pilot.genome("A"), completeness="95.5", contamination="1.2")
     pilot.add_bin("SRR7000002", "bin.2", pilot.genome("C"), rrna="")
     res = run_build(pilot.write())
-    sheet = (res.out / "ena" / "samples_ERC000047.tsv").read_text().splitlines()
+    sheet = (res.out / "ena" / "samples_ERC000047.tsv").read_text(encoding="utf-8").splitlines()
     cols = sheet[2].split("\t")
-    d = {x["sample_alias"]: x["assembly quality"] for x in (dict(zip(cols, l.split("\t"))) for l in sheet[4:])}
-    iso = {m.bin: m.isolate for m in res.mags}
-    q1, q2 = d[iso["bin.1"]], d[iso["bin.2"]]
-    for q in (q1, q2):
-        assert "23S" not in q and "tRNA" not in q and "eukaryotic" in q
-    assert "95.5% complete" in q1 and "1.2% contamination" in q1 and "18S, 28S" in q1
-    assert "no nuclear rRNA gene found" in q2
+    d = {x["sample_alias"]: x for x in (dict(zip(cols, l.split("\t"))) for l in sheet[4:])}
+    assert d, "no ENA samples written"
+    for iso, row in d.items():
+        assert row["assembly quality"] in (HQ_TEXT, MQ_TEXT), (iso, row["assembly quality"])
+    assert HQ_TEXT == ("Multiple fragments where gaps span repetitive regions. Presence of the 23S, 16S, and 5S "
+                       "rRNA genes and at least 18 tRNAs")
 
 
 def test_cli_paths_relative_to_current_folder(pilot, tmp_path, monkeypatch):
