@@ -36,4 +36,9 @@ refs = c.get("place", {}).get("refs", "")
 for m in ("18S", "16S_plastid", "rbcL"):
     if not os.path.exists(os.path.join(refs, m, "meta.json")):
         miss.append(f"[place] refs: {os.path.join(refs, m)} is not built (steps pr2-refs, rbcl-*)")
+ani = c.get("ani", {}).get("db", "")
+if not ani:
+    miss.append("[ani] db is not set (step genome-ani sets it)")
+elif not os.path.exists(os.path.join(ani, "index.json")):
+    miss.append(f"[ani] db = {ani} has no index yet (step genome-ani)")
 print("\n".join(miss) if miss else "OK")

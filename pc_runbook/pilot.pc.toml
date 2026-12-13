@@ -11,6 +11,7 @@ data = 'D:\Algae_Data\pilot'            # hard disk: .sra cache, results, state,
 euk_qc_src = 'C:\LLM Projects\Algae_ID\Algae\euk_qc\src'
 markers_src = 'C:\LLM Projects\Algae_ID\Algae\marker_placement\src'
 host_filter_src = 'C:\LLM Projects\Algae_ID\Algae\host_filter\src'
+genome_ani_src = 'C:\LLM Projects\Algae_ID\Algae\genome_ani\src'
 
 [run]
 cap_gbp = 10              # read cap per job; plan section 7 risk 2: lower to 6-8 if phase 0 says so
@@ -107,6 +108,14 @@ human = 'D:\Algae_Data\db\host\human.hsk'
 refs = 'D:\Algae_Data\db\marker_refs'                    # run_pc.ps1 steps pr2-refs and rbcl-*
 tool_dir = 'C:\bio\bin'                                  # blastn, makeblastdb, FastTree.exe; MAFFT is on PATH
 tree = "fasttree"
+
+[ani]
+# Genome-level novelty check (genome_ani, PR 20): each checked bin against the published algal genomes;
+# the same species at 95% ANI over 25% of the bin. run_pc.ps1 step genome-ani builds the database.
+db = 'D:\Algae_Data\db\genome_ani'
+tiers = ["HQ", "MQ", "LQ"]
+min_ani = 95.0
+min_af = 25.0
 
 [report]
 # The results report (python -m pilot_runner report) is refreshed after every job.
