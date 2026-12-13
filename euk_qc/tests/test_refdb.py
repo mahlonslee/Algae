@@ -153,7 +153,8 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
     assert not any(k.startswith("EP00003") for k in tmap)  # Metazoa left to RefSeq
     assert all(tmap[k] == 227086 for k in truth["eukprot"]["EP00002"])
     assert all(tmap[k] == 3041 for k in truth["eukprot"]["EP00004"])   # genus unknown -> Chlorophyta
-    assert build["eukprot"]["data_sets_used"] == 2
+    assert all(tmap[k] == 999011 for k in truth["eukprot"]["EP00005"])  # not the cnidarian homonym
+    assert build["eukprot"]["data_sets_used"] == 3
 
     osub = (out / "organelle_subjects.tsv").read_text().splitlines()
     kinds = dict(l.split("\t") for l in osub if not l.startswith("#"))
@@ -185,3 +186,38 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
 
     # a rerun finds the database and does nothing
     assert main(_args(mirror, out, "--diamond", DIAMOND)) == 0
+
+
+def test_organism_of_handles_brackets_in_names():
+    assert refdb.organism_of("XP_1.1 protein [Chlamydomonas reinhardtii]") == "Chlamydomonas reinhardtii"
+    assert refdb.organism_of("YP_1.1 ycf1 (chloroplast) [[Candida] glabrata]") == "[Candida] glabrata"
+    assert refdb.organism_of("YP_1.1 no organism") is None
+
+
+def test_download_keeps_a_whole_part_on_416(mirror, tmp_path):
+    src = mirror["root"] / "eukprot" / "proteins.tgz"
+    data = src.read_bytes()
+    (tmp_path / "p.tgz.part").write_bytes(data)        # complete, but never renamed
+    refdb.download(f"{mirror['url']}/eukprot/proteins.tgz", tmp_path / "p.tgz", expect_size=len(data))
+    assert (tmp_path / "p.tgz").read_bytes() == data
+
+
+def test_stale_taxdump_md5_is_refetched(mirror, tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "taxdump.tar.gz.md5").write_text("0" * 32 + "  taxdump.tar.gz\n")    # from an older day
+    refdb.fetch_taxdump(mirror["url"], cache, tmp_path / "out")
+    assert (tmp_path / "out" / "taxdump" / "names.dmp").exists()
+
+
+@pytest.mark.skipif(not DIAMOND, reason="needs a diamond binary (PATH or DIAMOND=...)")
+def test_failed_download_stops_before_makedb(mirror, tmp_path, monkeypatch):
+    real = refdb.Assembly.protein_url
+    monkeypatch.setattr(refdb.Assembly, "protein_url",
+                        lambda self, base: real(self, base) + ("x" if self.taxid == 1148 else ""))
+    out = tmp_path / "db"
+    assert main(_args(mirror, out, "--diamond", DIAMOND, "--no-eukprot")) == 3
+    assert not (out / "algae_ref.dmnd").exists()
+    assert main(_args(mirror, out, "--diamond", DIAMOND, "--no-eukprot", "--allow-missing")) == 0
+    build = json.loads((out / "algae_ref.build.json").read_text())
+    assert build["missing_assemblies"] == ["GCF_000009725.1"] and build["self_test"] == "ok"

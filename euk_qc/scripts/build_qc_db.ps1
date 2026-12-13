@@ -32,6 +32,9 @@ param(
     [string[]]$ExtraArgs = @()
 )
 $ErrorActionPreference = 'Stop'
+# PowerShell 5.1 quotes a native argument that ends in '\' badly when it has a space
+$DbDir = $DbDir.TrimEnd('\', '/')
+if ($Cache) { $Cache = $Cache.TrimEnd('\', '/') }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $src = Join-Path (Join-Path $repo 'euk_qc') 'src'
@@ -45,7 +48,7 @@ if ($Threads -le 0) {
 $cmdArgs = @('-m', 'euk_qc', 'build-db', '--out', $DbDir, '--threads', "$Threads", '--jobs', "$Jobs")
 if (-not $PlanOnly) {
     if (-not (Get-Command $Diamond -ErrorAction SilentlyContinue)) {
-        Write-Error "DIAMOND not found at '$Diamond'. Install it first (official Windows build) or pass -Diamond."
+        [Console]::Error.WriteLine("DIAMOND not found at '$Diamond'. Install it first (official Windows build) or pass -Diamond.")
         exit 2
     }
     $cmdArgs += @('--diamond', $Diamond)
@@ -58,8 +61,16 @@ if ($MaxAssemblies -gt 0) { $cmdArgs += @('--max-assemblies', "$MaxAssemblies") 
 $cmdArgs += $ExtraArgs
 
 Write-Host "> $Python $($cmdArgs -join ' ')"
+# DIAMOND writes progress to stderr; under 'Stop', PowerShell 5.1 turns that into a
+# terminating error when output is redirected (*> build.log), so relax it for the run
+$ErrorActionPreference = 'Continue'
 & $Python @cmdArgs
 $code = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($code -eq 3) {
+    Write-Host 'Some genome downloads failed. Run the same command again to retry them (add --allow-missing to build without them).'
+    exit 3
+}
 if ($code -ne 0) {
     Write-Host "build-db stopped with exit code $code. Fix the cause shown above and run the same command again; it resumes."
     exit $code

@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import gzip
+import http.client
 import json
 import os
 import re
@@ -42,6 +43,7 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -91,17 +93,46 @@ def _open(url: str, start: int = 0, timeout: float = 120):
 
 
 def download(url: str, dest: Path, retries: int = 6, expect_size: int | None = None,
-             check_gzip: bool = False) -> Path:
-    """Fetch url to dest, resuming a partial dest.part. Skips a finished dest."""
+             check_gzip: bool = False, resume: bool = True) -> Path:
+    """Fetch url to dest, resuming a partial dest.part. Skips a finished dest.
+    resume=False for small files that change daily (taxdump, assembly summary),
+    so a resume never splices two versions together."""
     dest = Path(dest)
     if dest.exists():
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
+    if not resume:
+        part.unlink(missing_ok=True)
+    err: BaseException | None = None
+
+    def finish() -> Path:
+        size = part.stat().st_size
+        if expect_size is not None and size != expect_size:
+            part.unlink()
+            raise OSError(f"{dest.name}: {size} bytes, expected {expect_size}")
+        if check_gzip:
+            _check_gzip(part)
+        os.replace(part, dest)
+        return dest
+
     for attempt in range(retries):
-        have = part.stat().st_size if part.exists() else 0
+        have = part.stat().st_size if (resume and part.exists()) else 0
         try:
-            with _open(url, have) as resp:
+            try:
+                resp = _open(url, have)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 416 or not part.exists():
+                    raise
+                # nothing left to fetch: the part may already be whole (a crash or a locked
+                # rename after the last byte); keep it when the server's size agrees
+                cr = exc.headers.get("Content-Range", "") if exc.headers else ""
+                total = int(cr.rsplit("/", 1)[1]) if re.fullmatch(r"bytes \*/\d+", cr.strip()) else expect_size
+                if total is not None and part.stat().st_size == total:
+                    return finish()
+                part.unlink()
+                raise OSError("server refused the resume range; starting again") from exc
+            with resp:
                 status = getattr(resp, "status", 200)
                 if have and status != 206:
                     have = 0                       # server ignored the range: start again
@@ -112,27 +143,47 @@ def download(url: str, dest: Path, retries: int = 6, expect_size: int | None = N
             size = part.stat().st_size
             if total is not None and size < total:
                 raise OSError(f"short read {size} of {total} bytes")
-            if expect_size is not None and size != expect_size:
-                raise OSError(f"{dest.name}: {size} bytes, expected {expect_size}")
-            if check_gzip:
-                _check_gzip(part)
-            os.replace(part, dest)
-            return dest
+            return finish()
         except urllib.error.HTTPError as exc:
-            if exc.code == 416 and part.exists():          # already complete or bad range
-                part.unlink()
-                continue
             if exc.code in (403, 404, 410):
                 raise
             err = exc
-        except (OSError, EOFError, gzip.BadGzipFile) as exc:
+        except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+            err = exc                               # corrupt download: fetch it whole again
+            part.unlink(missing_ok=True)
+        except (OSError, http.client.HTTPException) as exc:
             err = exc
-            if isinstance(exc, (EOFError, gzip.BadGzipFile)) or "expected" in str(exc):
-                part.unlink(missing_ok=True)
+        if attempt + 1 < retries:
+            wait = min(300, 5 * 2 ** attempt)
+            log(f"  retry {attempt + 1}/{retries - 1} for {url} in {wait}s ({err})")
+            time.sleep(wait)
+    raise OSError(f"could not download {url}: {err}")
+
+
+def _retry(fn, what: str, retries: int = 6):
+    for attempt in range(retries):
+        try:
+            return fn()
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 404, 410) or attempt + 1 == retries:
+                raise
+            err = exc
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt + 1 == retries:
+                raise
+            err = exc
         wait = min(300, 5 * 2 ** attempt)
-        log(f"  retry {attempt + 1}/{retries} for {url} in {wait}s ({err})")
+        log(f"  retry {attempt + 1}/{retries - 1} for {what} in {wait}s ({err})")
         time.sleep(wait)
-    raise OSError(f"could not download {url}")
+
+
+def _md5(path: Path) -> str:
+    import hashlib
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 22), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _check_gzip(path: Path) -> None:
@@ -143,8 +194,10 @@ def _check_gzip(path: Path) -> None:
 
 def list_dir(url: str, pattern: str) -> list[str]:
     """File names in an NCBI FTP-over-HTTPS directory listing matching pattern."""
-    with _open(url.rstrip("/") + "/") as resp:
-        html = resp.read().decode("utf-8", "replace")
+    def get():
+        with _open(url.rstrip("/") + "/") as resp:
+            return resp.read().decode("utf-8", "replace")
+    html = _retry(get, url)
     rx = re.compile(pattern)
     names = {m for m in re.findall(r'href="([^"/?]+)"', html) if rx.fullmatch(m)}
     return sorted(names, key=lambda n: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", n)])
@@ -217,7 +270,9 @@ class Taxdump:
                         out.setdefault(key, []).append((int(p[0]), cls == "scientific name"))
         return out
 
-    def pick(self, cands: list[tuple[int, bool]], under: int = EUKARYOTA) -> int | None:
+    def pick(self, cands: list[tuple[int, bool]], under: int = EUKARYOTA, avoid=()) -> int | None:
+        if avoid:
+            cands = [c for c in cands if not set(self.path(c[0])).intersection(avoid)]
         if not cands:
             return None
         cands = sorted(set(cands), key=lambda c: (under not in self.path(c[0]), not c[1], c[0]))
@@ -229,20 +284,23 @@ def fetch_taxdump(base: str, cache: Path, out: Path) -> Path:
     if all((folder / f).exists() for f in ("nodes.dmp", "names.dmp")):
         log(f"taxdump: using {folder}")
         return folder
-    tgz = download(f"{base}/pub/taxonomy/taxdump.tar.gz", cache / "taxdump.tar.gz")
-    try:
-        md5_file = download(f"{base}/pub/taxonomy/taxdump.tar.gz.md5", cache / "taxdump.tar.gz.md5")
-        want = md5_file.read_text().split()[0].lower()
-        import hashlib
-        h = hashlib.md5()
-        with open(tgz, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 22), b""):
-                h.update(chunk)
-        if h.hexdigest() != want:
-            tgz.unlink()
-            raise OSError("taxdump.tar.gz failed its MD5 check; deleted it, run again")
-    except urllib.error.HTTPError:
-        log("taxdump: no .md5 next to it, skipping the checksum")
+    tgz, md5 = cache / "taxdump.tar.gz", cache / "taxdump.tar.gz.md5"
+    for attempt in range(3):
+        # NCBI rewrites taxdump often: fetch the checksum fresh and the archive whole, as a pair
+        md5.unlink(missing_ok=True)
+        try:
+            download(f"{base}/pub/taxonomy/taxdump.tar.gz.md5", md5, resume=False)
+            want = md5.read_text().split()[0].lower()
+        except urllib.error.HTTPError:
+            want = None
+            log("taxdump: no .md5 next to it, skipping the checksum")
+        download(f"{base}/pub/taxonomy/taxdump.tar.gz", tgz, resume=False)
+        if want is None or _md5(tgz) == want:
+            break
+        tgz.unlink()
+        log("taxdump: MD5 mismatch (NCBI may have replaced it mid-download); fetching again")
+    else:
+        raise SystemExit("taxdump.tar.gz failed its MD5 check three times")
     tmp = out / "taxdump.tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     with tarfile.open(tgz, "r:gz") as tar:
@@ -347,7 +405,7 @@ def select_assemblies(assemblies: list[Assembly], tax: Taxdump, rules: list[dict
                 continue
             if a.proteins == 0 and not pset.intersection((10239,)):
                 break                      # a RefSeq assembly with no annotation (viruses report 0 oddly)
-            g = tax.ancestor_at(path, rule["per"]) or a.species_taxid
+            g = tax.ancestor_at(path, rule["per"]) or next(n for n in path if n in rule["clades"])
             a.rule, a.group = rule["name"], g
             groups.setdefault((rule["name"], g), []).append(a)
             break
@@ -358,7 +416,6 @@ def select_assemblies(assemblies: list[Assembly], tax: Taxdump, rules: list[dict
 
 # --------------------------------------------------------------------------- FASTA writing
 
-_ORG = re.compile(r"\[([^\[\]]+)\]\s*$")
 
 
 def read_faa(fh):
@@ -377,8 +434,21 @@ def read_faa(fh):
 
 
 def organism_of(header: str) -> str | None:
-    m = _ORG.search(header)
-    return m.group(1).strip() if m else None
+    """The last balanced [...] at the end of a RefSeq header, so names that
+    hold brackets themselves ('[[Candida] glabrata]') come out whole."""
+    h = header.rstrip()
+    if not h.endswith("]"):
+        return None
+    depth = 0
+    for i in range(len(h) - 1, -1, -1):
+        if h[i] == "]":
+            depth += 1
+        elif h[i] == "[":
+            depth -= 1
+            if depth == 0:
+                name = h[i + 1:-1].strip()
+                return name or None
+    return None
 
 
 def _clean(seq: str) -> str:
@@ -391,8 +461,8 @@ def _accession(seqid: str) -> str:
 
 class Writer:
     def __init__(self, faa: Path, taxonmap: Path):
-        self.faa = gzip.open(faa, "wt", encoding="ascii", compresslevel=1, newline="\n")
-        self.map = gzip.open(taxonmap, "wt", encoding="ascii", compresslevel=1, newline="\n")
+        self.faa = gzip.open(faa, "wt", encoding="ascii", errors="replace", compresslevel=1, newline="\n")
+        self.map = gzip.open(taxonmap, "wt", encoding="ascii", errors="replace", compresslevel=1, newline="\n")
         self.map.write("accession\taccession.version\ttaxid\tgi\n")
         self.seen: set[str] = set()
         self.n = 0
@@ -416,8 +486,8 @@ class Writer:
         self.map.close()
 
 
-def _safe_id(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.:-]", "_", text)[:60]
+def _safe_id(text: str, maxlen: int = 60) -> str:
+    return re.sub(r"[^A-Za-z0-9_.:-]", "_", text)[:maxlen]
 
 
 # --------------------------------------------------------------------------- EukProt
@@ -425,7 +495,10 @@ def _safe_id(text: str) -> str:
 def read_eukprot_metadata(path: Path) -> list[dict]:
     with open(path, encoding="utf-8", errors="replace") as fh:
         lines = [l.rstrip("\r\n") for l in fh if l.strip()]
-    header = lines[0].split("\t")
+    header = [h.strip().lstrip("\ufeff") for h in lines[0].split("\t")] if lines else []
+    if "EukProt_ID" not in header:
+        path.unlink()
+        raise SystemExit(f"EukProt metadata has no EukProt_ID column (got {header[:3]}); deleted it, run again")
     return [dict(zip(header, l.split("\t"))) for l in lines[1:]]
 
 
@@ -479,6 +552,7 @@ class Build:
     plan_only: bool = False
     keep_fasta: bool = False
     clean: bool = False
+    allow_missing: bool = False
     summary_name: str = "assembly_summary_refseq.txt"
 
     def run(self) -> int:
@@ -493,7 +567,7 @@ class Build:
         tax = Taxdump(taxfolder)
 
         summary = download(f"{self.base}/genomes/ASSEMBLY_REPORTS/{self.summary_name}",
-                           self.cache / self.summary_name)
+                           self.cache / self.summary_name, resume=False)
         assemblies = read_assembly_summary(summary)
         groups = select_assemblies(assemblies, tax, self.rules)
         picks = [c[0] for c in groups.values()]
@@ -505,7 +579,12 @@ class Build:
             return 0
 
         # downloads ------------------------------------------------------------------
-        got = self._download_assemblies(picks, groups)
+        got, missing = self._download_assemblies(picks, groups)
+        if missing and not self.allow_missing:
+            log(f"stopping before the database is built: {len(missing)} assemblies could not be downloaded "
+                f"({', '.join(missing[:10])}{'...' if len(missing) > 10 else ''}). Run the same command again "
+                f"to retry them, or add --allow-missing to build without them.")
+            return 3
         organelle_files = self._download_organelles() if self.organelles else {}
         eukprot = self._download_eukprot() if self.eukprot else None
 
@@ -513,7 +592,15 @@ class Build:
         faa = self.cache / f"{self.name}.faa.gz"
         tmap = self.cache / f"{self.name}.taxonmap.tsv.gz"
         osub = self.out / "organelle_subjects.tsv"
-        stats = self._combine(tax, got, organelle_files, eukprot, faa, tmap, osub)
+        marker = self.cache / f"{self.name}.combine.json"
+        if marker.exists() and faa.exists() and tmap.exists() and osub.exists():
+            stats = json.loads(marker.read_text(encoding="utf-8"))
+            log(f"combine: already done ({stats['proteins']:,} proteins), reusing {faa}")
+        else:
+            marker.unlink(missing_ok=True)
+            stats = self._combine(tax, got, organelle_files, eukprot, faa, tmap, osub)
+            stats["missing_assemblies"] = missing
+            marker.write_text(json.dumps(stats, indent=2), encoding="utf-8")
 
         # makedb -------------------------------------------------------------------------
         tmp_db = self.out / f"{self.name}.tmp"
@@ -525,19 +612,23 @@ class Build:
         if res.returncode != 0:
             log(f"diamond makedb failed with exit code {res.returncode}")
             return res.returncode
-        os.replace(self.out / f"{self.name}.tmp.dmnd", dmnd)
-        stats["dmnd_gb"] = round(dmnd.stat().st_size / 1e9, 2)
-        stats["self_test"] = self._self_test(dmnd, faa)
+        tmp_dmnd = self.out / f"{self.name}.tmp.dmnd"
+        stats["dmnd_gb"] = round(tmp_dmnd.stat().st_size / 1e9, 2)
+        stats["self_test"] = self._self_test(tmp_dmnd, faa, stats["proteins"])
         stats["diamond_version"] = _diamond_version(self.diamond)
         stats["built"] = time.strftime("%Y-%m-%d %H:%M:%S")
         (self.out / f"{self.name}.build.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
-        log(f"done: {dmnd} ({stats['dmnd_gb']} GB, {stats['proteins']:,} proteins); "
-            f"self-test {stats['self_test']}")
+        if stats["self_test"] != "ok":
+            log(f"self-test {stats['self_test']}: the database was left as {tmp_dmnd} and is NOT ready. "
+                f"Check the DIAMOND version and the taxon map, then run again.")
+            return 1
+        os.replace(tmp_dmnd, dmnd)
+        log(f"done: {dmnd} ({stats['dmnd_gb']} GB, {stats['proteins']:,} proteins); self-test ok")
         if not self.keep_fasta:
             faa.unlink(missing_ok=True)
         if self.clean:
             shutil.rmtree(self.cache, ignore_errors=True)
-        return 0 if stats["self_test"] == "ok" else 1
+        return 0
 
     # ----------------------------------------------------------------------------------
     def _write_plan(self, picks, groups):
@@ -562,7 +653,7 @@ class Build:
             f"overlap is dropped) up to ~{total / 1e9 + extra:.0f} GB. The .dmnd is about the same size. "
             f"List: {plan}")
 
-    def _download_assemblies(self, picks, groups) -> list[tuple[Assembly, Path]]:
+    def _download_assemblies(self, picks, groups) -> tuple[list[tuple[Assembly, Path]], list[str]]:
         folder = self.cache / "refseq"
         got, failed = [], []
 
@@ -594,13 +685,8 @@ class Build:
                     got.append((a, path))
                 if i % 100 == 0 or i == len(picks):
                     log(f"download: {i}/{len(picks)} done")
-        if failed:
-            log(f"download: {len(failed)} groups have no file ({', '.join(failed[:10])}"
-                f"{'...' if len(failed) > 10 else ''}); run again to retry them")
-            if len(failed) > max(5, len(picks) // 50):
-                raise SystemExit("too many downloads failed; check the network and run again")
         got.sort(key=lambda x: x[0].accession)
-        return got
+        return got, sorted(failed)
 
     def _download_organelles(self) -> dict[str, list[Path]]:
         out = {}
@@ -642,9 +728,9 @@ class Build:
         log(f"combine: resolving {len(wanted):,} organism names against names.dmp")
         cands = tax.names_to_taxids(wanted)
 
-        def name_taxid(names) -> int | None:
+        def name_taxid(names, avoid=()) -> int | None:
             for n in names:
-                t = tax.pick(cands.get(n.lower(), []))
+                t = tax.pick(cands.get(n.lower(), []), avoid=avoid)
                 if t:
                     return t
             return None
@@ -667,7 +753,7 @@ class Build:
             with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
                 for head, seq in read_faa(fh):
                     w.add(head.split()[0], seq, a.taxid)
-            refseq_species.add(a.species_taxid)
+            refseq_species.add(next((n for n in tax.path(a.taxid) if tax.rank.get(n) == "species"), a.taxid))
             stats["by_source"][a.rule] = stats["by_source"].get(a.rule, 0) + (w.n - n0)
         log(f"combine: {w.n:,} proteins from {len(got)} RefSeq assemblies")
 
@@ -707,7 +793,9 @@ class Build:
             if not self.eukprot_all and eukprot_skipped(r):
                 info[eid] = None
                 continue
-            t = name_taxid(eukprot_name_candidates(r)) or EUKARYOTA
+            # a protist named like an animal, fungal or plant genus must not take that taxid
+            avoid = () if self.eukprot_all else (METAZOA, FUNGI, EMBRYOPHYTA)
+            t = name_taxid(eukprot_name_candidates(r), avoid) or EUKARYOTA
             sp = next((n for n in tax.path(t) if tax.rank.get(n) == "species"), None)
             if not self.eukprot_all and sp is not None and sp in refseq_species:
                 info[eid] = None
@@ -732,27 +820,28 @@ class Build:
                 fh = (line.decode("utf-8", "replace") for line in raw)
                 for i, (head, seq) in enumerate(read_faa(fh)):
                     sid = head.split()[0] if head.split() else ""
-                    if not sid.startswith(eid):
-                        sid = f"{eid}_{_safe_id(sid) or i}"
+                    sid = _safe_id(sid, 200) if sid.startswith(eid) else f"{eid}_{_safe_id(sid) or i}"
                     w.add(sid, seq, taxid)
                 st["data_sets_used"] += 1
         st["proteins"] = w.n - n0
+        if not st["data_sets_used"]:
+            raise SystemExit("EukProt: no protein data set was read from the archive; check "
+                             f"{tgz} and the metadata file, or use --no-eukprot")
         log(f"combine: EukProt {st['data_sets_used']} data sets, {st['proteins']:,} proteins "
             f"({st['skipped_animal_fungus_plant_or_in_refseq']} sets skipped as animal, fungus, "
             f"land plant or already in RefSeq)")
         return st
 
-    def _self_test(self, dmnd: Path, faa: Path) -> str:
+    def _self_test(self, dmnd: Path, faa: Path, total: int) -> str:
         """Search a few database proteins against the database: each must find
         itself and come back with a taxid, or makedb did not take the taxonomy."""
         q = self.cache / "selftest.faa"
         picked = []
+        stride = max(1, total // 30)          # spread over RefSeq, organelle and EukProt proteins
         with gzip.open(faa, "rt", encoding="ascii") as fh:
             for i, (head, seq) in enumerate(read_faa(fh)):
-                if i % 997 == 0 and len(seq) >= 50:
+                if i % stride == 0 and len(seq) >= 50:
                     picked.append((head, seq))
-                if len(picked) >= 20:
-                    break
         q.write_text("".join(f">{h}\n{s}\n" for h, s in picked), encoding="ascii")
         o = self.cache / "selftest.tsv"
         res = subprocess.run([self.diamond, "blastp", "-q", str(q), "-d", str(dmnd), "-o", str(o),
@@ -805,7 +894,9 @@ def add_parser(sub) -> None:
                    help="keep EukProt animal, fungal, land-plant and RefSeq-duplicate sets too")
     b.add_argument("--no-organelles", action="store_true", help="leave out RefSeq plastid and mitochondrion proteins")
     b.add_argument("--max-assemblies", type=int, default=0, help="cap the RefSeq assemblies (for a quick test build)")
-    b.add_argument("--keep-fasta", action="store_true", help="keep the combined FASTA and taxon map in the cache")
+    b.add_argument("--keep-fasta", action="store_true", help="keep the combined FASTA in the cache after the build")
+    b.add_argument("--allow-missing", action="store_true",
+                   help="build even if some RefSeq protein files could not be downloaded (they are listed in build.json)")
     b.add_argument("--clean", action="store_true", help="delete the download cache after a successful build")
     b.add_argument("--ncbi-base", default=NCBI, help=argparse.SUPPRESS)
     b.add_argument("--eukprot-proteins-url", default=EUKPROT_PROTEINS, help=argparse.SUPPRESS)
@@ -827,5 +918,6 @@ def cmd_build_db(args) -> int:
               eukprot_proteins=args.eukprot_proteins_url, eukprot_metadata=args.eukprot_metadata_url,
               eukprot_size=args.eukprot_size if args.eukprot_size > 0 else None,
               organelles=not args.no_organelles, max_assemblies=args.max_assemblies,
-              plan_only=args.plan_only, keep_fasta=args.keep_fasta, clean=args.clean)
+              plan_only=args.plan_only, keep_fasta=args.keep_fasta, clean=args.clean,
+              allow_missing=args.allow_missing)
     return b.run()

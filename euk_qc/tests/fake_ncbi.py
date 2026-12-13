@@ -67,6 +67,8 @@ NODES = [
     (999001, 1224, "genus", "Candidatus Nofamilia"),          # no family or order in its lineage
     (999002, 999001, "species", "Candidatus Nofamilia alpha"),
     (999003, 999001, "species", "Candidatus Nofamilia beta"),
+    (999010, 6073, "genus", "Homonyma"),                       # a cnidarian genus ...
+    (999011, 3041, "genus", "Homonyma"),                       # ... and a green-algal one of the same name
     (1117, 2, "phylum", "Cyanobacteriota"),
     (1142, 1117, "genus", "Synechocystis"),
     (1148, 1142, "species", "Synechocystis sp. PCC 6803"),
@@ -116,6 +118,7 @@ EUKPROT = [
     ("EP00002", "Bigelowiella_natans", "Bigelowiella", "Eukaryota;TSAR;Rhizaria;Cercozoa;Chlorarachnea;Bigelowiella"),
     ("EP00003", "Homo_sapiens", "Homo", "Eukaryota;Amorphea;Obazoa;Opisthokonta;Holozoa;Metazoa;Homo"),
     ("EP00004", "Chlorophyta_sp_XYZ", "N/A", "Eukaryota;Archaeplastida;Chloroplastida;Chlorophyta"),
+    ("EP00005", "Homonyma_sp_A1", "Homonyma", "Eukaryota;Archaeplastida;Chloroplastida;Chlorophyta;Homonyma"),
 ]
 
 
