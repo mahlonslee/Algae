@@ -42,7 +42,7 @@ import fnmatch
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .core import ContigCall, _classify_one, weighted_median
+from .core import ContigCall, _classify_one, _domain, weighted_median
 from .params import Params
 from .taxonomy import EMPTY, RANKS, Lineage, parse_lineage_string
 from .votes import Locus, consensus
@@ -51,6 +51,7 @@ ORGANELLE_TYPES = ("plastid", "mitochondrion", "organelle_untyped")
 ALGAL_CALLS = ("alga", "algal_lineage_no_plastid", "plastid_bearing_unplaced")
 PAIR_MIN_RANK = "phylum"        # lineage agreement needed to pair by lineage
 PAIR_MAX_RANK = "class"         # euk_qc bin lineages stop at class
+MAX_LINEAR_UNTYPED_BP = 1_000_000   # larger linear files are not called organelles without a type
 
 
 @dataclass
@@ -118,7 +119,9 @@ def classify_file(name, contigs, *, tiara, votes, depths, host_screen, circular_
         k = ContigCall(c, "", "", tiara.get(c.id), votes.get(c.id), depths.get(c.id, c.depth),
                        host_screen.get(c.id))
         k.category, k.reason = _classify_one(k, nuclear_depth, params)
-        if k.category == "eukaryote" and not k.host_conflict:
+        # eukaryote by DIAMOND votes, not by Tiara alone: deep high-copy nuclear repeats
+        # (rDNA arrays, satellites) carry no genes and must not become organelles
+        if k.category == "eukaryote" and not k.host_conflict and _domain(k.vote, params) == "Eukaryota":
             deep = (k.depth is not None and nuclear_depth
                     and k.depth >= params.organelle_depth_ratio * nuclear_depth)
             if c.circular or deep:
@@ -138,6 +141,12 @@ def classify_file(name, contigs, *, tiara, votes, depths, host_screen, circular_
             if all(typed.values()):
                 f.flags.append(f"holds both plastid ({typed['plastid']:,} bp) and mitochondrion "
                                f"({typed['mitochondrion']:,} bp) contigs")
+        elif not f.circular and f.bp > MAX_LINEAR_UNTYPED_BP:
+            f.category = "eukaryote"
+            f.flags.append(f"deep eukaryote sequence of {f.bp:,} bp: too large for an untyped organelle")
+            for k in calls:
+                if k.category == "organelle_untyped":
+                    k.category, k.reason = "eukaryote", k.reason + "; file too large to be an organelle"
         else:
             f.category = "organelle_untyped"
     elif by_cat:
@@ -187,7 +196,8 @@ def pair_file(f: OrganelleFile, bins: list[NuclearBin]) -> None:
         f.pair_basis = "no nuclear bin in the sample"
         return
     min_rank = RANKS.index(PAIR_MIN_RANK)
-    if f.lineage.deepest():
+    informative = any(f.lineage.ranks[i] for i in range(min_rank, len(RANKS)))
+    if informative:
         scored = [(agreement(f.lineage, b.lineage), b) for b in cands]
         ok = [(s, b) for s, b in scored if s is not None and s >= min_rank]
         f.candidates = [f"{b.name}:{RANKS[s]}" for s, b in sorted(ok, key=lambda x: (-x[0], x[1].name))]
@@ -205,6 +215,10 @@ def pair_file(f: OrganelleFile, bins: list[NuclearBin]) -> None:
         f.pair_basis = "lineage matches no nuclear bin"
         return
     # no informative lineage: only a lone candidate, and only if the organelle is deeper
+    if f.category == "organelle_untyped":
+        f.pair_basis = ("organelle lineage too shallow to pair" if f.lineage.deepest()
+                        else "untyped organelle with no lineage: not paired")
+        return
     if f.category == "plastid":
         pool = [b for b in cands if b.alga_call in ALGAL_CALLS]
         what = "algal bin"

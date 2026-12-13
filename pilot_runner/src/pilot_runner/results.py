@@ -318,8 +318,8 @@ def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutput
     for src, qc_dir, pl_dir in cands:
         qc = read_tsv(qc_dir / "summary.tsv")
         bins = read_tsv(pl_dir / "bins.tsv")
-        if qc or bins:
-            org = qc_dir.parent / "organelles"
+        org = qc_dir.parent / "organelles"
+        if qc or bins or (org / "organelles.tsv").is_file():
             return JobOutputs(src, qc, bins, read_tsv(pl_dir / "placements.tsv"), read_tsv(pl_dir / "loci.tsv"),
                               read_tsv(org / "organelles.tsv"), read_tsv(org / "paired.tsv"))
     return JobOutputs("", [], [], [], [])

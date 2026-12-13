@@ -426,3 +426,27 @@ def test_override_values_must_be_numbers(tmp):
     over.write_text(json.dumps({"SRR37784535": {"completeness": {"pass": "90"}}}))
     with pytest.raises(ConfigError, match="completeness"):
         controls.load_controls(over)
+
+
+def test_in_bin_plastid_plus_paired_duplicate_still_passes(tmp):
+    cfg, store = make_cfg(tmp)
+    good_phaeo(cfg, store)                       # 117.3 kb plastid already in the bin
+    write_organelles(cfg.results_dir / "SRR37784535",
+                     [{"file": "ns1circ0001", "kind": "circle", "category": "plastid", "bp": 117_400,
+                       "plastid_bp": 117_400, "circular": True, "paired_bin": "bin.1"}],
+                     [{"bin": "bin.1", "paired_plastid_bp": 117_400, "paired_plastid_files": "ns1circ0001"}])
+    out, cc, by = run(cfg, store)
+    p = checks(cc, "SRR37784535")["plastid recovered"]
+    assert p["result"] == "PASS" and "two copies" in p["detail"]
+
+
+def test_organelles_only_job_is_reported(tmp):
+    cfg, store = make_cfg(tmp)
+    write_organelles(cfg.results_dir / "SRR0000009",
+                     [{"file": "ns1circ0001", "kind": "circle", "category": "plastid", "bp": 80_000,
+                       "plastid_bp": 80_000, "circular": True, "pair_basis": "no nuclear bin in the sample"}])
+    set_state(store, "SRR0000009", "done")
+    out, cc, by = run(cfg, store)
+    with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
+        rows = [r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR0000009"]
+    assert [r["bin"] for r in rows] == ["ns1circ0001"] and rows[0]["organelle_kb"] == "80.0"

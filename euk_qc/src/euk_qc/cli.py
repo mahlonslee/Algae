@@ -7,6 +7,7 @@ Run `python -m euk_qc run --help` for the options. Works the same on Windows
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import sys
 from pathlib import Path
@@ -348,7 +349,11 @@ def cmd_organelles(args) -> int:
             print(f"file name {name} occurs more than once", file=sys.stderr)
             return 2
         files[name] = list(read_fasta(p))
+        glob_hit = args.circular_glob and (fnmatch.fnmatch(p.name, args.circular_glob)
+                                           or fnmatch.fnmatch(name, args.circular_glob))
         for c in files[name]:
+            if glob_hit:
+                c.circular = True
             if c.id in seen:
                 print(f"contig id {c.id} occurs in both {seen[c.id]} and {name}", file=sys.stderr)
                 return 2

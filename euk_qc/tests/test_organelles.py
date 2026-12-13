@@ -201,3 +201,37 @@ def test_organelle_subjects_from_fasta(tmp_path):
     assert main(["organelle-subjects", "--plastid", str(tmp_path / "cp.faa"),
                  "--mitochondrion", str(tmp_path / "mt.faa"), "--out", str(out)]) == 0
     assert out.read_text().splitlines() == ["YP_1.1\tplastid", "YP_2.1\tplastid", "YP_9.1\tmitochondrion"]
+
+
+def test_deep_tiara_only_repeat_is_not_an_organelle(tmp_path):
+    # an rDNA-array-like bin: very deep, no protein hits, Tiara says eukarya
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 20.0)
+         .seq("bin.6", "rep1", 8_000, 400.0, tiara=("eukarya", "n/a")))
+    f = s.run(tmp_path)["files"]["bin.6"]
+    assert f["category"] == "eukaryote" and f["paired_bin"] == ""
+
+
+def test_large_deep_linear_eukaryote_bin_is_not_an_organelle(tmp_path):
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 20.0)
+         .seq("bin.6", "x1", 1_500_000, 400.0, taxa=["chlamy"], loci=6))
+    f = s.run(tmp_path, subjects=False)["files"]["bin.6"]
+    assert f["category"] == "eukaryote" and f["paired_bin"] == "" and "too large" in f["flags"]
+
+
+def test_circular_glob_may_include_the_suffix(tmp_path):
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("ns1circ0001", "cp1", 150_000, 600.0, taxa=["synecho"]))     # no circular=true in the header
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*.fa", subjects=False)["files"]["ns1circ0001"]
+    assert f["kind"] == "circle" and f["category"] == "plastid"
+
+
+def test_shallow_lineage_untyped_organelle_is_not_paired(tmp_path):
+    LINEAGES["euk_only"] = "d__Eukaryota"
+    try:
+        s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+             .seq("ns1circ0001", "cp1", 100_000, 600.0, taxa=["euk_only"], circular=True))
+        f = s.run(tmp_path, "--circular-glob", "ns1circ*", subjects=False)["files"]["ns1circ0001"]
+    finally:
+        del LINEAGES["euk_only"]
+    assert f["category"] == "organelle_untyped" and f["paired_bin"] == ""
+    assert f["pair_basis"] == "organelle lineage too shallow to pair"
