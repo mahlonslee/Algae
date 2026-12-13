@@ -66,3 +66,25 @@ def test_a_broken_dashboard_never_costs_the_report(tmp, monkeypatch):
     out, rep = make_report(cfg, store)
     assert (out / "pilot_bins.tsv").is_file() and (out / "pilot_report.html").is_file()
     assert not (out / "pilot_dashboard.html").exists()
+
+
+def test_synthetic_demo_runs_twice_into_the_same_folder(tmp, monkeypatch):
+    # C4: Windows' Path.rename refuses an existing target; the second run must still work
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "dashboard_demo", Path(__file__).resolve().parents[1] / "dryrun" / "dashboard_demo.py")
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    real = Path.rename
+
+    def windows_rename(self, target):
+        if Path(target).exists():
+            raise FileExistsError(f"[WinError 183] {target}")
+        return real(self, target)
+    monkeypatch.setattr(Path, "rename", windows_rename)
+    out = tmp / "demo"
+    demo.build(out, seed=1, n_jobs=6)
+    demo.build(out, seed=1, n_jobs=6)
+    names = sorted(p.name for p in out.glob("*.tsv"))
+    assert names and all(n.startswith("SYNTHETIC_") and not n.startswith("SYNTHETIC_SYNTHETIC_") for n in names)

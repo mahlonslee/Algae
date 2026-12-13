@@ -192,10 +192,22 @@ def _novelty(call: str) -> str:
     return WARN   # no call (no reference hit, not placed)
 
 
-def _target_bin(rows: list[dict], genus: str, cls: str) -> dict | None:
+def _stops_above_class(lineage: str) -> bool:
+    """Whether a 9-rank lineage names neither a class nor a genus (the LCA of tied hits
+    stopped above the class, e.g. at 'Gyrista')."""
+    parts = (lineage or "").split(";")
+
+    def named(i):
+        return len(parts) > i and bool(parts[i]) and not parts[i].endswith("_X")
+    return bool(lineage) and not named(4) and not named(7)
+
+
+def _target_bin(rows: list[dict], genus: str, cls: str, class_level_ok: bool = False) -> dict | None:
     """The best nuclear bin of the expected genus: not rejected; a bin named as the genus (by
     its 18S or plastid marker) before one whose 18S only stops at the expected class; then best
-    tier, then completeness. The 18S check grades a class-only match."""
+    tier, then completeness. Where a class-level 18S is expected for the genus (class_level_ok),
+    the two count the same: best tier, then completeness, then the genus-named bin.
+    The 18S check grades a class-only match."""
     tiers = ["HQ", "MQ", "LQ", "unscored"]
 
     def match(r) -> int | None:   # 0 named as the genus, 1 class only, None no match
@@ -207,8 +219,11 @@ def _target_bin(rows: list[dict], genus: str, cls: str) -> dict | None:
         return None
     cands = [(m, r) for r in rows if r.get("kind") == "nuclear_bin" and r.get("tier") != "rejected"
              for m in [match(r)] if m is not None]
-    cands.sort(key=lambda mr: (mr[0], tiers.index(mr[1]["tier"]) if mr[1].get("tier") in tiers else 9,
-                               -(_f(mr[1].get("completeness")) or -1)))
+    def key(mr):
+        m, r = mr
+        quality = (tiers.index(r["tier"]) if r.get("tier") in tiers else 9, -(_f(r.get("completeness")) or -1))
+        return quality + (m,) if class_level_ok else (m,) + quality
+    cands.sort(key=key)
     cands = [r for _, r in cands]
     return cands[0] if cands else None
 
@@ -245,7 +260,7 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
         add("peak RAM", f"<= {max_ram_gb:g} GB", f"{ram:g} GB", PASS if ram <= max_ram_gb * 1.05 else WARN,
             "" if ram <= max_ram_gb * 1.05 else "over [run] max_ram_gb: the machine may have paged")
 
-    b = _target_bin(rows, genus, cls)
+    b = _target_bin(rows, genus, cls, bool(exp.get("class_level_ok")))
     if b is None:
         best = next((r for r in rows if r.get("kind") == "nuclear_bin" and r.get("tier") != "rejected"), None)
         seen = (best.get("nuclear_taxon") or best.get("plastid_taxon") or best.get("qc_lineage") or "unnamed") \
@@ -288,6 +303,8 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
     elif "/" not in tax and cls and cls in _tokens(tax):
         add("18S names the genus", genus, tax, PASS if exp.get("class_level_ok") else WARN,
             "the 18S name stops above genus" + (" (expected for this genus)" if exp.get("class_level_ok") else ""))
+    elif _stops_above_class(b.get("lineage_18S", "")):
+        add("18S names the genus", genus, tax, WARN, "the 18S name stops above genus (above the class)")
     else:
         add("18S names the genus", genus, tax, FAIL, "the 18S names another genus")
     if tax:
@@ -349,8 +366,16 @@ def _organelle(add, what, ref_kb, got_kb, tol, rows, genus, b=None):
         return
     circle = None
     if what == "plastid" and not paired_kb:
-        circle = next((r for r in rows if r.get("kind") in ("organelle_circle", "organelle_fragment")
-                       and names_genus(r.get("plastid_taxon", ""), genus)), None)
+        named = [r for r in rows if r.get("kind") in ("organelle_circle", "organelle_fragment")
+                 and names_genus(r.get("plastid_taxon", ""), genus)]
+
+        def fit(r):   # one that fits the reference first, then one not measured, then the closest
+            ckb = _f(r.get("organelle_kb"))
+            if ckb is None:
+                return (1, 0.0)
+            t = ckb + (got_kb or 0.0)
+            return (0 if lo <= t <= hi else 2, abs(t - ref_kb))
+        circle = min(named, key=fit) if named else None
     if circle is not None:
         ckb = _f(circle.get("organelle_kb"))
         if ckb is None:

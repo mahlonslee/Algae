@@ -32,9 +32,11 @@ log = logging.getLogger("pilot_runner")
 # --------------------------------------------------------------------------- files
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Write a file so that a crash leaves either the old or the new version."""
+    """Write a file so that a crash leaves either the old or the new version. The temporary
+    name is unique to the process and thread, so two writers (the runner refreshing the report
+    and a `controls` command) never write into the same temporary file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
         fh.flush()

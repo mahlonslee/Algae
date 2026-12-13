@@ -38,7 +38,7 @@ The assembler (`bm-graph`) and the solver were stand-ins in every test so far. T
 
 ## 3. Expected results
 
-The report finds, in each control's results, the best bin named as the expected genus (not rejected; a bin named as the genus by its 18S or plastid marker comes before one whose 18S only stops at the expected class; then best tier, then completeness) and checks it against the values below. **Target** passes; between target and **fail line** warns; past the fail line fails.
+The report finds, in each control's results, the best bin named as the expected genus (not rejected; a bin named as the genus by its 18S or plastid marker comes before one whose 18S only stops at the expected class, then best tier, then completeness. For *Nannochloropsis*, whose 18S is expected to stop at the class, the two count the same: best tier, then completeness, and only then the bin named as the genus) and checks it against the values below. **Target** passes; between target and **fail line** warns; past the fail line fails.
 
 | | *Phaeodactylum tricornutum* | *Nannochloropsis* | *Chlamydomonas reinhardtii* | *Chlorella variabilis* |
 |---|---|---|---|---|
@@ -64,12 +64,14 @@ Checks on every control:
 | Expected genus recovered | a bin named as the genus | | none, or only rejected bins |
 | Called an alga | | | the bin is called host or non-algal |
 | QC tier | HQ | MQ | LQ or lower |
+
+The QC step has no rRNA finder, so euk_qc grades a bin that meets the HQ marker targets as MQ ("HQ markers, but no nuclear 18S/28S found"). When that is its only reason and placement found a nuclear 18S in the bin, the report grades it HQ and adds the reason "HQ: nuclear 18S found at placement".
 | Completeness, contamination, nuclear size | inside target | inside tolerance | outside tolerance |
-| 18S names the genus | genus or synonym | name stops above genus (except *Nannochloropsis*, where that passes), or no 18S | another genus |
+| 18S names the genus | genus or synonym | name stops above genus, at the class or above it (except *Nannochloropsis*, where stopping at the class passes), or no 18S | another genus |
 | 18S novelty call | known species | new species, or no call | new genus or deeper |
 | Not a novelty candidate | | | the bin is a novelty candidate |
 | Plastid marker, plastid novelty | genus, known species | anything else (advisory only) | |
-| Plastid recovered | in the bin plus what the organelle track paired with it, within ±15%; or else an unpaired circle named as the genus (within ±15% when its length is known) | missing or the wrong size | |
+| Plastid recovered | in the bin plus what the organelle track paired with it, within ±15%; or else an unpaired circle named as the genus (within ±15% when its length is known; with several, the one closest to the reference length) | missing or the wrong size | |
 | Mitochondrion recovered | in the bin plus what the organelle track paired with it, within ±25% | missing or the wrong size | |
 | Other novelty candidates in the sample | listed for a look (INFO), never a failure | | |
 

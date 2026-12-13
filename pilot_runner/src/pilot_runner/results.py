@@ -363,6 +363,10 @@ def _kb(v) -> str:
     return f"{x / 1e3:.1f}" if x else ""
 
 
+# euk_qc's only reason for MQ when a bin meets the HQ marker targets but has no nuclear rRNA
+NO_RRNA_REASON = "HQ markers, but no nuclear 18S/28S found"
+RRNA_AT_PLACEMENT = "HQ: nuclear 18S found at placement"
+
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
                     "low_assessed_fraction")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
@@ -377,6 +381,12 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     paired = paired or {}
     ani = ani or {}
     tier = qc.get("tier", "")
+    qc_reasons = qc.get("reasons", "")
+    if tier == "MQ" and _flags(qc_reasons, "|") == [NO_RRNA_REASON] and _i(summ.get("n_18S")) >= 1:
+        # euk_qc held the bin at MQ only because QC has no rRNA finder; placement found the
+        # nuclear 18S, which is what euk_qc asks for, so the bin is HQ
+        tier = "HQ"
+        qc_reasons = qc_reasons + " | " + RRNA_AT_PLACEMENT
     org_type = org.get("category", "") if org.get("category") in ORGANELLE_TYPES else ""
     if qc:
         kind = "nuclear_bin"
@@ -532,7 +542,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "needs_review": "; ".join(review),
         "class": _rank(summ.get("nuclear_lineage", ""), 4) or _rank(summ.get("plastid_lineage", ""), 4),
         "flags": "; ".join(p_flags + q_flags),
-        "reasons": qc.get("reasons", ""),
+        "reasons": qc_reasons,
         # full 9-rank lineages, for the dashboard's tree view (JSON only, not in pilot_bins.tsv)
         "lineage_18S": summ.get("nuclear_lineage", "") or "",
         "lineage_plastid": summ.get("plastid_lineage", "") or "",

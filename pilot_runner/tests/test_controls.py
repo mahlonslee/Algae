@@ -450,3 +450,129 @@ def test_organelles_only_job_is_reported(tmp):
     with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
         rows = [r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR0000009"]
     assert [r["bin"] for r in rows] == ["ns1circ0001"] and rows[0]["organelle_kb"] == "80.0"
+
+
+# --------------------------------------------------------------------------- review fixes
+
+NO_RRNA = "HQ markers, but no nuclear 18S/28S found"
+
+
+def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA):
+    """The Phaeodactylum control as euk_qc grades it without an rRNA finder: HQ markers, MQ tier."""
+    write_job(cfg.results_dir / "SRR37784535",
+              [qc("bin.1", "MQ", 93.4, 1.5, lineage="Bacillariophyceae", nuclear_bp=26_800_000,
+                  plastid_bp=117_300, mitochondrion_bp=77_100, reasons=reasons)],
+              [{"bin": "bin.1", "n_18S": n18s, "n_16S_plastid": 1, "nuclear_lineage": PHAEO if n18s else "",
+                "nuclear_novelty": "known_species" if n18s else "", "nuclear_best_identity": 100.0 if n18s else None,
+                "plastid_lineage": PHAEO, "plastid_novelty": "known_species", "plastid_best_identity": 100.0,
+                "photosynthetic_evidence": True}],
+              ([placement("bin.1:18S_x:1", "18S", 100.0, PHAEO, "known_species", support=0.99)] if n18s else [])
+              + [placement("bin.1:plas_x:1", "16S_plastid", 100.0, PHAEO, "known_species")],
+              ([locus("bin.1:18S_x:1", "bin.1", "18S")] if n18s else [])
+              + [locus("bin.1:plas_x:1", "bin.1", "16S_plastid")])
+    set_state(store, "SRR37784535", "done")
+
+
+def test_mq_only_for_missing_rrna_is_hq_when_placement_found_18s(tmp):
+    # euk_qc F3: QC has no rRNA finder, placement found the 18S: the bin is HQ everywhere
+    cfg, store = make_cfg(tmp)
+    _phaeo_mq_no_rrna(cfg, store)
+    out, cc, by = run(cfg, store)
+    rep = json.loads((out / "pilot_report.json").read_text(encoding="utf-8"))
+    b = next(r for r in rep["bins"] if r["job"] == "SRR37784535" and r["bin"] == "bin.1")
+    assert b["tier"] == "HQ"
+    assert b["reasons"] == NO_RRNA + " | " + results.RRNA_AT_PLACEMENT
+    s = next(r for r in rep["samples"] if r["job"] == "SRR37784535")
+    assert (s["HQ"], s["MQ"], s["best_tier"]) == (1, 0, "HQ")
+    assert checks(cc, "SRR37784535")["QC tier"]["result"] == "PASS"
+    assert by["SRR37784535"]["tier"] == "HQ" and by["SRR37784535"]["verdict"] == "PASS"
+    with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
+        row = next(r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR37784535")
+    assert row["tier"] == "HQ"
+    assert '"tier":"HQ"' in (out / "pilot_dashboard.html").read_text(encoding="utf-8").replace(" ", "")
+
+
+@pytest.mark.parametrize("n18s, reasons", [(0, NO_RRNA), (1, NO_RRNA + " | chimera warning: x")])
+def test_mq_stays_mq_without_18s_or_with_another_reason(tmp, n18s, reasons):
+    cfg, store = make_cfg(tmp)
+    _phaeo_mq_no_rrna(cfg, store, n18s=n18s, reasons=reasons)
+    _, cc, by = run(cfg, store)
+    assert by["SRR37784535"]["tier"] == "MQ"
+    assert checks(cc, "SRR37784535")["QC tier"]["result"] == "WARN"
+
+
+def _nb(name, tier, comp, cont, mb, ntax, ptax="", **kw):
+    d = dict(kind="nuclear_bin", bin=name, tier=tier, completeness=str(comp), contamination=str(cont),
+             nuclear_mb=str(mb), nuclear_taxon=ntax, plastid_taxon=ptax, nuclear_novelty="known_species",
+             plastid_novelty="known_species" if ptax else "", call="known_species", novel_candidate="")
+    d.update(kw)
+    return d
+
+
+def test_nannochloropsis_class_level_genome_beats_a_genus_named_fragment():
+    # C1: the HQ genome's 18S stops at the class (expected); a small LQ bin's plastid names the genus
+    rows = [_nb("bin.1", "HQ", 95, 2, 30, "Eustigmatophyceae"),
+            _nb("bin.7", "LQ", 12, 1, 3.1, "", "Eustigmatophyceae / Nannochloropsis")]
+    summ, _ = controls.check_control("ERR13834996", controls.CONTROLS["ERR13834996"],
+                                     {"status": "done", "total_h": "5"}, rows, 46)
+    assert summ["bin"] == "bin.1" and summ["verdict"] != "FAIL"
+    # same tier and completeness: the genus-named bin breaks the tie
+    rows = [_nb("bin.1", "HQ", 95, 2, 30, "Eustigmatophyceae"),
+            _nb("bin.2", "HQ", 95, 2, 30, "Eustigmatophyceae / Nannochloropsis")]
+    assert controls._target_bin(rows, "Nannochloropsis", "Eustigmatophyceae", True)["bin"] == "bin.2"
+    # other controls keep the genus-named bin first (a class-only 18S can be another species)
+    rows = [_nb("bin.1", "HQ", 95, 2, 27, "Bacillariophyceae"),
+            _nb("bin.2", "LQ", 30, 1, 12, "Bacillariophyceae / Phaeodactylum")]
+    assert controls._target_bin(rows, "Phaeodactylum", "Bacillariophyceae")["bin"] == "bin.2"
+
+
+def test_18s_name_above_the_class_warns():
+    # C2: the LCA of tied 18S hits stopped at 'Gyrista': the name stops above genus, so WARN
+    lin = "Eukaryota;TSAR;Stramenopiles;Gyrista"
+    rows = [_nb("bin.1", "HQ", 95, 2, 27, results._short(lin), "Bacillariophyceae / Phaeodactylum",
+                lineage_18S=lin)]
+    _, ch = controls.check_control("SRR37784535", controls.CONTROLS["SRR37784535"],
+                                   {"status": "done"}, rows, 46)
+    c = next(c for c in ch if c["check"] == "18S names the genus")
+    assert c["result"] == "WARN" and "above the class" in c["detail"]
+    # a different genus still fails
+    rows[0].update(nuclear_taxon="Bacillariophyceae / Navicula",
+                   lineage_18S="Eukaryota;TSAR;Stramenopiles;Gyrista;Bacillariophyceae;B_X;Naviculaceae;Navicula")
+    _, ch = controls.check_control("SRR37784535", controls.CONTROLS["SRR37784535"],
+                                   {"status": "done"}, rows, 46)
+    assert next(c for c in ch if c["check"] == "18S names the genus")["result"] == "FAIL"
+
+
+def test_plastid_circle_that_fits_is_chosen():
+    # C3: two circles named as the genus; the one of the reference size is graded
+    main = _nb("bin.1", "HQ", 95, 1, 27, "Bacillariophyceae / Phaeodactylum")
+    circ = [dict(kind="organelle_circle", bin=f"ns1circ000{i}", tier="", organelle_kb=kb,
+                 plastid_taxon="Bacillariophyceae / Phaeodactylum") for i, kb in ((1, "30.2"), (2, "117.5"))]
+    _, ch = controls.check_control("SRR37784535", controls.CONTROLS["SRR37784535"],
+                                   {"status": "done"}, [main] + circ, None)
+    p = next(c for c in ch if c["check"] == "plastid recovered")
+    assert p["result"] == "PASS" and p["observed"].startswith("ns1circ0002")
+    # none fits: the closest is shown
+    circ[1]["organelle_kb"] = "160.0"
+    circ.append(dict(circ[0], bin="ns1circ0003", organelle_kb="90.0"))
+    _, ch = controls.check_control("SRR37784535", controls.CONTROLS["SRR37784535"],
+                                   {"status": "done"}, [main] + circ, None)
+    p = next(c for c in ch if c["check"] == "plastid recovered")
+    assert p["result"] == "WARN" and p["observed"].startswith("ns1circ0003")
+
+
+def test_atomic_write_uses_a_temporary_name_of_its_own(tmp, monkeypatch):
+    # C6: the runner and a `controls` command must not share one temporary file
+    from pilot_runner import system
+    seen = []
+    real = system.os.replace
+
+    def spy(src, dst):
+        seen.append(Path(src).name)
+        return real(src, dst)
+    monkeypatch.setattr(system.os, "replace", spy)
+    target = tmp / "out" / "pilot_report.md"
+    system.atomic_write_text(target, "x")
+    assert target.read_text(encoding="utf-8") == "x"
+    assert seen and seen[0] != "pilot_report.md.tmp" and str(os.getpid()) in seen[0]
+    assert not list(target.parent.glob("*.tmp"))
