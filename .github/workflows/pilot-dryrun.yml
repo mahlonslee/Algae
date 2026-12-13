@@ -1,0 +1,96 @@
+name: pilot runner dry run (Windows, real tools)
+
+# End-to-end dry run of the pilot runner on native Windows with the real Windows builds of
+# sra-tools (real downloads from NCBI), DIAMOND, BLAST+, MAFFT and FastTree, the real
+# euk_qc and algae_markers, and stand-ins for the assembler and the solver. Every data
+# folder has a space in its path, as C:\LLM Projects does. See pilot_runner/dryrun/.
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["pilot_runner/**", "euk_qc/**", "marker_placement/**", ".github/workflows/pilot-dryrun.yml"]
+  pull_request:
+    paths: ["pilot_runner/**", "euk_qc/**", "marker_placement/**", ".github/workflows/pilot-dryrun.yml"]
+
+jobs:
+  dryrun:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install the Windows tools into C:\bio\bin
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $bin = "C:\bio\bin"
+          New-Item -ItemType Directory -Force $bin, C:\bio\dl | Out-Null
+          Set-Location C:\bio\dl
+
+          # sra-tools
+          Invoke-WebRequest https://ftp-trace.ncbi.nlm.nih.gov/sra/sdk/current/sratoolkit.current-win64.zip -OutFile sra.zip
+          Expand-Archive sra.zip -DestinationPath sra
+          Copy-Item (Get-ChildItem sra -Directory | Select-Object -First 1 | ForEach-Object { Join-Path $_.FullName "bin\*" }) $bin -Recurse
+
+          # DIAMOND
+          Invoke-WebRequest https://github.com/bbuchfink/diamond/releases/latest/download/diamond-windows.zip -OutFile diamond.zip
+          Expand-Archive diamond.zip -DestinationPath diamond
+          Copy-Item (Get-ChildItem diamond -Recurse -Filter diamond.exe | Select-Object -First 1).FullName $bin
+
+          # BLAST+
+          $base = "https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/"
+          $name = [regex]::Match((Invoke-WebRequest $base -UseBasicParsing).Content, 'ncbi-blast-[0-9.]+\+-x64-win64\.tar\.gz').Value
+          Invoke-WebRequest ($base + $name) -OutFile blast.tar.gz
+          tar -xzf blast.tar.gz
+          Copy-Item (Get-ChildItem -Directory -Filter "ncbi-blast-*" | Select-Object -First 1 | ForEach-Object { Join-Path $_.FullName "bin\*" }) $bin
+
+          # MAFFT (the all-in-one package keeps its own folder; mafft.bat goes on PATH)
+          $page = (Invoke-WebRequest https://mafft.cbrc.jp/alignment/software/windows.html -UseBasicParsing).Content
+          $zip = [regex]::Match($page, 'mafft-[0-9.]+-win64-signed\.zip').Value
+          Invoke-WebRequest ("https://mafft.cbrc.jp/alignment/software/" + $zip) -OutFile mafft.zip
+          Expand-Archive mafft.zip -DestinationPath C:\bio\mafft
+          $mafftDir = (Get-ChildItem C:\bio\mafft -Recurse -Filter mafft.bat | Select-Object -First 1).DirectoryName
+          Add-Content $env:GITHUB_PATH $mafftDir
+
+          # FastTree
+          $ok = $false
+          foreach ($u in @("https://morgannprice.github.io/fasttree/FastTree.exe",
+                           "http://www.microbesonline.org/fasttree/FastTree.exe")) {
+            try { Invoke-WebRequest $u -OutFile "$bin\FastTree.exe"; $ok = $true; break } catch { Write-Host "FastTree: $u failed: $_" }
+          }
+          if (-not $ok) { throw "could not download FastTree.exe" }
+
+          Get-ChildItem $bin -Filter *.exe | Select-Object -ExpandProperty Name
+
+      - name: Tool versions
+        run: |
+          C:\bio\bin\prefetch.exe --version
+          C:\bio\bin\fasterq-dump.exe --version
+          C:\bio\bin\diamond.exe version
+          C:\bio\bin\blastn.exe -version
+          mafft.bat --version
+          C:\bio\bin\FastTree.exe -expert 2>&1 | Select-Object -First 1
+
+      - name: Dry run
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python pilot_runner\dryrun\dryrun.py "C:\LLM Projects\Algae_ID dryrun" --bio-bin C:\bio\bin
+
+      - name: Keep the logs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-dryrun-windows
+          path: |
+            C:\LLM Projects\Algae_ID dryrun\dryrun_result.json
+            C:\LLM Projects\Algae_ID dryrun\D data\pilot\logs
+            C:\LLM Projects\Algae_ID dryrun\D data\pilot\state
+            C:\LLM Projects\Algae_ID dryrun\D data\pilot\pilot_summary.tsv
+            C:\LLM Projects\Algae_ID dryrun\config dir\pilot.toml
+          if-no-files-found: warn

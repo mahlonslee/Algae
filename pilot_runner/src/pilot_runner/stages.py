@@ -89,7 +89,9 @@ def log_tail(path: Path, lines: int = 3) -> str:
         text = path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
     except OSError:
         return "(no log)"
-    tail = [l for l in text if l.strip() and not l.startswith(("[exit ", "$ "))][-lines:]
+    # The log is appended to on every attempt: only look at the output of the last command.
+    last = max((i for i, l in enumerate(text) if l.startswith("$ ")), default=-1)
+    tail = [l for l in text[last + 1:] if l.strip() and not l.startswith("[exit ")][-lines:]
     return " | ".join(t.strip()[:300] for t in tail) or "(empty log)"
 
 
@@ -469,12 +471,10 @@ def stage_place(ctx: Context, out: Path) -> dict:
     inp = out / "input"
     inp.mkdir()
     n = 0
-    for f in list_fasta(qc_dir / "bins"):
-        if bin_name(f) in want:
-            shutil.copy2(f, inp / f.name)
-            n += 1
+    # Bins are taken from the solver's output (qc/bins holds copies of the same files, but it
+    # is not archived, so a job restored from the data disk only has kept_bins).
     for f in list_fasta(ctx.stage_dir("bin") / "kept_bins"):
-        if _is_circular(cfg, f):
+        if bin_name(f) in want or _is_circular(cfg, f):
             shutil.copy2(f, inp / f.name)
             n += 1
     if n == 0:
@@ -493,6 +493,17 @@ def stage_place(ctx: Context, out: Path) -> dict:
 
 
 # =========================================================================== archive
+
+def _top_level(*names):
+    """A copytree ignore function that drops `names` only directly under the source folder."""
+    root: list[str] = []
+
+    def ignore(folder, entries):
+        if not root:
+            root.append(folder)
+        return [e for e in entries if e in names] if folder == root[0] else []
+    return ignore
+
 
 _BIN_KEEP = ("kept_bins", "unified_manifest.json", "readout_ledger.json", "contigs.paths.tsv")
 
@@ -513,7 +524,9 @@ def stage_archive(ctx: Context, out: Path) -> dict:
         shutil.copytree(q, out / "qc", ignore=shutil.ignore_patterns("bins", "candidates.fa"))
     pl = ctx.stage_dir("place")
     if (pl / "markers").is_dir():
-        shutil.copytree(pl / "markers", out / "placement")
+        # markers/work holds a full copy of every placed bin and its BLAST database: as big as
+        # the bins themselves, and only scratch for algae_markers.
+        shutil.copytree(pl / "markers", out / "placement", ignore=_top_level("work"))
     if cfg.run["keep_graph"] and ctx.stage_dir("assemble").is_dir():
         _need_disk(out, sum(f.stat().st_size for f in ctx.stage_dir("assemble").rglob("*") if f.is_file()) / 1e9,
                    float(cfg.run["min_free_data_gb"]), "the assembly graph")

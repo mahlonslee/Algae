@@ -13,7 +13,7 @@ from .system import atomic_write_text
 log = logging.getLogger("pilot_runner")
 
 COLUMNS = ["rank", "job", "slice", "runs", "status", "failed_step", "error", "fetch_mode", "fastq_gb",
-           "bins", "euk_candidates", "HQ", "MQ", "LQ", "rejected", "placed_bins",
+           "bins", "euk_candidates", "HQ", "MQ", "LQ", "unscored", "rejected", "placed_bins",
            "assemble_h", "assemble_peak_ram_gb", "bin_h", "bin_peak_ram_gb", "total_h",
            "dominant_genus", "habitat", "results", "updated"]
 
@@ -38,6 +38,9 @@ def job_row(job, st: dict) -> dict:
         "euk_candidates": facts["qc"].get("candidates", ""),
         "HQ": tiers.get("HQ", "" if not tiers else 0), "MQ": tiers.get("MQ", "" if not tiers else 0),
         "LQ": tiers.get("LQ", "" if not tiers else 0),
+        # "unscored": passed the eukaryote checks but no marker set was configured to grade
+        # completeness (no [commands] markers), so it has no HQ/MQ/LQ tier. Still placed.
+        "unscored": tiers.get("unscored", "" if not tiers else 0),
         "rejected": tiers.get("rejected", "" if not tiers else 0),
         "placed_bins": facts["place"].get("placed_bins", ""),
         "assemble_h": hours("assemble"), "assemble_peak_ram_gb": facts["assemble"].get("peak_ram_gb") or "",

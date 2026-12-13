@@ -296,6 +296,66 @@ def test_missing_scratch_is_rebuilt(tmp):
     assert count(tmp, "prefetch") == 1, "the .sra on the data disk is reused"
 
 
+def test_reset_of_archived_job_reuses_archived_bins(tmp):
+    """Redoing QC on a finished job must not download and assemble it again (found in the dry run)."""
+    cfg = make(tmp)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert not (cfg.work / "SRR0000001").exists(), "scratch emptied after archiving"
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "qc", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done"
+    assert count(tmp, "bm-graph") == 1 and count(tmp, "prefetch") == 1 and count(tmp, "solver") == 1
+    assert st["stages"]["qc"]["attempts"] == 2
+    assert any("restored from the archive" in h for h in st["history"])
+    res = cfg.results_dir / "SRR0000001"
+    assert (res / "bins" / "kept_bins" / "bin.1.fa").is_file()
+    placed = (res / "placement" / "bins.tsv").read_text()
+    assert "bin.1" in placed and "ns1circ0001" in placed
+
+    # redoing placement alone restores the archived QC as well
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "place", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert count(tmp, "bm-graph") == 1 and count(tmp, "solver") == 1
+    assert state(cfg, "SRR0000001")["stages"]["qc"]["attempts"] == 2
+
+    # redoing binning needs the graph, which is not archived by default: assembled again
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "bin", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert count(tmp, "bm-graph") == 2 and count(tmp, "solver") == 2
+
+
+def test_archive_leaves_out_placement_scratch(tmp):
+    cfg = make(tmp)
+
+    real = stages.stage_place
+
+    def place_with_work(ctx, out):
+        facts = real(ctx, out)
+        (out / "markers" / "work" / "extract").mkdir(parents=True)
+        (out / "markers" / "work" / "extract" / "bin.fasta").write_text(">big copy\nACGT\n")
+        (out / "markers" / "trees").mkdir(exist_ok=True)
+        (out / "markers" / "trees" / "work").mkdir()   # only the top-level work folder is dropped
+        return facts
+    stages.STAGE_FUNCS["place"] = place_with_work
+    try:
+        assert run(cfg, only=["SRR0000001"]) == 0
+    finally:
+        stages.STAGE_FUNCS["place"] = real
+    pl = cfg.results_dir / "SRR0000001" / "placement"
+    assert (pl / "bins.tsv").is_file() and not (pl / "work").exists() and (pl / "trees" / "work").is_dir()
+
+
+def test_summary_counts_unscored_bins(tmp):
+    from pilot_runner.report import job_row
+    from pilot_runner.jobs import Job, Run
+    from pilot_runner.state import new_state
+    st = new_state("SRR1")
+    st["stages"]["qc"]["facts"] = {"candidates": 2, "tiers": {"unscored": 1, "rejected": 1}}
+    row = job_row(Job("SRR1", [Run("SRR1")]), st)
+    assert row["unscored"] == 1 and row["rejected"] == 1 and row["HQ"] == 0
+
+
 def test_network_outage_is_waited_out(tmp, monkeypatch):
     seq = iter([False, False, True, True, True, True])
     monkeypatch.setattr(stages, "network_up", lambda hosts: next(seq, True))
@@ -474,3 +534,9 @@ def test_cli_plan_status_reset(tmp):
     out = subprocess.run([sys.executable, "-m", "pilot_runner", "autostart", "--config", str(path)],
                          env=env, capture_output=True, text=True)
     assert "schtasks /Create" in out.stdout
+
+
+def test_log_tail_shows_only_the_last_attempt(tmp):
+    log = tmp / "x.log"
+    log.write_text("\n$ tool a\nold error line\n[exit 1 after 1.0s]\n\n$ tool a\nnew error\n[exit 1 after 1.0s]\n")
+    assert stages.log_tail(log) == "new error"

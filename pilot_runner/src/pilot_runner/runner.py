@@ -16,6 +16,7 @@ step that was interrupted.
 from __future__ import annotations
 
 import logging
+import shutil
 import signal
 import threading
 import time
@@ -70,8 +71,44 @@ class Runner:
         c = self.ctx(job)
         for inp in INPUTS[stage]:
             if not c.stage_dir(inp).is_dir():
+                if self._restore_from_archive(job, inp):
+                    continue
                 self.store.reset_from(job.name, inp, f"{inp} output missing, needed by {stage}")
                 return False
+        return True
+
+    # Where each step's output is kept on the data disk once a job is archived.
+    _ARCHIVED = {"assemble": "graph", "bin": "bins", "qc": "qc"}
+
+    def _restore_from_archive(self, job: Job, stage: str) -> bool:
+        """Copy a finished step's output back from the data disk to scratch. True if done.
+
+        After archiving, scratch is emptied. Without this, `reset --from qc` (for example to
+        redo the eukaryote check with a new database) would download and assemble the job
+        again just to get back the bins that are already on D:.
+        """
+        if self.store.load(job.name)["stages"][stage]["status"] != "done":
+            return False
+        c = self.ctx(job)
+        src = self.cfg.results_dir / job.name / self._ARCHIVED.get(stage, "")
+        if stage not in self._ARCHIVED or not src.is_dir() or \
+                (stage == "bin" and not (src / "kept_bins").is_dir()):
+            return False
+        final = c.stage_dir(stage)
+        partial = final.with_name(final.name + ".partial")
+        try:
+            remove_tree(partial)
+            shutil.copytree(src, partial)
+            promote_dir(partial, final)
+        except OSError as exc:
+            log.warning("%s: could not restore %s from %s (%s); it will be made again", job.name, stage, src, exc)
+            try:
+                remove_tree(partial)
+            except OSError:
+                pass
+            return False
+        self.store.note(job.name, f"{stage}: output restored from the archive on the data disk")
+        log.info("%s: %s output restored from %s", job.name, stage, src)
         return True
 
     def next_stage(self, job: Job) -> str | None:
