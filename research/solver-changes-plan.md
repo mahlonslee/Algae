@@ -84,6 +84,16 @@ Amendments to the package 3 design:
 2. **Point 7, soup trigger, is redefined.** Two whole algae in one bin put most markers at two copies, which the ploidy rule reads as one diploid, so the trigger never fired. The trigger now counts distinct places, not copies: for each eukaryote marker, sum the weights of the bin's unitigs that carry it, counting a copy-2 unitig once; duplication is the sum over markers of the excess above `1 + scg_slack`. A diploid's copy-2 stems count once; two species count twice. Fire at `max(6, 0.10 * present)`. Refuse the split when the two children are haplotypes of each other: more than 5% of the smaller child's bp on bubble arms whose partner arm is in the other child. Test: T3 at 1:1 with `euk_gamma = 0`, so that the bin does merge, must be split back into the two algae by this trigger; T7 (diploid diatom) and T3s (strains) must not be split.
 3. **Paralog cap for eukaryote markers.** The cohort cap of median plus 4 copies is far too loose when one alga dominates. For eukaryote columns use `max(1.5 * median, median + 0.6)`, on their own median.
 4. The merge penalty of point 5, with the ploidy base of point 4, stays as built.
+5. **Amendment 2 is withdrawn (later the same day).** Tested on T3 at 1:1 with the penalty off: the trigger fires correctly (59 markers present, duplication 31.5), but the bin cannot be split, because the two algae have almost the same GC (0.594 and 0.606) and depth (30.2x and 30.4x), so no clustering of the merged bin finds the true division. Separation therefore rests on the merge penalty, which prevents the merge in the first place. The distinct-place duplication count is kept only as a manifest flag, `may_hold_two_eukaryotes`, with the marker counts beside it. The solver does not act on it, and `split_soup_round` is not newly called in one-sample runs.
+
+## Revision 7 (2026-12-12): package 3 merged, two follow-ups
+
+Package 3 passed review (see `review/wp3_rev6.review.md` and `review/wp3_merge_checks.md`) and is merged on the PC. The legacy paralog cap is kept: a new tier T3c (one complete alga plus a third of a second) separates under it (99.7 / 99.2 and 94.4 / 99.9) and fails under the tighter cap I had asked for. The hold-out diatom is unchanged by package 3.
+
+Follow-ups:
+
+1. **Count a confirmed eukaryote hit as one whole copy.** The penalty per shared marker is `wA + wB - 1.4`. Hit weights were the share of the profile covered, whose median is 1.00 on *O. tauri* but 0.68 on *Chlamydomonas*, and two hits of 0.68 give no penalty at all. Every in-loop eukaryote hit has already passed BUSCO's cutoff under real HMMER, so it is a confirmed gene: set its weight to 1.0. The weight is still shared out over the unitigs the hit spans, so an alga plus its own piece still sums to one. Check with a self-collision test: the penalty for merging a main bin with a copy of itself must be at least 100 nats on T1, T4 and T7.
+2. **Flag limit.** `may_hold_two_eukaryotes` fired on single algae (duplication 6.6 to 10.0; a true pair scored 22.7). New limit `max(12, 0.25 * present)`, to be confirmed after follow-up 1 changes the numbers.
 
 ## How the solver treats eukaryotes today
 
