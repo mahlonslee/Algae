@@ -27,7 +27,7 @@ python -m mag_submit build --config submission.toml --dry-run      (tables and c
 python -m mag_submit build --config submission.toml
 ```
 
-Run `build` again whenever the report changes or after editing a table below; it is quick and always rebuilds from the inputs. `fetch-metadata` writes `source_metadata.tsv` (one row per SRA run). Correct any value there by hand: fetching again only fills empty cells (`--refresh` replaces them).
+Run `build` again whenever the report changes or after editing a table below; it is quick and always rebuilds from the inputs, and removes the FASTA and manifests of MAGs no longer taken. `--dry-run` writes the tables and checks but no FASTA or manifests. `fetch-metadata` writes `source_metadata.tsv` (one row per SRA run). Correct any value there by hand: fetching again only fills empty cells (`--refresh` replaces them).
 
 ### 1. What gets taken
 
@@ -112,7 +112,7 @@ pip install pytest
 python -m pytest
 ```
 
-20 tests, about 20 seconds, on a synthetic pilot written with pilot_runner's and euk_qc's own column lists (so a renamed column there breaks a test here): which bins are taken, held and left out and why; NCBI-only versus ENA-only by completeness; the NCBI BioSample table, FASTA headers, organelle labels and taxonomy request; the ENA FASTA, manifest, chromosome list, genome_uploader table and sample sheet; isolate names staying the same when the pilot grows; overrides; blocking values (bad coordinates, a genome under 100 kb); dereplication with the real genome_ani by habitat, across habitats and off, and without genome_ani; a co-assembly; the dry run and exit codes; FASTA cleaning; date and coordinate formats; metagenome names; proposed names; and `fetch-metadata` against a stand-in E-utilities server, keeping hand edits. CI runs them on Windows and Linux.
+25 tests, about 20 seconds, on a synthetic pilot written with pilot_runner's and euk_qc's own column lists (so a renamed column there breaks a test here): which bins are taken, held and left out and why; NCBI-only versus ENA-only by completeness; the NCBI BioSample table, FASTA headers, organelle labels and taxonomy request; the ENA FASTA, manifest, chromosome list, genome_uploader table and sample sheet; isolate names staying the same when the pilot grows; overrides; blocking values (bad coordinates, a genome under 100 kb); dereplication with the real genome_ani by habitat, across habitats and off, and without genome_ani; a co-assembly, and one mixing habitats; a metagenome fixed in overrides.tsv; files of a MAG no longer taken removed on rebuild; dereplication keeping the copy an archive accepts; the ENA size floor without organelle fragments; command-line paths; the dry run and exit codes; FASTA cleaning; date and coordinate formats; metagenome names; proposed names; and `fetch-metadata` against a stand-in E-utilities server, keeping hand edits. CI runs them on Windows and Linux.
 
 ## Sources for the rules
 

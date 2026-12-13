@@ -239,3 +239,77 @@ def test_bad_config(tmp_path, capsys):
     p.write_text("[select]\nderep = 1\n")
     assert main(["build", "--config", str(p)]) == 2
     assert "unknown setting" in capsys.readouterr().err
+
+
+def test_review_fixes(pilot):
+    # metagenome fixed in overrides.tsv clears the block; a dropped MAG's files go on rebuild
+    pilot.run("SRR3000001", organism="Chlamydomonas reinhardtii", habitat="other")
+    pilot.add_bin("SRR3000001", "bin.1", pilot.genome("A"))
+    pilot.run("SRR3000002")
+    pilot.add_bin("SRR3000002", "bin.1", pilot.genome("B"))
+    cfg = pilot.write()
+    res = run_build(cfg)
+    a = next(m for m in res.mags if m.job == "SRR3000001")
+    assert any(c["check"] == "metagenome_source" and c["level"] == "FAIL" for c in a.checks)
+    b = next(m for m in res.mags if m.job == "SRR3000002")
+    assert (res.out / "ncbi" / "fasta" / f"{b.isolate}.fsa").exists()
+    ov = read_tsv(res.out / "overrides.tsv")
+    for r in ov:
+        if r["job"] == "SRR3000001":
+            r["metagenome"] = "algae metagenome"
+        else:
+            r["status"] = "skip"
+    write_tsv(res.out / "overrides.tsv", list(ov[0].keys()), ov)
+    res = run_build(cfg)
+    a = next(m for m in res.mags if m.job == "SRR3000001")
+    assert not any(c["check"] == "metagenome_source" and c["level"] == "FAIL" for c in a.checks)
+    assert [m.job for m in res.ena] == ["SRR3000001"]
+    assert not (res.out / "ncbi" / "fasta" / f"{b.isolate}.fsa").exists()
+    assert not (res.out / "ena" / "manifests" / f"{b.isolate}.manifest").exists()
+    # a single run never gets 'runs differ' from shortlist vs BioSample
+    assert not any(c["check"].startswith("co-assembly") for m in res.mags for c in m.checks)
+
+
+def test_derep_keeps_the_copy_an_archive_takes(pilot):
+    rng = random.Random(5)
+    pilot.run("SRR4000001")
+    pilot.run("SRR4000002")
+    pilot.add_bin("SRR4000001", "bin.1", pilot.genome("A"), depth="")        # no coverage: ENA fails it
+    pilot.add_bin("SRR4000002", "bin.1", mutate(pilot.genome("A"), 0.01, rng), completeness="91.0")
+    res = run_build(pilot.write())
+    b = {m.job: m for m in res.mags}
+    assert b["SRR4000002"].status == "include" and b["SRR4000001"].status == "skip"
+    assert [m.job for m in res.ena] == ["SRR4000002"]
+
+
+def test_mixed_habitat_coassembly(pilot):
+    pilot.run("SRR5000001", habitat="freshwater")
+    pilot.run("SRR5000002", habitat="pond_wastewater")
+    pilot.coassembly.append(("mix", ["SRR5000001", "SRR5000002"]))
+    pilot.add_bin("co_mix", "bin.1", pilot.genome("A"))
+    res = run_build(pilot.write())
+    m = res.mags[0]
+    assert m.jobinfo.habitat == ""
+    assert any(c["check"] == "co-assembly_habitat" for c in m.checks)
+    assert not m.meta["env_medium"]
+
+
+def test_ena_size_without_organelle_fragments(pilot):
+    rng = random.Random(4)
+    pilot.run("SRR6000001")
+    pilot.add_bin("SRR6000001", "bin.1", pilot.genome("A", 95_000),
+                  plastid=[("pt1 depth=900", rand_seq(10_000, rng))])
+    res = run_build(pilot.write(ncbi_min_completeness=0.0))
+    m = res.mags[0]
+    assert any(c["check"] == "genome_size" and c["archive"] == "ena" and c["level"] == "FAIL" for c in m.checks)
+    assert res.ncbi and not res.ena
+
+
+def test_cli_paths_relative_to_current_folder(pilot, tmp_path, monkeypatch):
+    standard(pilot)
+    cfg = pilot.write()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert main(["build", "--config", str(cfg), "--dry-run", "--out", "pkg"]) == 0
+    assert (work / "pkg" / "mags.tsv").exists()

@@ -118,8 +118,8 @@ def load_config(path: Path | None, **paths) -> Config:
                 raise ConfigError(f"{path}: {exc}") from None
     cfg = _merge(DEFAULTS, raw)
     for k, v in paths.items():
-        if v:
-            cfg["paths"][k] = str(v)
+        if v:   # from the command line: relative to the current folder, not to submission.toml
+            cfg["paths"][k] = str(Path(v).resolve())
     s = cfg["select"]
     if s["dereplicate"] not in ("biome", "all", "none"):
         raise ConfigError("[select] dereplicate must be \"biome\", \"all\" or \"none\"")

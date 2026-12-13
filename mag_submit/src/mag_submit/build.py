@@ -171,6 +171,9 @@ def _load_sequences(m: Mag, cfg: Config, pilot: Pilot) -> None:
                                            f"{int(cfg.select['min_genome_bp']):,}")
     else:
         m.check(BOTH, PASS, "genome_size", f"{size:,} bp in {len(res.contigs)} contigs")
+        ena_size = sum(len(c.seq) for c in res.contigs if not (c.location and not c.circular))
+        if ena_size < int(cfg.select["min_genome_bp"]):
+            m.check(ENA, FAIL, "genome_size", f"{ena_size:,} bp once the organelle fragments are left out of the ENA FASTA")
     org = [c for c in res.contigs if c.location]
     if org:
         circ = [c for c in org if c.circular]
@@ -208,14 +211,19 @@ def _quality_checks(m: Mag, cfg: Config) -> None:
         m.check(BOTH, WARN, "genome_ani", f"ANI {r.get('ani')} is near 95%: confirm with skani or FastANI")
 
 
-def _value(vals: list[tuple[str, str]], fieldname: str, m: Mag) -> tuple[str, str]:
-    good = [(v, p) for v, p in vals if v and not is_missing(v)]
-    if not good:
-        return "", ""
-    distinct = list(dict.fromkeys(v for v, _ in good))
-    if len(distinct) > 1:
-        m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"runs differ: {' | '.join(distinct[:4])}; the first is used")
-    return good[0]
+def _value(vals: list[tuple[str, str]], fieldname: str, m: Mag,
+           fallback: list[tuple[str, str]] = ()) -> tuple[str, str]:
+    """The source BioSamples' value (one per run); the shortlist's only when no run has one.
+    Warns when the runs of a co-assembly disagree."""
+    for group in (vals, fallback):
+        good = [(v, p) for v, p in group if v and not is_missing(v)]
+        if not good:
+            continue
+        distinct = list(dict.fromkeys(v for v, _ in good))
+        if len(distinct) > 1:
+            m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"runs differ: {' | '.join(distinct[:4])}; the first is used")
+        return good[0]
+    return "", ""
 
 
 def _metadata(m: Mag, cfg: Config, sources: dict[str, dict], accepted: set[str], override: dict) -> None:
@@ -237,18 +245,21 @@ def _metadata(m: Mag, cfg: Config, sources: dict[str, dict], accepted: set[str],
                                                            + [s.get("bioproject", "") for s in sl]) if x)), "")
     for k in ("collection_date", "depth", "env_broad_scale", "env_local_scale", "env_medium"):
         put(k, *_value([(s.get(k, ""), "source BioSample") for s in src], k, m))
-    put("geo_loc_name", *_value([(s.get("geo_loc_name", ""), "source BioSample") for s in src]
-                                + [(s.get("country", ""), "shortlist") for s in sl], "geo_loc_name", m))
-    put("lat_lon", *_value([(s.get("lat_lon", ""), "source BioSample") for s in src]
-                           + [(s.get("lat_lon", ""), "shortlist") for s in sl], "lat_lon", m))
-    put("isolation_source", *_value([(s.get("isolation_source", ""), "source BioSample") for s in src]
-                                    + [(s.get("source", ""), "shortlist") for s in sl], "isolation_source", m))
+    put("geo_loc_name", *_value([(s.get("geo_loc_name", ""), "source BioSample") for s in src], "geo_loc_name", m,
+                                [(s.get("country", ""), "shortlist") for s in sl]))
+    put("lat_lon", *_value([(s.get("lat_lon", ""), "source BioSample") for s in src], "lat_lon", m,
+                           [(s.get("lat_lon", ""), "shortlist") for s in sl]))
+    put("isolation_source", *_value([(s.get("isolation_source", ""), "source BioSample") for s in src],
+                                    "isolation_source", m, [(s.get("source", ""), "shortlist") for s in sl]))
     for k in ("env_broad_scale", "env_local_scale", "env_medium"):
         if not meta[k] and defaults.get(k):
             put(k, defaults[k], f"suggested from habitat {habitat}")
-    org_src = next((s.get("source_organism") for s in src if s.get("source_organism")), "") or \
-        next((s.get("organism") for s in sl if s.get("organism")), "")
-    mg, mg_prov = metagenome_for(org_src, habitat, accepted)
+    org_src = next((s.get("source_organism") for s in src if s.get("source_organism")), "")
+    origin = "source BioSample"
+    if not org_src:
+        org_src = next((s.get("organism") for s in sl if s.get("organism")), "")
+        origin = "shortlist"
+    mg, mg_prov = metagenome_for(org_src, habitat, accepted, origin)
     if not mg and defaults.get("metagenome"):
         mg, mg_prov = defaults["metagenome"], f"suggested from habitat {habitat}"
     put("metagenome", mg, mg_prov)
@@ -258,7 +269,11 @@ def _metadata(m: Mag, cfg: Config, sources: dict[str, dict], accepted: set[str],
     for k in META_FIELDS:
         if override.get(k):
             put(k, override[k], "overrides.tsv")
+    mg, mg_prov = meta["metagenome"], prov["metagenome"]
     m.meta, m.prov = meta, prov
+    if len(job.habitats) > 1:
+        m.check(BOTH, WARN, "co-assembly_habitat", f"runs from different habitats ({', '.join(job.habitats)}): "
+                                                   "no environment terms suggested, and dereplicated on its own")
 
     # checks
     if not runs:
@@ -345,7 +360,9 @@ def _dereplicate(mags: list[Mag], cfg: Config, log) -> None:
         biome = (m.jobinfo.habitat or m.row.get("habitat", "")) if s["dereplicate"] == "biome" else ""
         buckets.setdefault((gid[m.key], biome), []).append(m)
     for (g, _), ms in buckets.items():
-        best = min(ms, key=lambda x: (-derep_mod.quality(x.row), -(x.clean.n50() if x.clean else 0), x.isolate))
+        # a copy that one archive rejects must not push out one it would take
+        best = min(ms, key=lambda x: (len(x.failed(NCBI)) > 0, len(x.failed(ENA)) > 0, -derep_mod.quality(x.row),
+                                      -(x.clean.n50() if x.clean else 0), x.isolate))
         for m in ms:
             m.derep_group = best.isolate
             if m is best:
@@ -642,6 +659,13 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
 
     # --- NCBI
     ncbi_dir, ena_dir = out / "ncbi", out / "ena"
+    if write_fasta:
+        # a MAG no longer taken must not stay in the folders that are uploaded
+        for d, pats in ((ncbi_dir / "fasta", ("*.fsa", "*.tmp")), (ena_dir / "fasta", ("*.fasta.gz", "*.tmp")),
+                        (ena_dir / "manifests", ("*.manifest", "*.chromosome_list.txt.gz", "*.tmp"))):
+            for pat in pats:
+                for f in d.glob(pat):
+                    f.unlink()
     bios, genomes, tax = _ncbi_rows(ncbi, cfg)
     write_tsv(ncbi_dir / "biosample_MIMAG.6.0.tsv", BIOSAMPLE_COLUMNS, bios)
     write_tsv(ncbi_dir / "genomes.tsv", NCBI_GENOME_COLUMNS, genomes)
@@ -674,7 +698,8 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
                             fh.write(f"{x['contig_name']}\t{x['chromosome_name']}\t"
                                      f"{x['chromosome_topology']}-{x['chromosome_type']}\t{x['chromosome_location']}\n")
             chroms += ch
-            write_text(ena_dir / "manifests" / f"{m.isolate}.manifest", _manifest(m, cfg, fpath, clist))
+            if write_fasta:
+                write_text(ena_dir / "manifests" / f"{m.isolate}.manifest", _manifest(m, cfg, fpath, clist))
             mt = cfg.methods
             uploader.append({
                 "genome_name": m.isolate, "genome_path": str(fpath.resolve()),

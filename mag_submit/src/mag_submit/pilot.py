@@ -34,6 +34,7 @@ class Job:
     habitat: str
     info: dict = field(default_factory=dict)        # shortlist row (first run's for a co-assembly)
     run_rows: dict = field(default_factory=dict)    # run -> shortlist row (may be empty)
+    habitats: list = field(default_factory=list)    # every run's habitat (a co-assembly may mix them)
 
     @property
     def coassembly(self) -> bool:
@@ -92,8 +93,9 @@ def load_pilot(pilot_toml: Path | None, data: Path | None = None, shortlist: Pat
         rr = {a: by_acc.get(a, {}) for a in accs}
         habs = sorted({(x.get("habitat") or "").strip() for x in rr.values() if x.get("habitat")})
         first = next((x for x in rr.values() if x), {})
-        jobs[name] = Job(name, accs, "coassembly", habs[0] if len(habs) == 1 else (habs[0] if habs else ""),
-                         first, rr)
+        # runs from different habitats: no habitat, so nothing is guessed from one of them
+        jobs[name] = Job(name, accs, "coassembly", habs[0] if len(habs) == 1 else "", first, rr,
+                         habitats=habs)
     return Pilot(data, report, shortlist, jobs)
 
 

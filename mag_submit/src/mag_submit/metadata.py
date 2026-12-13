@@ -93,11 +93,12 @@ def ena_metagenomes() -> set[str]:
     return {ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")}
 
 
-def metagenome_for(source_organism: str, habitat: str, accepted: set[str]) -> tuple[str, str]:
+def metagenome_for(source_organism: str, habitat: str, accepted: set[str],
+                   origin: str = "source BioSample") -> tuple[str, str]:
     """(metagenome name, provenance) for a MAG's 'metagenome_source' / 'metagenomic source'."""
     org = (source_organism or "").strip()
     if org in accepted:
-        return org, "source BioSample"
+        return org, origin
     for pat, name in HOST_METAGENOME:
         if pat.search(org):
             return name, f"suggested from host {org}"
