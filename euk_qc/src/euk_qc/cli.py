@@ -1,4 +1,4 @@
-"""Command line: `euk-qc run ...` and `euk-qc commands ...`.
+"""Command line: `euk-qc run ...`, `euk-qc scan-markers ...` and `euk-qc commands ...`.
 
 Run `python -m euk_qc run --help` for the options. Works the same on Windows
 (PowerShell or cmd) and Linux; paths may use either separator.
@@ -105,6 +105,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--purge-foreign", action="store_true", help="move other-phylum eukaryote contigs out of failing bins")
     r.add_argument("--no-fasta", action="store_true", help="do not write cleaned FASTA files")
 
+    from .scan import add_parser as add_scan_parser
+    add_scan_parser(sub)
+
     c = sub.add_parser("commands", help="print the tool commands that make this check's inputs")
     c.add_argument("--bin", default="bin.fa")
     c.add_argument("--diamond-db", default="algae_ref.dmnd")
@@ -126,8 +129,8 @@ diamond blastx -q {b} -d {args.diamond_db} -o {b}.diamond.tsv --threads {args.th
 # 3. Marker completeness, any one of:
 #    Linux:   compleasm run -a {b} -o {b}.compleasm -l {args.lineage} -t {args.threads}
 #    Linux:   busco -i {b} -m genome -l {args.lineage} -o {b}.busco -c {args.threads}
-#    Windows: the ported bm-qc / bm-scg-m4 eukaryote scanner, written as marker<TAB>contig<TAB>start<TAB>end
-#             and passed with --markers-format generic --marker-list <ids of the set>
+#    Windows: python -m euk_qc scan-markers --bins {b} --lineage <busco>/{args.lineage} --out markers \\
+#                 --threads {args.threads}     (the bm-scg-m4 scanner; then pass --markers markers)
 
 # 4. Optional: nuclear 18S/28S for the HQ tier (barrnap is Perl + nhmmer; Linux)
 barrnap --kingdom euk --threads {args.threads} {b} > {b}.rrna.gff
@@ -295,6 +298,9 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "commands":
         return cmd_commands(args)
+    if args.cmd == "scan-markers":
+        from .scan import cmd_scan_markers
+        return cmd_scan_markers(args)
     return cmd_run(args)
 
 

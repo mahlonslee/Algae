@@ -4,7 +4,7 @@ A standalone rebuild of the eukaryote confirmation step in Ryan Xu's genome-disc
 
 Pure Python standard library (3.9 or newer), no compiled parts, so it runs the same on native Windows and Linux. It does not run the heavy tools itself. It reads their outputs, so each tool can come from wherever it runs (Tiara in its own Python 3.9 env, DIAMOND as the official Windows binary, compleasm or BUSCO on Linux, or the ported `bm-qc`/`bm-scg-m4` scanner on Windows).
 
-It does not touch the solver or the marker scanner. It runs on the bins they produce.
+It does not touch the solver or the marker scanner. It runs on the bins they produce. The one exception is `scan-markers`, a thin wrapper that runs the scanner for completeness (below).
 
 ## What it checks, per bin
 
@@ -54,11 +54,27 @@ Inputs, all optional except `--bins`:
 | `--diamond` | DIAMOND `--outfmt 6 qseqid sseqid pident length qstart qend evalue bitscore staxids`. blastx on contigs (hits are grouped into loci by position) or blastp on predicted proteins (Prodigal `contig_N` or MetaEuk `T|contig|...` ids). Change the column list with `--diamond-columns` |
 | `--taxdump` or `--lineages` | NCBI `nodes.dmp` + `names.dmp`, or a TSV `key <tab> d__...;k__...;p__...;Embryophyta;c__...` keyed by taxid or subject id |
 | `--organelle-subjects` | TSV `subject <tab> plastid|mitochondrion` for organelle-encoded reference proteins |
-| `--markers` | One table, or a folder holding `<bin>.full_table.tsv`, `<bin>.tsv` or `<bin>/**/full_table.tsv`. `--markers-format generic` with `--marker-list` for the Windows scanner's hit list |
+| `--markers` | One table, or a folder holding `<bin>.full_table.tsv`, `<bin>.tsv` or `<bin>/**/full_table.tsv` (what `scan-markers` writes). `--markers-format generic` with `--marker-list` for a plain `marker contig start end` hit list |
 | `--rrna` | barrnap GFF3 or `contig <tab> type` |
 | `--host-screen` | `host_filter screen` per-contig TSV (see `host_filter/README.md`). Thresholds: `--host-kmer-min-containment` (0.3), `--host-kmer-min-hits` (3) |
 
-Outputs in `--out`: `summary.tsv` (one row per bin), `<bin>.qc.json` (everything), `<bin>.contigs.tsv` (each contig's class and the reason), `<bin>.nuclear.fa`, `<bin>.plastid.fa`, `<bin>.mitochondrion.fa`, `<bin>.removed.fa`, and `params.json` with the exact thresholds used.
+### Completeness on Windows: `scan-markers`
+
+compleasm and BUSCO need Linux. On Windows, completeness comes from the ported `bm-scg-m4` scanner (the one fixed in solver package 1 to find 97 to 99% of the markers HMMER finds in *Ostreococcus*):
+
+```
+python -m euk_qc scan-markers --bins bins\ --out markers\ --threads 24 ^
+    --lineage D:\Algae_Data\busco\chlorophyta_odb12 D:\Algae_Data\busco\stramenopiles_odb12
+python -m euk_qc run --bins bins\ --out qc_out --markers markers\ ...
+```
+
+- **One scanner run for all bins** per lineage set (`bm-scg scan --bank euk:hmms`), so the threads are used well. The scanner is `--scanner`, else `BM_BM_SCG_M4` (the variable the solver already uses), else `bm-scg` on PATH.
+- **Lineage sets** are BUSCO odb12 lineage folders (`hmms\*.hmm` and `scores_cutoff`). With several, each bin is graded with the set that finds most of its markers, as BUSCO's automatic lineage choice does; `lineages.tsv` records the choice and every set's score. If a folder holds `bacteria_blind.txt` (the kept list from solver package 1b), only those markers are used, so markers that also fit bacteria or organelles cannot inflate a score; `--all-markers` turns that off. Do not grade with `eukaryota_odb12` when the solver bins with it (`--algae`): markers that guided binning flatter the grade.
+- **HMMER confirmation.** When pyhmmer is installed (`pip install pyhmmer`, or `pip install -e euk_qc[rescore]`) and the scanner build has `--emit-aa`, every hit's protein is rescored with real HMMER and kept only at or above the BUSCO cut-off, as the solver's in-loop scan does. That removed the scanner's extra duplicate calls in package 1b. `--rescore on` makes this required, `off` skips it; the default `auto` falls back to the scanner's own calls with a warning.
+- **Output**: `<bin>.tsv` per bin, a BUSCO-style table holding every marker of the chosen set (Complete, Duplicated or Missing, with contig and position), read by `run` with the default `--markers-format busco`; `lineages.tsv`; and `scan_markers.log`. Contig ids are kept as in the bins.
+- The scanner is run from the lineage folder with relative bank paths, because it splits `--bank kind:path:list` at colons and would cut an absolute Windows path at the drive letter.
+
+Outputs of `run` in `--out`: `summary.tsv` (one row per bin), `<bin>.qc.json` (everything), `<bin>.contigs.tsv` (each contig's class and the reason), `<bin>.nuclear.fa`, `<bin>.plastid.fa`, `<bin>.mitochondrion.fa`, `<bin>.removed.fa`, and `params.json` with the exact thresholds used.
 
 Memory: the full NCBI taxonomy takes about 1 GB in Python; DIAMOND hits are held only for contigs in the given bins. Well within 64 GB.
 
@@ -69,7 +85,7 @@ cd euk_qc
 python -m pytest
 ```
 
-46 tests: every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs), and six for the host-genome screen (non-coding coral contigs removed only with the screen, the host mitochondrion, the algal-genes guard and turning it off, a bin made mostly of sponge, host contigs left out of the nuclear depth, the table reader). CI runs them on Windows and Linux.
+53 tests: every parser against its tool's real output format, and synthetic bins with known truth for each rule above (clean alga, bacterial contamination with shared markers, a deep cyanobacteria-like plastid, a circular mitochondrion, coral host contigs, a host-dominated bin, tied land-plant and green-alga hits, a divergent streptophyte, two algae from different phyla, a novel alga with few hits, a heterozygous diploid, a bacterial bin, short contigs), and six for the host-genome screen (non-coding coral contigs removed only with the screen, the host mitochondrion, the algal-genes guard and turning it off, a bin made mostly of sponge, host contigs left out of the nuclear depth, the table reader), and seven for `scan-markers` with a stand-in scanner that takes the real one's arguments and writes its hits table (tables mapped back to bins whose contig ids clash, every marker listed, `run` scoring the tables, the kept list reaching the scanner, the best lineage per bin, a missing scanner, and HMMER rescoring with real profiles built by pyhmmer, including a scanner build without `--emit-aa`). CI runs them on Windows and Linux.
 
 ## Not validated yet
 
