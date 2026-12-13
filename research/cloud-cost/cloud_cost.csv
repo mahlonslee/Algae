@@ -1,0 +1,463 @@
+config,machine,spot,batch,title,jobs,cloud_hours,cloud_usd,pc_hours
+B,AWS c7a.8xlarge,False,0,Positive controls,3,5.6,9.53,2.3
+B,AWS c7a.8xlarge,False,1,Memory probe: one soil and one biocrust sample,2,5.0,8.95,2.8
+B,AWS c7a.8xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,15.7,26.6,6.9
+B,AWS c7a.8xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,33.0,57.49,16.8
+B,AWS c7a.8xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,32.0,55.69,16.4
+B,AWS c7a.8xlarge,False,5,Freshwater lakes and rivers,12,23.4,40.5,11.7
+B,AWS c7a.8xlarge,False,6,Hypersaline ponds and lakes,11,21.6,37.47,11.1
+B,AWS c7a.8xlarge,False,7,"Snow, ice, polar sea and a bloom",8,13.5,23.56,7.8
+B,AWS c7a.8xlarge,False,8,"Lichens, biocrusts and soil",8,15.1,26.87,9.6
+B,AWS c7a.8xlarge,False,9,Wastewater and culture ponds,11,24.6,43.77,14.6
+B,AWS c7a.8xlarge,False,10,Symbiont hosts (fit in RAM),8,13.4,23.82,9.3
+B,AWS c7a.8xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,13.3,23.4,7.0
+B,AWS c7a.8xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,3.3,5.94,3.3
+B,AWS c7a.8xlarge,False,all,total incl. setup,113,221.6,377.93,119.7
+B,AWS c7a.8xlarge,True,0,Positive controls,3,6.5,4.47,2.3
+B,AWS c7a.8xlarge,True,1,Memory probe: one soil and one biocrust sample,2,5.8,4.41,2.8
+B,AWS c7a.8xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,18.0,12.48,6.9
+B,AWS c7a.8xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,38.0,27.71,16.8
+B,AWS c7a.8xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,36.8,26.81,16.4
+B,AWS c7a.8xlarge,True,5,Freshwater lakes and rivers,12,26.9,19.4,11.7
+B,AWS c7a.8xlarge,True,6,Hypersaline ponds and lakes,11,24.8,18.03,11.1
+B,AWS c7a.8xlarge,True,7,"Snow, ice, polar sea and a bloom",8,15.6,11.36,7.8
+B,AWS c7a.8xlarge,True,8,"Lichens, biocrusts and soil",8,17.4,13.21,9.6
+B,AWS c7a.8xlarge,True,9,Wastewater and culture ponds,11,28.3,21.57,14.6
+B,AWS c7a.8xlarge,True,10,Symbiont hosts (fit in RAM),8,15.4,11.75,9.3
+B,AWS c7a.8xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,15.3,11.37,7.0
+B,AWS c7a.8xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,3.8,3.0,3.3
+B,AWS c7a.8xlarge,True,all,total incl. setup,113,254.5,179.89,119.7
+B,AWS m7a.8xlarge,False,0,Positive controls,3,5.6,10.72,2.3
+B,AWS m7a.8xlarge,False,1,Memory probe: one soil and one biocrust sample,2,5.0,10.02,2.8
+B,AWS m7a.8xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,15.7,29.94,6.9
+B,AWS m7a.8xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,33.0,64.53,16.8
+B,AWS m7a.8xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,32.0,62.5,16.4
+B,AWS m7a.8xlarge,False,5,Freshwater lakes and rivers,12,23.4,45.49,11.7
+B,AWS m7a.8xlarge,False,6,Hypersaline ponds and lakes,11,21.6,42.06,11.1
+B,AWS m7a.8xlarge,False,7,"Snow, ice, polar sea and a bloom",8,13.5,26.44,7.8
+B,AWS m7a.8xlarge,False,8,"Lichens, biocrusts and soil",8,15.1,30.09,9.6
+B,AWS m7a.8xlarge,False,9,Wastewater and culture ponds,11,24.6,49.02,14.6
+B,AWS m7a.8xlarge,False,10,Symbiont hosts (fit in RAM),8,13.4,26.67,9.3
+B,AWS m7a.8xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,13.3,26.24,7.0
+B,AWS m7a.8xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,3.3,6.64,3.3
+B,AWS m7a.8xlarge,False,all,total incl. setup,113,221.6,425.13,119.7
+B,AWS m7a.8xlarge,True,0,Positive controls,3,6.5,5.11,2.3
+B,AWS m7a.8xlarge,True,1,Memory probe: one soil and one biocrust sample,2,5.8,4.98,2.8
+B,AWS m7a.8xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,18.0,14.28,6.9
+B,AWS m7a.8xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,38.0,31.51,16.8
+B,AWS m7a.8xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,36.8,30.49,16.4
+B,AWS m7a.8xlarge,True,5,Freshwater lakes and rivers,12,26.9,22.09,11.7
+B,AWS m7a.8xlarge,True,6,Hypersaline ponds and lakes,11,24.8,20.51,11.1
+B,AWS m7a.8xlarge,True,7,"Snow, ice, polar sea and a bloom",8,15.6,12.91,7.8
+B,AWS m7a.8xlarge,True,8,"Lichens, biocrusts and soil",8,17.4,14.95,9.6
+B,AWS m7a.8xlarge,True,9,Wastewater and culture ponds,11,28.3,24.4,14.6
+B,AWS m7a.8xlarge,True,10,Symbiont hosts (fit in RAM),8,15.4,13.29,9.3
+B,AWS m7a.8xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,15.3,12.9,7.0
+B,AWS m7a.8xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,3.8,3.37,3.3
+B,AWS m7a.8xlarge,True,all,total incl. setup,113,254.5,205.57,119.7
+B,AWS c7a.16xlarge,False,0,Positive controls,3,4.0,13.38,2.3
+B,AWS c7a.16xlarge,False,1,Memory probe: one soil and one biocrust sample,2,3.5,12.21,2.8
+B,AWS c7a.16xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,11.2,37.52,6.9
+B,AWS c7a.16xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,23.4,79.71,16.8
+B,AWS c7a.16xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,22.7,77.35,16.4
+B,AWS c7a.16xlarge,False,5,Freshwater lakes and rivers,12,16.6,56.43,11.7
+B,AWS c7a.16xlarge,False,6,Hypersaline ponds and lakes,11,15.3,52.12,11.1
+B,AWS c7a.16xlarge,False,7,"Snow, ice, polar sea and a bloom",8,9.7,33.06,7.8
+B,AWS c7a.16xlarge,False,8,"Lichens, biocrusts and soil",8,10.8,37.23,9.6
+B,AWS c7a.16xlarge,False,9,Wastewater and culture ponds,11,17.3,60.08,14.6
+B,AWS c7a.16xlarge,False,10,Symbiont hosts (fit in RAM),8,9.6,33.24,9.3
+B,AWS c7a.16xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,9.4,32.24,7.0
+B,AWS c7a.16xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,2.4,8.54,3.3
+B,AWS c7a.16xlarge,False,all,total incl. setup,113,157.8,530.73,119.7
+B,AWS c7a.16xlarge,True,0,Positive controls,3,4.6,5.11,2.3
+B,AWS c7a.16xlarge,True,1,Memory probe: one soil and one biocrust sample,2,4.1,4.91,2.8
+B,AWS c7a.16xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,12.9,14.33,6.9
+B,AWS c7a.16xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,26.9,31.29,16.8
+B,AWS c7a.16xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,26.1,30.34,16.4
+B,AWS c7a.16xlarge,True,5,Freshwater lakes and rivers,12,19.1,22.01,11.7
+B,AWS c7a.16xlarge,True,6,Hypersaline ponds and lakes,11,17.6,20.42,11.1
+B,AWS c7a.16xlarge,True,7,"Snow, ice, polar sea and a bloom",8,11.1,12.98,7.8
+B,AWS c7a.16xlarge,True,8,"Lichens, biocrusts and soil",8,12.4,14.92,9.6
+B,AWS c7a.16xlarge,True,9,Wastewater and culture ponds,11,19.9,24.14,14.6
+B,AWS c7a.16xlarge,True,10,Symbiont hosts (fit in RAM),8,11.0,13.36,9.3
+B,AWS c7a.16xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,10.8,12.77,7.0
+B,AWS c7a.16xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,2.8,3.5,3.3
+B,AWS c7a.16xlarge,True,all,total incl. setup,113,181.2,207.69,119.7
+B,GCP c3d-standard-30,False,0,Positive controls,3,8.4,12.01,2.3
+B,GCP c3d-standard-30,False,1,Memory probe: one soil and one biocrust sample,2,7.7,11.45,2.8
+B,GCP c3d-standard-30,False,2,"Acid hot springs (red algae, Coccomyxa)",9,23.5,33.4,6.9
+B,GCP c3d-standard-30,False,3,Marine plankton I: Ostreococcus and Micromonas,16,50.0,72.9,16.8
+B,GCP c3d-standard-30,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,48.4,70.5,16.4
+B,GCP c3d-standard-30,False,5,Freshwater lakes and rivers,12,35.3,51.21,11.7
+B,GCP c3d-standard-30,False,6,Hypersaline ponds and lakes,11,32.5,47.39,11.1
+B,GCP c3d-standard-30,False,7,"Snow, ice, polar sea and a bloom",8,20.3,29.58,7.8
+B,GCP c3d-standard-30,False,8,"Lichens, biocrusts and soil",8,22.8,33.97,9.6
+B,GCP c3d-standard-30,False,9,Wastewater and culture ponds,11,37.4,55.75,14.6
+B,GCP c3d-standard-30,False,10,Symbiont hosts (fit in RAM),8,20.0,29.92,9.3
+B,GCP c3d-standard-30,False,11,Emiliania: after the 150 or 200 Mb decision,6,20.2,29.78,7.0
+B,GCP c3d-standard-30,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,4.7,7.27,3.3
+B,GCP c3d-standard-30,False,all,total incl. setup,113,333.2,487.91,119.7
+B,GCP c3d-standard-30,True,0,Positive controls,3,9.7,3.73,2.3
+B,GCP c3d-standard-30,True,1,Memory probe: one soil and one biocrust sample,2,8.8,3.92,2.8
+B,GCP c3d-standard-30,True,2,"Acid hot springs (red algae, Coccomyxa)",9,27.0,10.4,6.9
+B,GCP c3d-standard-30,True,3,Marine plankton I: Ostreococcus and Micromonas,16,57.5,23.96,16.8
+B,GCP c3d-standard-30,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,55.6,23.13,16.4
+B,GCP c3d-standard-30,True,5,Freshwater lakes and rivers,12,40.6,16.63,11.7
+B,GCP c3d-standard-30,True,6,Hypersaline ponds and lakes,11,37.4,15.53,11.1
+B,GCP c3d-standard-30,True,7,"Snow, ice, polar sea and a bloom",8,23.3,9.74,7.8
+B,GCP c3d-standard-30,True,8,"Lichens, biocrusts and soil",8,26.2,11.62,9.6
+B,GCP c3d-standard-30,True,9,Wastewater and culture ponds,11,43.0,19.13,14.6
+B,GCP c3d-standard-30,True,10,Symbiont hosts (fit in RAM),8,23.0,10.31,9.3
+B,GCP c3d-standard-30,True,11,Emiliania: after the 150 or 200 Mb decision,6,23.3,9.95,7.0
+B,GCP c3d-standard-30,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,5.5,2.62,3.3
+B,GCP c3d-standard-30,True,all,total incl. setup,113,382.9,163.46,119.7
+B,GCP c3d-highmem-30,False,0,Positive controls,3,8.4,16.02,2.3
+B,GCP c3d-highmem-30,False,1,Memory probe: one soil and one biocrust sample,2,7.7,15.09,2.8
+B,GCP c3d-highmem-30,False,2,"Acid hot springs (red algae, Coccomyxa)",9,23.5,44.55,6.9
+B,GCP c3d-highmem-30,False,3,Marine plankton I: Ostreococcus and Micromonas,16,50.0,96.63,16.8
+B,GCP c3d-highmem-30,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,48.4,93.47,16.4
+B,GCP c3d-highmem-30,False,5,Freshwater lakes and rivers,12,35.3,67.98,11.7
+B,GCP c3d-highmem-30,False,6,Hypersaline ponds and lakes,11,32.5,62.84,11.1
+B,GCP c3d-highmem-30,False,7,"Snow, ice, polar sea and a bloom",8,20.3,39.21,7.8
+B,GCP c3d-highmem-30,False,8,"Lichens, biocrusts and soil",8,22.8,44.8,9.6
+B,GCP c3d-highmem-30,False,9,Wastewater and culture ponds,11,37.4,73.51,14.6
+B,GCP c3d-highmem-30,False,10,Symbiont hosts (fit in RAM),8,20.0,39.43,9.3
+B,GCP c3d-highmem-30,False,11,Emiliania: after the 150 or 200 Mb decision,6,20.2,39.39,7.0
+B,GCP c3d-highmem-30,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,4.7,9.52,3.3
+B,GCP c3d-highmem-30,False,all,total incl. setup,113,333.2,646.18,119.7
+B,GCP c3d-highmem-30,True,0,Positive controls,3,9.7,4.83,2.3
+B,GCP c3d-highmem-30,True,1,Memory probe: one soil and one biocrust sample,2,8.8,4.92,2.8
+B,GCP c3d-highmem-30,True,2,"Acid hot springs (red algae, Coccomyxa)",9,27.0,13.45,6.9
+B,GCP c3d-highmem-30,True,3,Marine plankton I: Ostreococcus and Micromonas,16,57.5,30.45,16.8
+B,GCP c3d-highmem-30,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,55.6,29.42,16.4
+B,GCP c3d-highmem-30,True,5,Freshwater lakes and rivers,12,40.6,21.21,11.7
+B,GCP c3d-highmem-30,True,6,Hypersaline ponds and lakes,11,37.4,19.75,11.1
+B,GCP c3d-highmem-30,True,7,"Snow, ice, polar sea and a bloom",8,23.3,12.37,7.8
+B,GCP c3d-highmem-30,True,8,"Lichens, biocrusts and soil",8,26.2,14.59,9.6
+B,GCP c3d-highmem-30,True,9,Wastewater and culture ponds,11,43.0,23.99,14.6
+B,GCP c3d-highmem-30,True,10,Symbiont hosts (fit in RAM),8,23.0,12.91,9.3
+B,GCP c3d-highmem-30,True,11,Emiliania: after the 150 or 200 Mb decision,6,23.3,12.58,7.0
+B,GCP c3d-highmem-30,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,5.5,3.24,3.3
+B,GCP c3d-highmem-30,True,all,total incl. setup,113,382.9,207.45,119.7
+B,Hetzner AX102 (dedicated),False,0,Positive controls,3,7.6,3.64,2.3
+B,Hetzner AX102 (dedicated),False,1,Memory probe: one soil and one biocrust sample,2,6.9,3.31,2.8
+B,Hetzner AX102 (dedicated),False,2,"Acid hot springs (red algae, Coccomyxa)",9,21.2,10.14,6.9
+B,Hetzner AX102 (dedicated),False,3,Marine plankton I: Ostreococcus and Micromonas,16,45.1,21.53,16.8
+B,Hetzner AX102 (dedicated),False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,43.7,20.85,16.4
+B,Hetzner AX102 (dedicated),False,5,Freshwater lakes and rivers,12,31.9,15.22,11.7
+B,Hetzner AX102 (dedicated),False,6,Hypersaline ponds and lakes,11,29.4,14.03,11.1
+B,Hetzner AX102 (dedicated),False,7,"Snow, ice, polar sea and a bloom",8,18.3,8.75,7.8
+B,Hetzner AX102 (dedicated),False,8,"Lichens, biocrusts and soil",8,20.6,9.84,9.6
+B,Hetzner AX102 (dedicated),False,9,Wastewater and culture ponds,11,33.7,16.1,14.6
+B,Hetzner AX102 (dedicated),False,10,Symbiont hosts (fit in RAM),8,18.1,8.65,9.3
+B,Hetzner AX102 (dedicated),False,11,Emiliania: after the 150 or 200 Mb decision,6,18.3,8.72,7.0
+B,Hetzner AX102 (dedicated),False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,4.3,2.06,3.3
+B,Hetzner AX102 (dedicated),False,all,total incl. setup,113,301.3,292.14,119.7
+C,AWS c7a.8xlarge,False,0,Positive controls,3,7.0,11.86,0.0
+C,AWS c7a.8xlarge,False,1,Memory probe: one soil and one biocrust sample,2,6.7,11.51,0.0
+C,AWS c7a.8xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,19.8,33.49,0.0
+C,AWS c7a.8xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,43.1,73.38,0.0
+C,AWS c7a.8xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,41.9,71.27,0.0
+C,AWS c7a.8xlarge,False,5,Freshwater lakes and rivers,12,30.4,51.66,0.0
+C,AWS c7a.8xlarge,False,6,Hypersaline ponds and lakes,11,28.2,48.03,0.0
+C,AWS c7a.8xlarge,False,7,"Snow, ice, polar sea and a bloom",8,18.2,30.96,0.0
+C,AWS c7a.8xlarge,False,8,"Lichens, biocrusts and soil",8,20.9,35.73,0.0
+C,AWS c7a.8xlarge,False,9,Wastewater and culture ponds,11,33.4,57.14,0.0
+C,AWS c7a.8xlarge,False,10,Symbiont hosts (fit in RAM),8,18.9,32.4,0.0
+C,AWS c7a.8xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,17.6,29.94,0.0
+C,AWS c7a.8xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,5.2,9.01,0.0
+C,AWS c7a.8xlarge,False,all,total incl. setup,113,301.4,507.14,0.0
+C,AWS c7a.8xlarge,True,0,Positive controls,3,8.1,5.55,0.0
+C,AWS c7a.8xlarge,True,1,Memory probe: one soil and one biocrust sample,2,7.7,5.46,0.0
+C,AWS c7a.8xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,22.8,15.67,0.0
+C,AWS c7a.8xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,49.6,34.59,0.0
+C,AWS c7a.8xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,48.2,33.58,0.0
+C,AWS c7a.8xlarge,True,5,Freshwater lakes and rivers,12,35.0,24.31,0.0
+C,AWS c7a.8xlarge,True,6,Hypersaline ponds and lakes,11,32.5,22.63,0.0
+C,AWS c7a.8xlarge,True,7,"Snow, ice, polar sea and a bloom",8,20.9,14.59,0.0
+C,AWS c7a.8xlarge,True,8,"Lichens, biocrusts and soil",8,24.0,16.92,0.0
+C,AWS c7a.8xlarge,True,9,Wastewater and culture ponds,11,38.4,27.08,0.0
+C,AWS c7a.8xlarge,True,10,Symbiont hosts (fit in RAM),8,21.8,15.35,0.0
+C,AWS c7a.8xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,20.2,14.14,0.0
+C,AWS c7a.8xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,6.0,4.28,0.0
+C,AWS c7a.8xlarge,True,all,total incl. setup,113,345.1,244.89,0.0
+C,AWS m7a.8xlarge,False,0,Positive controls,3,7.0,13.36,0.0
+C,AWS m7a.8xlarge,False,1,Memory probe: one soil and one biocrust sample,2,6.7,12.94,0.0
+C,AWS m7a.8xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,19.8,37.71,0.0
+C,AWS m7a.8xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,43.1,82.57,0.0
+C,AWS m7a.8xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,41.9,80.2,0.0
+C,AWS m7a.8xlarge,False,5,Freshwater lakes and rivers,12,30.4,58.14,0.0
+C,AWS m7a.8xlarge,False,6,Hypersaline ponds and lakes,11,28.2,54.05,0.0
+C,AWS m7a.8xlarge,False,7,"Snow, ice, polar sea and a bloom",8,18.2,34.83,0.0
+C,AWS m7a.8xlarge,False,8,"Lichens, biocrusts and soil",8,20.9,40.18,0.0
+C,AWS m7a.8xlarge,False,9,Wastewater and culture ponds,11,33.4,64.25,0.0
+C,AWS m7a.8xlarge,False,10,Symbiont hosts (fit in RAM),8,18.9,36.43,0.0
+C,AWS m7a.8xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,17.6,33.68,0.0
+C,AWS m7a.8xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,5.2,10.13,0.0
+C,AWS m7a.8xlarge,False,all,total incl. setup,113,301.4,571.34,0.0
+C,AWS m7a.8xlarge,True,0,Positive controls,3,8.1,6.36,0.0
+C,AWS m7a.8xlarge,True,1,Memory probe: one soil and one biocrust sample,2,7.7,6.23,0.0
+C,AWS m7a.8xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,22.8,17.95,0.0
+C,AWS m7a.8xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,49.6,39.54,0.0
+C,AWS m7a.8xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,48.2,38.4,0.0
+C,AWS m7a.8xlarge,True,5,Freshwater lakes and rivers,12,35.0,27.8,0.0
+C,AWS m7a.8xlarge,True,6,Hypersaline ponds and lakes,11,32.5,25.87,0.0
+C,AWS m7a.8xlarge,True,7,"Snow, ice, polar sea and a bloom",8,20.9,16.68,0.0
+C,AWS m7a.8xlarge,True,8,"Lichens, biocrusts and soil",8,24.0,19.32,0.0
+C,AWS m7a.8xlarge,True,9,Wastewater and culture ponds,11,38.4,30.92,0.0
+C,AWS m7a.8xlarge,True,10,Symbiont hosts (fit in RAM),8,21.8,17.53,0.0
+C,AWS m7a.8xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,20.2,16.16,0.0
+C,AWS m7a.8xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,6.0,4.89,0.0
+C,AWS m7a.8xlarge,True,all,total incl. setup,113,345.1,280.53,0.0
+C,AWS c7a.16xlarge,False,0,Positive controls,3,4.9,16.44,0.0
+C,AWS c7a.16xlarge,False,1,Memory probe: one soil and one biocrust sample,2,4.7,15.66,0.0
+C,AWS c7a.16xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,14.0,46.57,0.0
+C,AWS c7a.16xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,30.1,100.86,0.0
+C,AWS c7a.16xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,29.3,98.1,0.0
+C,AWS c7a.16xlarge,False,5,Freshwater lakes and rivers,12,21.3,71.23,0.0
+C,AWS c7a.16xlarge,False,6,Hypersaline ponds and lakes,11,19.7,66.17,0.0
+C,AWS c7a.16xlarge,False,7,"Snow, ice, polar sea and a bloom",8,12.8,42.9,0.0
+C,AWS c7a.16xlarge,False,8,"Lichens, biocrusts and soil",8,14.6,49.12,0.0
+C,AWS c7a.16xlarge,False,9,Wastewater and culture ponds,11,23.2,78.04,0.0
+C,AWS c7a.16xlarge,False,10,Symbiont hosts (fit in RAM),8,13.3,44.74,0.0
+C,AWS c7a.16xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,12.2,40.99,0.0
+C,AWS c7a.16xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,3.8,12.65,0.0
+C,AWS c7a.16xlarge,False,all,total incl. setup,113,213.7,710.64,0.0
+C,AWS c7a.16xlarge,True,0,Positive controls,3,5.7,6.24,0.0
+C,AWS c7a.16xlarge,True,1,Memory probe: one soil and one biocrust sample,2,5.3,6.03,0.0
+C,AWS c7a.16xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,16.0,17.67,0.0
+C,AWS c7a.16xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,34.6,38.56,0.0
+C,AWS c7a.16xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,33.6,37.49,0.0
+C,AWS c7a.16xlarge,True,5,Freshwater lakes and rivers,12,24.5,27.19,0.0
+C,AWS c7a.16xlarge,True,6,Hypersaline ponds and lakes,11,22.7,25.29,0.0
+C,AWS c7a.16xlarge,True,7,"Snow, ice, polar sea and a bloom",8,14.7,16.4,0.0
+C,AWS c7a.16xlarge,True,8,"Lichens, biocrusts and soil",8,16.8,18.87,0.0
+C,AWS c7a.16xlarge,True,9,Wastewater and culture ponds,11,26.7,30.02,0.0
+C,AWS c7a.16xlarge,True,10,Symbiont hosts (fit in RAM),8,15.3,17.2,0.0
+C,AWS c7a.16xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,14.0,15.71,0.0
+C,AWS c7a.16xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,4.3,4.88,0.0
+C,AWS c7a.16xlarge,True,all,total incl. setup,113,244.2,288.71,0.0
+C,GCP c3d-standard-30,False,0,Positive controls,3,10.7,15.15,0.0
+C,GCP c3d-standard-30,False,1,Memory probe: one soil and one biocrust sample,2,10.4,14.89,0.0
+C,GCP c3d-standard-30,False,2,"Acid hot springs (red algae, Coccomyxa)",9,30.0,42.67,0.0
+C,GCP c3d-standard-30,False,3,Marine plankton I: Ostreococcus and Micromonas,16,65.9,94.26,0.0
+C,GCP c3d-standard-30,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,64.0,91.46,0.0
+C,GCP c3d-standard-30,False,5,Freshwater lakes and rivers,12,46.4,66.21,0.0
+C,GCP c3d-standard-30,False,6,Hypersaline ponds and lakes,11,43.1,61.59,0.0
+C,GCP c3d-standard-30,False,7,"Snow, ice, polar sea and a bloom",8,27.6,39.51,0.0
+C,GCP c3d-standard-30,False,8,"Lichens, biocrusts and soil",8,31.9,45.85,0.0
+C,GCP c3d-standard-30,False,9,Wastewater and culture ponds,11,51.3,73.7,0.0
+C,GCP c3d-standard-30,False,10,Symbiont hosts (fit in RAM),8,28.8,41.42,0.0
+C,GCP c3d-standard-30,False,11,Emiliania: after the 150 or 200 Mb decision,6,26.9,38.57,0.0
+C,GCP c3d-standard-30,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,7.9,11.36,0.0
+C,GCP c3d-standard-30,False,all,total incl. setup,113,454.9,650.77,0.0
+C,GCP c3d-standard-30,True,0,Positive controls,3,12.3,4.73,0.0
+C,GCP c3d-standard-30,True,1,Memory probe: one soil and one biocrust sample,2,11.9,4.77,0.0
+C,GCP c3d-standard-30,True,2,"Acid hot springs (red algae, Coccomyxa)",9,34.5,13.31,0.0
+C,GCP c3d-standard-30,True,3,Marine plankton I: Ostreococcus and Micromonas,16,75.8,29.84,0.0
+C,GCP c3d-standard-30,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,73.6,28.93,0.0
+C,GCP c3d-standard-30,True,5,Freshwater lakes and rivers,12,53.3,20.89,0.0
+C,GCP c3d-standard-30,True,6,Hypersaline ponds and lakes,11,49.6,19.48,0.0
+C,GCP c3d-standard-30,True,7,"Snow, ice, polar sea and a bloom",8,31.8,12.5,0.0
+C,GCP c3d-standard-30,True,8,"Lichens, biocrusts and soil",8,36.7,14.66,0.0
+C,GCP c3d-standard-30,True,9,Wastewater and culture ponds,11,59.0,23.59,0.0
+C,GCP c3d-standard-30,True,10,Symbiont hosts (fit in RAM),8,33.2,13.25,0.0
+C,GCP c3d-standard-30,True,11,Emiliania: after the 150 or 200 Mb decision,6,31.0,12.26,0.0
+C,GCP c3d-standard-30,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,9.1,3.66,0.0
+C,GCP c3d-standard-30,True,all,total incl. setup,113,521.7,216.0,0.0
+C,GCP c3d-highmem-30,False,0,Positive controls,3,10.7,20.22,0.0
+C,GCP c3d-highmem-30,False,1,Memory probe: one soil and one biocrust sample,2,10.4,19.81,0.0
+C,GCP c3d-highmem-30,False,2,"Acid hot springs (red algae, Coccomyxa)",9,30.0,56.94,0.0
+C,GCP c3d-highmem-30,False,3,Marine plankton I: Ostreococcus and Micromonas,16,65.9,125.58,0.0
+C,GCP c3d-highmem-30,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,64.0,121.85,0.0
+C,GCP c3d-highmem-30,False,5,Freshwater lakes and rivers,12,46.4,88.24,0.0
+C,GCP c3d-highmem-30,False,6,Hypersaline ponds and lakes,11,43.1,82.06,0.0
+C,GCP c3d-highmem-30,False,7,"Snow, ice, polar sea and a bloom",8,27.6,52.64,0.0
+C,GCP c3d-highmem-30,False,8,"Lichens, biocrusts and soil",8,31.9,61.02,0.0
+C,GCP c3d-highmem-30,False,9,Wastewater and culture ponds,11,51.3,98.05,0.0
+C,GCP c3d-highmem-30,False,10,Symbiont hosts (fit in RAM),8,28.8,55.12,0.0
+C,GCP c3d-highmem-30,False,11,Emiliania: after the 150 or 200 Mb decision,6,26.9,51.36,0.0
+C,GCP c3d-highmem-30,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,7.9,15.1,0.0
+C,GCP c3d-highmem-30,False,all,total incl. setup,113,454.9,866.86,0.0
+C,GCP c3d-highmem-30,True,0,Positive controls,3,12.3,6.11,0.0
+C,GCP c3d-highmem-30,True,1,Memory probe: one soil and one biocrust sample,2,11.9,6.11,0.0
+C,GCP c3d-highmem-30,True,2,"Acid hot springs (red algae, Coccomyxa)",9,34.5,17.22,0.0
+C,GCP c3d-highmem-30,True,3,Marine plankton I: Ostreococcus and Micromonas,16,75.8,38.4,0.0
+C,GCP c3d-highmem-30,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,73.6,37.25,0.0
+C,GCP c3d-highmem-30,True,5,Freshwater lakes and rivers,12,53.3,26.92,0.0
+C,GCP c3d-highmem-30,True,6,Hypersaline ponds and lakes,11,49.6,25.08,0.0
+C,GCP c3d-highmem-30,True,7,"Snow, ice, polar sea and a bloom",8,31.8,16.09,0.0
+C,GCP c3d-highmem-30,True,8,"Lichens, biocrusts and soil",8,36.7,18.8,0.0
+C,GCP c3d-highmem-30,True,9,Wastewater and culture ponds,11,59.0,30.25,0.0
+C,GCP c3d-highmem-30,True,10,Symbiont hosts (fit in RAM),8,33.2,17.0,0.0
+C,GCP c3d-highmem-30,True,11,Emiliania: after the 150 or 200 Mb decision,6,31.0,15.76,0.0
+C,GCP c3d-highmem-30,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,9.1,4.69,0.0
+C,GCP c3d-highmem-30,True,all,total incl. setup,113,521.7,278.57,0.0
+C,Hetzner AX102 (dedicated),False,0,Positive controls,3,9.6,4.59,0.0
+C,Hetzner AX102 (dedicated),False,1,Memory probe: one soil and one biocrust sample,2,9.3,4.45,0.0
+C,Hetzner AX102 (dedicated),False,2,"Acid hot springs (red algae, Coccomyxa)",9,27.1,12.94,0.0
+C,Hetzner AX102 (dedicated),False,3,Marine plankton I: Ostreococcus and Micromonas,16,59.4,28.35,0.0
+C,Hetzner AX102 (dedicated),False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,57.7,27.52,0.0
+C,Hetzner AX102 (dedicated),False,5,Freshwater lakes and rivers,12,41.8,19.95,0.0
+C,Hetzner AX102 (dedicated),False,6,Hypersaline ponds and lakes,11,38.8,18.54,0.0
+C,Hetzner AX102 (dedicated),False,7,"Snow, ice, polar sea and a bloom",8,24.9,11.9,0.0
+C,Hetzner AX102 (dedicated),False,8,"Lichens, biocrusts and soil",8,28.8,13.73,0.0
+C,Hetzner AX102 (dedicated),False,9,Wastewater and culture ponds,11,46.2,22.03,0.0
+C,Hetzner AX102 (dedicated),False,10,Symbiont hosts (fit in RAM),8,26.0,12.41,0.0
+C,Hetzner AX102 (dedicated),False,11,Emiliania: after the 150 or 200 Mb decision,6,24.2,11.57,0.0
+C,Hetzner AX102 (dedicated),False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,7.1,3.4,0.0
+C,Hetzner AX102 (dedicated),False,all,total incl. setup,113,411.1,344.53,0.0
+D,AWS c7a.8xlarge,False,0,Positive controls,3,0.0,0.0,11.3
+D,AWS c7a.8xlarge,False,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,AWS c7a.8xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,AWS c7a.8xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,43.1,73.38,0.0
+D,AWS c7a.8xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,41.9,71.27,0.0
+D,AWS c7a.8xlarge,False,5,Freshwater lakes and rivers,12,30.4,51.66,0.0
+D,AWS c7a.8xlarge,False,6,Hypersaline ponds and lakes,11,28.2,48.03,0.0
+D,AWS c7a.8xlarge,False,7,"Snow, ice, polar sea and a bloom",8,18.2,30.96,0.0
+D,AWS c7a.8xlarge,False,8,"Lichens, biocrusts and soil",8,20.9,35.73,0.0
+D,AWS c7a.8xlarge,False,9,Wastewater and culture ponds,11,33.4,57.14,0.0
+D,AWS c7a.8xlarge,False,10,Symbiont hosts (fit in RAM),8,18.9,32.4,0.0
+D,AWS c7a.8xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,17.6,29.94,0.0
+D,AWS c7a.8xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,5.2,9.01,0.0
+D,AWS c7a.8xlarge,False,all,total incl. setup,113,267.9,450.7,52.6
+D,AWS c7a.8xlarge,True,0,Positive controls,3,0.0,0.0,11.3
+D,AWS c7a.8xlarge,True,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,AWS c7a.8xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,AWS c7a.8xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,49.6,34.59,0.0
+D,AWS c7a.8xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,48.2,33.58,0.0
+D,AWS c7a.8xlarge,True,5,Freshwater lakes and rivers,12,35.0,24.31,0.0
+D,AWS c7a.8xlarge,True,6,Hypersaline ponds and lakes,11,32.5,22.63,0.0
+D,AWS c7a.8xlarge,True,7,"Snow, ice, polar sea and a bloom",8,20.9,14.59,0.0
+D,AWS c7a.8xlarge,True,8,"Lichens, biocrusts and soil",8,24.0,16.92,0.0
+D,AWS c7a.8xlarge,True,9,Wastewater and culture ponds,11,38.4,27.08,0.0
+D,AWS c7a.8xlarge,True,10,Symbiont hosts (fit in RAM),8,21.8,15.35,0.0
+D,AWS c7a.8xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,20.2,14.14,0.0
+D,AWS c7a.8xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,6.0,4.28,0.0
+D,AWS c7a.8xlarge,True,all,total incl. setup,113,306.5,218.64,52.6
+D,AWS m7a.8xlarge,False,0,Positive controls,3,0.0,0.0,11.3
+D,AWS m7a.8xlarge,False,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,AWS m7a.8xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,AWS m7a.8xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,43.1,82.57,0.0
+D,AWS m7a.8xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,41.9,80.2,0.0
+D,AWS m7a.8xlarge,False,5,Freshwater lakes and rivers,12,30.4,58.14,0.0
+D,AWS m7a.8xlarge,False,6,Hypersaline ponds and lakes,11,28.2,54.05,0.0
+D,AWS m7a.8xlarge,False,7,"Snow, ice, polar sea and a bloom",8,18.2,34.83,0.0
+D,AWS m7a.8xlarge,False,8,"Lichens, biocrusts and soil",8,20.9,40.18,0.0
+D,AWS m7a.8xlarge,False,9,Wastewater and culture ponds,11,33.4,64.25,0.0
+D,AWS m7a.8xlarge,False,10,Symbiont hosts (fit in RAM),8,18.9,36.43,0.0
+D,AWS m7a.8xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,17.6,33.68,0.0
+D,AWS m7a.8xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,5.2,10.13,0.0
+D,AWS m7a.8xlarge,False,all,total incl. setup,113,267.9,507.76,52.6
+D,AWS m7a.8xlarge,True,0,Positive controls,3,0.0,0.0,11.3
+D,AWS m7a.8xlarge,True,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,AWS m7a.8xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,AWS m7a.8xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,49.6,39.54,0.0
+D,AWS m7a.8xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,48.2,38.4,0.0
+D,AWS m7a.8xlarge,True,5,Freshwater lakes and rivers,12,35.0,27.8,0.0
+D,AWS m7a.8xlarge,True,6,Hypersaline ponds and lakes,11,32.5,25.87,0.0
+D,AWS m7a.8xlarge,True,7,"Snow, ice, polar sea and a bloom",8,20.9,16.68,0.0
+D,AWS m7a.8xlarge,True,8,"Lichens, biocrusts and soil",8,24.0,19.32,0.0
+D,AWS m7a.8xlarge,True,9,Wastewater and culture ponds,11,38.4,30.92,0.0
+D,AWS m7a.8xlarge,True,10,Symbiont hosts (fit in RAM),8,21.8,17.53,0.0
+D,AWS m7a.8xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,20.2,16.16,0.0
+D,AWS m7a.8xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,6.0,4.89,0.0
+D,AWS m7a.8xlarge,True,all,total incl. setup,113,306.5,250.43,52.6
+D,AWS c7a.16xlarge,False,0,Positive controls,3,0.0,0.0,11.3
+D,AWS c7a.16xlarge,False,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,AWS c7a.16xlarge,False,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,AWS c7a.16xlarge,False,3,Marine plankton I: Ostreococcus and Micromonas,16,30.1,100.86,0.0
+D,AWS c7a.16xlarge,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,29.3,98.1,0.0
+D,AWS c7a.16xlarge,False,5,Freshwater lakes and rivers,12,21.3,71.23,0.0
+D,AWS c7a.16xlarge,False,6,Hypersaline ponds and lakes,11,19.7,66.17,0.0
+D,AWS c7a.16xlarge,False,7,"Snow, ice, polar sea and a bloom",8,12.8,42.9,0.0
+D,AWS c7a.16xlarge,False,8,"Lichens, biocrusts and soil",8,14.6,49.12,0.0
+D,AWS c7a.16xlarge,False,9,Wastewater and culture ponds,11,23.2,78.04,0.0
+D,AWS c7a.16xlarge,False,10,Symbiont hosts (fit in RAM),8,13.3,44.74,0.0
+D,AWS c7a.16xlarge,False,11,Emiliania: after the 150 or 200 Mb decision,6,12.2,40.99,0.0
+D,AWS c7a.16xlarge,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,3.8,12.65,0.0
+D,AWS c7a.16xlarge,False,all,total incl. setup,113,190.2,632.39,52.6
+D,AWS c7a.16xlarge,True,0,Positive controls,3,0.0,0.0,11.3
+D,AWS c7a.16xlarge,True,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,AWS c7a.16xlarge,True,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,AWS c7a.16xlarge,True,3,Marine plankton I: Ostreococcus and Micromonas,16,34.6,38.56,0.0
+D,AWS c7a.16xlarge,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,33.6,37.49,0.0
+D,AWS c7a.16xlarge,True,5,Freshwater lakes and rivers,12,24.5,27.19,0.0
+D,AWS c7a.16xlarge,True,6,Hypersaline ponds and lakes,11,22.7,25.29,0.0
+D,AWS c7a.16xlarge,True,7,"Snow, ice, polar sea and a bloom",8,14.7,16.4,0.0
+D,AWS c7a.16xlarge,True,8,"Lichens, biocrusts and soil",8,16.8,18.87,0.0
+D,AWS c7a.16xlarge,True,9,Wastewater and culture ponds,11,26.7,30.02,0.0
+D,AWS c7a.16xlarge,True,10,Symbiont hosts (fit in RAM),8,15.3,17.2,0.0
+D,AWS c7a.16xlarge,True,11,Emiliania: after the 150 or 200 Mb decision,6,14.0,15.71,0.0
+D,AWS c7a.16xlarge,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,4.3,4.88,0.0
+D,AWS c7a.16xlarge,True,all,total incl. setup,113,217.2,259.2,52.6
+D,GCP c3d-standard-30,False,0,Positive controls,3,0.0,0.0,11.3
+D,GCP c3d-standard-30,False,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,GCP c3d-standard-30,False,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,GCP c3d-standard-30,False,3,Marine plankton I: Ostreococcus and Micromonas,16,65.9,94.26,0.0
+D,GCP c3d-standard-30,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,64.0,91.46,0.0
+D,GCP c3d-standard-30,False,5,Freshwater lakes and rivers,12,46.4,66.21,0.0
+D,GCP c3d-standard-30,False,6,Hypersaline ponds and lakes,11,43.1,61.59,0.0
+D,GCP c3d-standard-30,False,7,"Snow, ice, polar sea and a bloom",8,27.6,39.51,0.0
+D,GCP c3d-standard-30,False,8,"Lichens, biocrusts and soil",8,31.9,45.85,0.0
+D,GCP c3d-standard-30,False,9,Wastewater and culture ponds,11,51.3,73.7,0.0
+D,GCP c3d-standard-30,False,10,Symbiont hosts (fit in RAM),8,28.8,41.42,0.0
+D,GCP c3d-standard-30,False,11,Emiliania: after the 150 or 200 Mb decision,6,26.9,38.57,0.0
+D,GCP c3d-standard-30,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,7.9,11.36,0.0
+D,GCP c3d-standard-30,False,all,total incl. setup,113,403.9,578.06,52.6
+D,GCP c3d-standard-30,True,0,Positive controls,3,0.0,0.0,11.3
+D,GCP c3d-standard-30,True,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,GCP c3d-standard-30,True,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,GCP c3d-standard-30,True,3,Marine plankton I: Ostreococcus and Micromonas,16,75.8,29.84,0.0
+D,GCP c3d-standard-30,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,73.6,28.93,0.0
+D,GCP c3d-standard-30,True,5,Freshwater lakes and rivers,12,53.3,20.89,0.0
+D,GCP c3d-standard-30,True,6,Hypersaline ponds and lakes,11,49.6,19.48,0.0
+D,GCP c3d-standard-30,True,7,"Snow, ice, polar sea and a bloom",8,31.8,12.5,0.0
+D,GCP c3d-standard-30,True,8,"Lichens, biocrusts and soil",8,36.7,14.66,0.0
+D,GCP c3d-standard-30,True,9,Wastewater and culture ponds,11,59.0,23.59,0.0
+D,GCP c3d-standard-30,True,10,Symbiont hosts (fit in RAM),8,33.2,13.25,0.0
+D,GCP c3d-standard-30,True,11,Emiliania: after the 150 or 200 Mb decision,6,31.0,12.26,0.0
+D,GCP c3d-standard-30,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,9.1,3.66,0.0
+D,GCP c3d-standard-30,True,all,total incl. setup,113,462.9,193.19,52.6
+D,GCP c3d-highmem-30,False,0,Positive controls,3,0.0,0.0,11.3
+D,GCP c3d-highmem-30,False,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,GCP c3d-highmem-30,False,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,GCP c3d-highmem-30,False,3,Marine plankton I: Ostreococcus and Micromonas,16,65.9,125.58,0.0
+D,GCP c3d-highmem-30,False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,64.0,121.85,0.0
+D,GCP c3d-highmem-30,False,5,Freshwater lakes and rivers,12,46.4,88.24,0.0
+D,GCP c3d-highmem-30,False,6,Hypersaline ponds and lakes,11,43.1,82.06,0.0
+D,GCP c3d-highmem-30,False,7,"Snow, ice, polar sea and a bloom",8,27.6,52.64,0.0
+D,GCP c3d-highmem-30,False,8,"Lichens, biocrusts and soil",8,31.9,61.02,0.0
+D,GCP c3d-highmem-30,False,9,Wastewater and culture ponds,11,51.3,98.05,0.0
+D,GCP c3d-highmem-30,False,10,Symbiont hosts (fit in RAM),8,28.8,55.12,0.0
+D,GCP c3d-highmem-30,False,11,Emiliania: after the 150 or 200 Mb decision,6,26.9,51.36,0.0
+D,GCP c3d-highmem-30,False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,7.9,15.1,0.0
+D,GCP c3d-highmem-30,False,all,total incl. setup,113,403.9,769.89,52.6
+D,GCP c3d-highmem-30,True,0,Positive controls,3,0.0,0.0,11.3
+D,GCP c3d-highmem-30,True,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,GCP c3d-highmem-30,True,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,GCP c3d-highmem-30,True,3,Marine plankton I: Ostreococcus and Micromonas,16,75.8,38.4,0.0
+D,GCP c3d-highmem-30,True,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,73.6,37.25,0.0
+D,GCP c3d-highmem-30,True,5,Freshwater lakes and rivers,12,53.3,26.92,0.0
+D,GCP c3d-highmem-30,True,6,Hypersaline ponds and lakes,11,49.6,25.08,0.0
+D,GCP c3d-highmem-30,True,7,"Snow, ice, polar sea and a bloom",8,31.8,16.09,0.0
+D,GCP c3d-highmem-30,True,8,"Lichens, biocrusts and soil",8,36.7,18.8,0.0
+D,GCP c3d-highmem-30,True,9,Wastewater and culture ponds,11,59.0,30.25,0.0
+D,GCP c3d-highmem-30,True,10,Symbiont hosts (fit in RAM),8,33.2,17.0,0.0
+D,GCP c3d-highmem-30,True,11,Emiliania: after the 150 or 200 Mb decision,6,31.0,15.76,0.0
+D,GCP c3d-highmem-30,True,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,9.1,4.69,0.0
+D,GCP c3d-highmem-30,True,all,total incl. setup,113,462.9,249.12,52.6
+D,Hetzner AX102 (dedicated),False,0,Positive controls,3,0.0,0.0,11.3
+D,Hetzner AX102 (dedicated),False,1,Memory probe: one soil and one biocrust sample,2,0.0,0.0,11.2
+D,Hetzner AX102 (dedicated),False,2,"Acid hot springs (red algae, Coccomyxa)",9,0.0,0.0,30.1
+D,Hetzner AX102 (dedicated),False,3,Marine plankton I: Ostreococcus and Micromonas,16,59.4,28.35,0.0
+D,Hetzner AX102 (dedicated),False,4,"Marine plankton II: Bathycoccus, diatoms, Aureococcus",16,57.7,27.52,0.0
+D,Hetzner AX102 (dedicated),False,5,Freshwater lakes and rivers,12,41.8,19.95,0.0
+D,Hetzner AX102 (dedicated),False,6,Hypersaline ponds and lakes,11,38.8,18.54,0.0
+D,Hetzner AX102 (dedicated),False,7,"Snow, ice, polar sea and a bloom",8,24.9,11.9,0.0
+D,Hetzner AX102 (dedicated),False,8,"Lichens, biocrusts and soil",8,28.8,13.73,0.0
+D,Hetzner AX102 (dedicated),False,9,Wastewater and culture ponds,11,46.2,22.03,0.0
+D,Hetzner AX102 (dedicated),False,10,Symbiont hosts (fit in RAM),8,26.0,12.41,0.0
+D,Hetzner AX102 (dedicated),False,11,Emiliania: after the 150 or 200 Mb decision,6,24.2,11.57,0.0
+D,Hetzner AX102 (dedicated),False,12,"Coral and jellyfish host libraries, at a 3 Gbp cap",3,7.1,3.4,0.0
+D,Hetzner AX102 (dedicated),False,all,total incl. setup,113,365.0,322.55,52.6
