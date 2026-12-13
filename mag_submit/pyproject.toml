@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mag-submit"
+version = "0.1.0"
+description = "Prepare the algae pilot's MAGs for deposit at NCBI and ENA: selection, checks, MIMAG metadata, FASTA and manifests"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+mag-submit = "mag_submit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mag_submit = ["data/*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
