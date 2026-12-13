@@ -101,7 +101,7 @@ The rule is the same: a host sketch is added when there is a genome of the same 
 | SRR10443735, DRR747072 | Soft corals *Anthelia glauca* (Xeniidae), *Hanabira yukibana* (Clavulariidae) | none: no genome in the genus |
 | SRR22046647, SRR41376827, SRR15145661 | Sponges *Eurypon* sp., *Haliclona* sp., *Haliclona oculata* | none: no genome in the family (*Eurypon*), and *Haliclona* is polyphyletic with no genome of these species |
 | SRR26398973, SRR25319307, SRR25319289, ERR4180008 | Moss *Arvernella*, liverworts *Lophocolea* and *Peltolepis*, water plant *Cabomba* | none: no genome in the genus |
-| SRR36073021, SRR36073003 and the 8 coral-reef metagenomes | Seawater (per the biosamples) | none |
+| SRR36073021, SRR36073003 and the 8 coral-reef metagenomes | Seawater, or benthic reef biofilm for the two Gulf of Maine runs (per the biosamples) | none |
 
 The moss, duckweed and lichen references are checked against the algae those samples carry (Coccomyxa, Chlorella and Micractinium), as are the Paramecium strains.
 
@@ -113,9 +113,12 @@ A host reference assembled from whole animals or lichen thalli can contain conti
 
 | Host | Check genomes |
 |---|---|
-| Paramecium bursaria (both strains) | Chlorella variabilis NC64A, Micractinium conductrix |
+| Paramecium bursaria (all three strains) | Chlorella variabilis NC64A, Micractinium conductrix |
 | Acropora millepora, Cassiopea andromeda | Breviolum minutum Mf 1.05b (the "Symbiodinium sp. Mf1.05b" the shortlist found in these runs), Symbiodinium microadriaticum, Cladocopium goreaui |
-| Peltigera leucophlebia, Solorina crocea | Coccomyxa subellipsoidea C-169, the lichen phycobiont Coccomyxa SAG 216-7, Coccomyxa viridis |
+| Peltigera leucophlebia, Solorina crocea, Lepraria finkii, Icmadophila ericetorum, Xylographa vitiligo, Stereocaulon virgatum | Coccomyxa subellipsoidea C-169, the lichen phycobiont Coccomyxa SAG 216-7, Coccomyxa viridis |
+| Lasallia pustulata | Trebouxia lynnae, Myrmecia bisecta |
+| Polytrichum piliferum, Sphagnum fallax | the three Coccomyxa |
+| Spirodela polyrhiza, Lemna minuta | Chlorella variabilis, Micractinium conductrix |
 
 What it can and cannot catch: a contaminating contig is found only if it is within about 95% identity of one of the check genomes. Algal contamination from a strain far from all of them stays in the host sketch, and if the sample carries that same strain, the screen would remove the sample's alga there. That is why the check genomes include the exact symbiont strain the shortlist found in the cnidarian runs, and lichen-derived Coccomyxa. Two signs show it on the first real runs: a `host_reference_conflict` flag from `euk_qc`, or an algal bin with a large `removed_host_kmer_bp`. Then add the bin's contigs that matched (column `host` in `host_screen.tsv`) to `<host>.exclude.txt` and run `prepare_hosts.py run` again. The sketch is rebuilt because its exclude list changed. Note that a re-run of the check rewrites the exclude list, so for a lasting fix add a closer check genome to `hosts.csv`.
 

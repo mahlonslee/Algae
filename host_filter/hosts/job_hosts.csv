@@ -117,11 +117,11 @@ SRR26493817,host_wave2,coral reef metagenome,symbiont_host,,"coral reef water, n
 SRR40544408,host_wave2,Paramecium tritobursaria,symbiont_host,paramecium_bursaria_186b;paramecium_bursaria_dd1,Paramecium tritobursaria: no genome; P. bursaria strains (the same species complex)
 SRR29319683,host_wave2,Lepraria finkii,symbiont_host,lepraria_finkii,lichen Lepraria finkii: same species
 SRR14722228,host_wave2,Icmadophila ericetorum,symbiont_host,icmadophila_ericetorum,lichen Icmadophila ericetorum: same species
-SRR11456921,host_wave2,lichen metagenome,symbiont_host,peltigera_leucophlebia,lichen Peltigera evansiana (run title): closest clean Peltigera; the MAG binned from this run is not used
+SRR11456921,host_wave2,lichen metagenome,symbiont_host,peltigera_leucophlebia,lichen Peltigera evansiana (run title): closest clean Peltigera, another section, catches mainly conserved regions; the MAG binned from this run is not used
 SRR13685159,host_wave2,Icmadophila ericetorum,symbiont_host,icmadophila_ericetorum,lichen Icmadophila ericetorum: same species
 SRR2387885,host_wave2,Lasallia pustulata,symbiont_host,lasallia_pustulata,lichen Lasallia pustulata: same species
 ERR12033602,host_wave2,Stereocaulon vesuvianum,symbiont_host,stereocaulon_virgatum,lichen Stereocaulon vesuvianum: same-genus genome S. virgatum
-SRR25885163,host_wave2,Peltigera ponojensis,symbiont_host,peltigera_leucophlebia,lichen Peltigera ponojensis: no genome of the species; closest clean Peltigera
+SRR25885163,host_wave2,Peltigera ponojensis,symbiont_host,peltigera_leucophlebia,lichen Peltigera ponojensis: no genome of the species; closest clean Peltigera, another section, catches mainly conserved regions
 SRR14722188,host_wave2,Xylographa vitiligo,symbiont_host,xylographa_vitiligo,lichen Xylographa vitiligo: same species
 ERR12033606,host_wave2,Stereocaulon vesuvianum,symbiont_host,stereocaulon_virgatum,lichen Stereocaulon vesuvianum: same-genus genome S. virgatum
 SRR11456915,host_wave2,lichen metagenome,symbiont_host,peltigera_leucophlebia,lichen Peltigera aphthosa (run title): sister species P. leucophlebia
