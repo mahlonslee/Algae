@@ -104,7 +104,7 @@ Software and services: NumPy, SciPy, pandas, Numba, pyarrow, pytest, libdeflate,
 
 - **D. Slee** (project owner): the Claude Max subscription that the project's Claude work runs on, the API credit that comes with it and its usage, the PC that builds and tests the code and will run the pilot, and any cloud spend (none yet). From December 2026.
 
-The Claude subscription, the share of its app, desktop and web usage spent on this project, and the included API credit used are logged per period in [research/contribution-log.md](research/contribution-log.md).
+The Claude subscription, the share of its app, desktop and web usage spent on this project, the included API credit used, and the compute hours provided (PC, cloud or other) are logged per period in [research/contribution-log.md](research/contribution-log.md).
 
 ## How the work was done
 
