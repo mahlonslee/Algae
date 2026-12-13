@@ -6,11 +6,9 @@ a genome starts with the accession, which is how the fake skani tells a match.""
 
 from __future__ import annotations
 
-import os
 import stat
 import sys
 import textwrap
-from pathlib import Path
 
 import pytest
 
@@ -83,10 +81,8 @@ FAKES = {
         fa, out, lin, odb = opt("-a"), opt("-o"), opt("-l"), opt("--odb")
         os.makedirs(out, exist_ok=True)
         s = Path(out) / "summary.txt"
-        new = not s.exists()
-        with open(s, "a") as fh:
-            if new:
-                fh.write("# compleasm version is: 0.2.10\\n# The lineage dataset is: x\\n")
+        with open(s, "w") as fh:     # the real compleasm deletes summary.txt when it starts
+            fh.write("# compleasm version is: 0.2.10\\n# The lineage dataset is: x\\n")
             comp = float(os.environ.get("FAKE_COMPLEASM", "85"))
             fh.write(f"## lineage: {lin}_{odb}\\nS:{comp - 2:.2f}%, 10\\nD:2.00%, 1\\nF:1.00%, 1\\nI:0.00%, 0\\nM:{100 - comp - 1:.2f}%, 2\\nN:100\\n")
     ''',

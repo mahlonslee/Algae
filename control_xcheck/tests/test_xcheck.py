@@ -112,7 +112,8 @@ def test_spiked_self_test(fakebin, tmp_path):
     assert rows[0]["species_call"] == "same_species"
 
 
-def _results(root: Path, job: str, acc: str, qc_completeness: str) -> None:
+def _results(root: Path, job: str, acc: str, qc_completeness: str, tier: str = "MQ",
+             before: str = "", rrna: str = "18S") -> None:
     """A pilot results folder as the PC archives it: bins/kept_bins and qc/euk_qc/summary.tsv."""
     kept = root / job / "bins" / "kept_bins"
     kept.mkdir(parents=True)
@@ -124,10 +125,11 @@ def _results(root: Path, job: str, acc: str, qc_completeness: str) -> None:
     qc = root / job / "qc" / "euk_qc"
     qc.mkdir(parents=True)
     (qc / "summary.tsv").write_text(
-        "bin\ttier\tcompleteness\tduplication\tduplication_effective\tinput_bp\tnuclear_bp\tremoved_prokaryote_bp\talga_call\tlineage\n"
-        f"bin.1\tMQ\t{qc_completeness}\t2\t1\t180000\t175000\t0\talga\td__Eukaryota\n"
-        "bin.2\trejected\t0\t0\t0\t200000\t0\t0\tnot_algal\t\n"
-        "bin.3\tLQ\t1\t0\t0\t4\t4\t0\tundetermined\t\n")
+        "bin\ttier\tcompleteness\tduplication\tduplication_effective\tcompleteness_before\tduplication_before\t"
+        "input_bp\tnuclear_bp\tremoved_prokaryote_bp\tnuclear_rrna\talga_call\tlineage\n"
+        f"bin.1\t{tier}\t{qc_completeness}\t2\t1\t{before}\t\t180000\t175000\t0\t{rrna}\talga\td__Eukaryota\n"
+        "bin.2\trejected\t0\t0\t0\t\t\t200000\t0\t0\t\tnot_algal\t\n"
+        "bin.3\tLQ\t1\t0\t0\t\t\t4\t4\t0\t\tundetermined\t\n")
 
 
 def test_pack_then_run_agrees(fakebin, tmp_path):
@@ -141,7 +143,7 @@ def test_pack_then_run_agrees(fakebin, tmp_path):
     assert names == ["SRR37784535/bins/bin.1.fa", "SRR37784535/euk_qc_summary.tsv"]
 
     out = tmp_path / "out"
-    assert cli.main(["run", "--out", str(out), "--bins", str(tar)]) == 0
+    assert cli.main(["run", "--out", str(out), "--bins", str(tar), "--jobs", "SRR37784535"]) == 0
     checks = {c["check"]: c for c in tsv(out / "xcheck_checks.tsv")}
     assert checks["species (skani vs published genome)"]["result"] == "AGREE"
     assert checks["completeness (stramenopiles_odb12.2)"]["result"] == "AGREE"
@@ -156,7 +158,7 @@ def test_disagreement_fails(fakebin, tmp_path):
     tar = tmp_path / "bins.tar.gz"
     cli.main(["pack", "--results", str(res), "--out", str(tar), "--min-mb", "0.1"])
     out = tmp_path / "out"
-    assert cli.main(["run", "--out", str(out), "--bins", str(tar)]) == 1
+    assert cli.main(["run", "--out", str(out), "--bins", str(tar), "--jobs", "SRR37784535"]) == 1
     md = (out / "xcheck_report.md").read_text()
     assert "disagreement" in md and "completeness (stramenopiles_odb12.2)" in md
 
@@ -170,3 +172,70 @@ def test_unsafe_archive_refused(tmp_path):
         tf.addfile(ti, io.BytesIO(data))
     with pytest.raises(SystemExit):
         cli._safe_extract(tar, tmp_path / "x")
+
+
+def _run(tmp_path, *results, args=()):
+    res = tmp_path / "results"
+    for r in results:
+        _results(res, *r[:3], **(r[3] if len(r) > 3 else {}))
+    tar = tmp_path / "bins.tar.gz"
+    cli.main(["pack", "--results", str(res), "--out", str(tar), "--min-mb", "0.1"])
+    out = tmp_path / "out"
+    rc = cli.main(["run", "--out", str(out), "--bins", str(tar), *args])
+    return rc, out
+
+
+def test_compleasm_lineages_kept_separately(fakebin, tmp_path):
+    rc, out = _run(tmp_path, ("SRR37784535", "GCF_000150955.2", "84"), args=("--jobs", "SRR37784535"))
+    row = tsv(out / "xcheck_bins.tsv")[0]
+    assert row["compleasm_eukaryota"] == "85.0" and row["compleasm_stramenopiles"] == "85.0"
+
+
+def test_compares_before_cleaning(fakebin, tmp_path):
+    # after cleaning 40 (would disagree), before cleaning 83: compared like with like
+    rc, out = _run(tmp_path, ("SRR37784535", "GCF_000150955.2", "40", {"before": "83"}),
+                   args=("--jobs", "SRR37784535"))
+    c = {c["check"]: c for c in tsv(out / "xcheck_checks.tsv")}["completeness (stramenopiles_odb12.2)"]
+    assert c["result"] == "AGREE" and c["euk_qc"] == "83.0"
+
+
+def test_mq_for_missing_rrna_is_not_a_disagreement(fakebin, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_COMPLEASM", "95")
+    rc, out = _run(tmp_path, ("SRR37784535", "GCF_000150955.2", "94", {"rrna": ""}),
+                   args=("--jobs", "SRR37784535"))
+    tier = {c["check"]: c for c in tsv(out / "xcheck_checks.tsv")}["tier"]
+    assert (tier["euk_qc"], tier["independent"], tier["result"]) == ("MQ", "HQ", "AGREE")
+    assert rc == 0
+
+
+def test_missing_control_fails(fakebin, tmp_path):
+    rc, out = _run(tmp_path, ("SRR37784535", "GCF_000150955.2", "84"),
+                   args=("--jobs", "SRR37784535", "SRR7526649"))
+    assert rc == 1
+    md = (out / "xcheck_report.md").read_text()
+    assert "SRR7526649" in md and "control's alga recovered" in md
+
+
+def test_wrong_alga_fails(fakebin, tmp_path):
+    # the Chlamydomonas job's bins are Phaeodactylum: no bin matches the expected genome
+    rc, out = _run(tmp_path, ("SRR7526649", "GCF_000150955.2", "84"), args=("--jobs", "SRR7526649"))
+    assert rc == 1
+    assert any(c["check"] == "control's alga recovered" and c["result"] == "DISAGREE"
+               for c in tsv(out / "xcheck_checks.tsv"))
+
+
+def test_verdict_only_counts_each_jobs_own_target():
+    # job A's target is bin.1; job B also has a bin.1. A disagreement on B's non-target must not count.
+    checks = [{"job": "B", "bin": "bin.1", "check": "x", "euk_qc": 1, "independent": 50,
+               "result": "DISAGREE", "note": ""}]
+    assert "No disagreement" in pipeline.report_md([], [], checks, {"A": "bin.1", "B": "bin.3"})
+
+
+def test_pack_sizes_gzipped_bins_by_sequence(tmp_path):
+    import gzip
+    kept = tmp_path / "res" / "SRR37784535" / "bins" / "kept_bins"
+    kept.mkdir(parents=True)
+    with gzip.open(kept / "bin.7.fa.gz", "wt") as fh:
+        fh.write(">a\n" + "A" * 200_000 + "\n")      # a few hundred bytes on disk
+    tar = tmp_path / "b.tar.gz"
+    assert cli.main(["pack", "--results", str(tmp_path / "res"), "--out", str(tar), "--min-mb", "0.1"]) == 0

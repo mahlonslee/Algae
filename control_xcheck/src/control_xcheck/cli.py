@@ -81,7 +81,9 @@ def make_spiked(ref: Path, contaminant: Path, pct: float, out: Path, seed: int =
                     fh.write(f">{name}_{i // 50_000}\n{piece}\n")
                     total += len(piece)
         want = total * pct / (100 - pct)
-        cont = [s for _, s in seqs(contaminant)]
+        cont = [s for _, s in seqs(contaminant) if len(s) >= 1000]
+        if not cont:
+            raise SystemExit(f"{contaminant}: no sequence of 1 kb or more to mix in")
         got = n_spike = 0
         while got < want:
             s = rnd.choice(cont)
@@ -130,6 +132,10 @@ def cmd_run(a) -> int:
     ref_rows, bin_rows, check_rows, targets = [], [], [], {}
     for job in jobs:
         if a.bins and job not in inputs:
+            # a requested control with no bins in the archive is a failed control, not a skip
+            targets[job] = ""
+            check_rows.append({"job": job, "bin": "", "check": "control's alga recovered", "euk_qc": "",
+                               "independent": "no bins in the input", "result": pipeline.DISAGREE, "note": ""})
             continue
         ctrl = CONTROLS[job]
         refs: dict[str, dict] = {}
@@ -163,6 +169,11 @@ def cmd_run(a) -> int:
         t = pipeline.pick_target(rows)
         if t:
             targets[job] = t["bin"]
+        elif rows:
+            targets[job] = ""
+            check_rows.append({"job": job, "bin": "", "check": "control's alga recovered", "euk_qc": "",
+                               "independent": f"no bin of {len(rows)} matches the published genome",
+                               "result": pipeline.DISAGREE, "note": "skani found no bin of the expected species"})
         for r in rows:
             r["target"] = "yes" if t and r["bin"] == t["bin"] else ""
             check_rows += pipeline.checks(r, ctrl)
@@ -170,6 +181,7 @@ def cmd_run(a) -> int:
     pipeline.write_tsv(out / "xcheck_refs.tsv", ref_rows)
     if bin_rows:
         pipeline.write_tsv(out / "xcheck_bins.tsv", bin_rows)
+    if check_rows:
         pipeline.write_tsv(out / "xcheck_checks.tsv", check_rows)
     md = pipeline.report_md(ref_rows, bin_rows, check_rows, targets)
     (out / "xcheck_report.md").write_text(md)
@@ -200,7 +212,8 @@ def cmd_pack(a) -> int:
                 row = qc.get(name)
                 if row is not None and row.get("tier") == "rejected" and not a.include_rejected:
                     continue
-                bp = int(float(row["input_bp"])) if row and row.get("input_bp") else fa.stat().st_size
+                bp = int(float(row["input_bp"])) if row and row.get("input_bp") else \
+                    sum(parsers.contig_lengths(fa).values())
                 if bp < a.min_mb * 1e6:
                     continue
                 picked.append(fa)

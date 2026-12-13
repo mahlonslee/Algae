@@ -60,25 +60,30 @@ def run(cmd: list[str], logfile: Path, timeout_h: float | None = None) -> int:
 
 def run_compleasm(fasta: Path, out: Path, lineages: list[str], odb: str, threads: int,
                   timeout_h: float | None = None) -> dict | None:
-    """compleasm for each lineage set in turn; returns the parsed summary.txt."""
-    summary = out / "summary.txt"
-    have_blocks = parsers.read_compleasm_summary(summary) if summary.is_file() else {}
+    """compleasm once per lineage set, each in its own folder (compleasm deletes summary.txt
+    when it starts); returns the per-lineage summaries merged."""
+    merged: dict[str, dict] = {}
     for lin in lineages:
-        if parsers.lineage_key(have_blocks, lin):
-            continue
-        cmd = tool("compleasm") + ["run", "-a", str(fasta), "-o", str(out), "-l", lin, "--odb", odb,
-                                   "-t", str(threads)]
-        lib = os.environ.get("XC_BUSCO_LIB")
-        if lib:
-            cmd += ["-L", lib]
-        run(cmd, out.parent / f"{out.name}.log", timeout_h)
-        have_blocks = parsers.read_compleasm_summary(summary) if summary.is_file() else {}
-    return have_blocks or None
+        d = out / lin
+        summary = d / "summary.txt"
+        got = parsers.read_compleasm_summary(summary) if summary.is_file() else {}
+        if not parsers.lineage_key(got, lin):
+            cmd = tool("compleasm") + ["run", "-a", str(fasta), "-o", str(d), "-l", lin, "--odb", odb,
+                                       "-t", str(threads)]
+            lib = os.environ.get("XC_BUSCO_LIB")
+            if lib:
+                cmd += ["-L", lib]
+            run(cmd, out / f"{lin}.log", timeout_h)
+            got = parsers.read_compleasm_summary(summary) if summary.is_file() else {}
+        merged.update(got)
+    return merged or None
 
 
 def run_eukcc(fasta: Path, out: Path, threads: int, clade: str | None = None,
               timeout_h: float | None = None) -> dict | None:
-    res = out / "eukcc.tsv"
+    res = out / "eukcc.tsv"          # EukCC 2.3.1; some 2.x releases wrote eukcc.csv (also tab-separated)
+    if not res.is_file() and (out / "eukcc.csv").is_file():
+        res = out / "eukcc.csv"
     if not res.is_file():
         db = os.environ.get("EUKCC2_DB", "")
         cmd = tool("eukcc") + ["single", "--out", str(out), "--threads", str(threads)]
@@ -87,6 +92,8 @@ def run_eukcc(fasta: Path, out: Path, threads: int, clade: str | None = None,
         if clade:
             cmd += ["--clade", clade]
         run(cmd + [str(fasta)], out.parent / f"{out.name}.log", timeout_h)
+        if not res.is_file() and (out / "eukcc.csv").is_file():
+            res = out / "eukcc.csv"
     return parsers.read_eukcc(res) if res.is_file() else None
 
 

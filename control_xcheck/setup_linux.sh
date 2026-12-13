@@ -20,14 +20,16 @@ if [ ! -x ./micromamba ]; then
   chmod +x micromamba
 fi
 
-mk() {  # name, packages...
+mk() {  # name, packages...  One at a time: they share the package cache.
   local name=$1; shift
-  [ -d "$MAMBA_ROOT_PREFIX/envs/$name" ] || ./micromamba create -y -q -n "$name" -c conda-forge -c bioconda "$@"
+  [ -f "$MAMBA_ROOT_PREFIX/envs/$name/.xc_ok" ] && return 0
+  rm -rf "$MAMBA_ROOT_PREFIX/envs/$name"          # a half-made environment from a failed run
+  ./micromamba create -y -q -n "$name" -c conda-forge -c bioconda "$@"
+  touch "$MAMBA_ROOT_PREFIX/envs/$name/.xc_ok"
 }
-mk cq "compleasm=0.2.10" "skani=0.4.0" ncbi-datasets-cli &
-mk ek "eukcc=2.3.1" "python=3.10" &
-mk ti "tiara=1.0.3" "python=3.8" &
-wait
+mk cq "compleasm=0.2.10" "skani=0.4.0" ncbi-datasets-cli
+mk ek "eukcc=2.3.1" "python=3.10"
+mk ti "tiara=1.0.3" "python=3.8"
 
 E="$MAMBA_ROOT_PREFIX/envs"
 if [ -z "$(ls -d "$XC_HOME"/db/eukcc2_db_ver_* 2>/dev/null)" ]; then

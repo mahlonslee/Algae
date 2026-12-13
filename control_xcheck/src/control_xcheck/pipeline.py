@@ -126,6 +126,10 @@ def bin_row(job: str, ctrl: dict, name: str, prof: dict, refs: dict[str, dict], 
         row.update({
             "euk_qc_tier": qc.get("tier", ""), "euk_qc_completeness": _f(qc.get("completeness")),
             "euk_qc_duplication": _f(qc.get("duplication")),
+            # before cleaning: the same input compleasm sees
+            "euk_qc_completeness_before": _f(qc.get("completeness_before")),
+            "euk_qc_duplication_before": _f(qc.get("duplication_before")),
+            "euk_qc_nuclear_rrna": qc.get("nuclear_rrna", ""),
             "euk_qc_duplication_effective": _f(qc.get("duplication_effective")),
             "euk_qc_nuclear_bp": _f(qc.get("nuclear_bp")),
             "euk_qc_prokaryote_pct": round(100 * prok / inp, 2) if inp and prok is not None else None,
@@ -149,13 +153,21 @@ def checks(row: dict, ctrl: dict) -> list[dict]:
         f"same species needs ANI >= {SPECIES_ANI:g} over >= {SPECIES_AF:g}% of the bin")
     add("reference recovered (skani AF of the reference)", "", row.get("af_ref"), INFO,
         "share of the published genome (organelles included) that the bin covers")
-    add(f"completeness ({lin}_{ODB})", row.get("euk_qc_completeness"), row.get(f"compleasm_{lin}"),
-        _cmp(row.get("euk_qc_completeness"), row.get(f"compleasm_{lin}"), TOLERANCE["completeness"]),
-        "euk_qc (bm-scg scanner + HMMER, after cleaning) vs compleasm on the uncleaned bin")
+    # compleasm runs on the bin as the solver wrote it, so it is compared with euk_qc's numbers
+    # before cleaning when the summary has them.
+    cb = row.get("euk_qc_completeness_before")
+    c_ours = cb if cb is not None else row.get("euk_qc_completeness")
+    add(f"completeness ({lin}_{ODB})", c_ours, row.get(f"compleasm_{lin}"),
+        _cmp(c_ours, row.get(f"compleasm_{lin}"), TOLERANCE["completeness"]),
+        "euk_qc (bm-scg scanner + HMMER) " + ("before cleaning" if cb is not None else "after cleaning")
+        + f" vs compleasm on the bin; euk_qc after cleaning: {_fmt(row.get('euk_qc_completeness'))}")
     add("completeness vs the published genome", "", row.get("completeness_vs_ref"), INFO,
         "compleasm on the bin as % of compleasm on the reference: the share of what is findable")
-    add(f"duplication ({lin}_{ODB})", row.get("euk_qc_duplication"), row.get(f"compleasm_{lin}_dup"),
-        _cmp(row.get("euk_qc_duplication"), row.get(f"compleasm_{lin}_dup"), TOLERANCE["duplication"]))
+    db = row.get("euk_qc_duplication_before")
+    d_ours = db if db is not None else row.get("euk_qc_duplication")
+    add(f"duplication ({lin}_{ODB})", d_ours, row.get(f"compleasm_{lin}_dup"),
+        _cmp(d_ours, row.get(f"compleasm_{lin}_dup"), TOLERANCE["duplication"]),
+        ("before" if db is not None else "after") + " cleaning")
     add("contamination (EukCC)", row.get("euk_qc_duplication_effective"), row.get("eukcc_contamination"),
         _cmp(row.get("euk_qc_duplication_effective"), row.get("eukcc_contamination"), TOLERANCE["contamination"]),
         "euk_qc effective duplication vs EukCC contamination")
@@ -166,8 +178,19 @@ def checks(row: dict, ctrl: dict) -> list[dict]:
         _cmp(row.get("euk_qc_prokaryote_pct"), row.get("tiara_prokarya_pct"), TOLERANCE["prokaryote_bp"]),
         "% of bin bp euk_qc removed as prokaryote vs % Tiara labels prokaryote")
     t_ours, t_ind = row.get("euk_qc_tier"), row.get("independent_tier")
-    add("tier", t_ours, t_ind, MISSING if not t_ours or not t_ind else AGREE if t_ours == t_ind else DISAGREE,
-        "independent tier: compleasm completeness and EukCC contamination on euk_qc's HQ/MQ lines, no rRNA rule")
+    note = "independent tier: compleasm completeness and EukCC contamination on euk_qc's HQ/MQ lines, no rRNA rule"
+    if not t_ours or t_ours == "unscored" or not t_ind:
+        res = MISSING
+    elif t_ours == t_ind:
+        res = AGREE
+    elif t_ours == "MQ" and t_ind == "HQ" and independent_tier(
+            row.get("euk_qc_completeness"), row.get("euk_qc_duplication_effective")) == "HQ":
+        # euk_qc's own numbers pass HQ; it says MQ only for want of a nuclear rRNA
+        res = AGREE
+        note = "euk_qc's numbers pass HQ; MQ only because it found no nuclear 18S/28S"
+    else:
+        res = DISAGREE
+    add("tier", t_ours, t_ind, res, note)
     nb = row.get("euk_qc_nuclear_bp")
     add("nuclear size, Mb", round(nb / 1e6, 2) if nb else None, round(row["bp"] / 1e6, 2) if row.get("bp") else None, INFO,
         "euk_qc nuclear bp after cleaning vs the bin's total bp")
@@ -241,11 +264,11 @@ def report_md(ref_rows: list[dict], bin_rows: list[dict], check_rows: list[dict]
                     lines.append(f"| {c['check']} | {_fmt(c['euk_qc'])} | {_fmt(c['independent'])} | {c['result']} | {c['note']} |")
                 lines.append("")
     if check_rows:
-        bad = [c for c in check_rows if c["result"] == DISAGREE and any(c["bin"] == t for t in targets.values())]
+        bad = [c for c in check_rows if c["result"] == DISAGREE and targets.get(c["job"]) == c["bin"]]
         lines += ["## Verdict", ""]
         if bad:
             lines += [f"**{len(bad)} disagreement(s)** between euk_qc and the independent tools on the target bins:", ""]
-            lines += [f"- {c['job']} `{c['bin']}`: {c['check']}: euk_qc {_fmt(c['euk_qc'])}, independent {_fmt(c['independent'])}"
+            lines += [f"- {c['job']} `{c['bin'] or '-'}`: {c['check']}: euk_qc {_fmt(c['euk_qc'])}, independent {_fmt(c['independent'])}"
                       for c in bad]
         else:
             lines.append("No disagreement between euk_qc and the independent tools on the target bins "
