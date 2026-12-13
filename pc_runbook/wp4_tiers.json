@@ -1,0 +1,65 @@
+{
+ "T4d": {
+  "what": "package 4 M1, depth stress: simulated C. reinhardtii 60x + E. coli 60x, B. subtilis 25x, P. aeruginosa 10x (about 7 Gbp)",
+  "pairs": "{D}/sim/T4d_1.fastq.gz,{D}/sim/T4d_2.fastq.gz",
+  "refs": [
+   "creinh={D}/refs/creinhardtii/GCF_000002595.2_Chlamydomonas_reinhardtii_v5.5_genomic.fna.gz",
+   "ecoli={D}/refs/ecoli/GCF_000005845.2_ASM584v2_genomic.fna.gz",
+   "bsub={D}/refs/bsubtilis/GCF_000009045.1_ASM904v1_genomic.fna.gz",
+   "paer={D}/refs/paeruginosa/GCF_000006765.1_ASM676v1_genomic.fna.gz"
+  ],
+  "sim": {
+   "seed": 41,
+   "genomes": [
+    "{D}/refs/creinhardtii/GCF_000002595.2_Chlamydomonas_reinhardtii_v5.5_genomic.fna.gz:60",
+    "{D}/refs/ecoli/GCF_000005845.2_ASM584v2_genomic.fna.gz:60",
+    "{D}/refs/bsubtilis/GCF_000009045.1_ASM904v1_genomic.fna.gz:25",
+    "{D}/refs/paeruginosa/GCF_000006765.1_ASM676v1_genomic.fna.gz:10"
+   ]
+  }
+ },
+ "T5e": {
+  "what": "package 4 P3, equal-depth host: T1 reads + simulated A. thaliana 30x (about 4 Gbp extra)",
+  "pairs": "{D}/sim/T5e_1.fastq.gz,{D}/sim/T5e_2.fastq.gz",
+  "refs": [
+   "tauri={D}/refs/otauri/GCF_000214015.3_version_140606_genomic.fna.gz",
+   "athal={D}/refs/athaliana/GCF_000001735.4_TAIR10.1_genomic.fna.gz"
+  ],
+  "sim": {
+   "seed": 51,
+   "genomes": [
+    "{D}/refs/athaliana/GCF_000001735.4_TAIR10.1_genomic.fna.gz:30"
+   ],
+   "append": "T1"
+  }
+ },
+ "T9": {
+  "what": "package 4 P4, marker-poor soup: six eukaryotes at 3x (O. tauri, O. lucimarinus, C. reinhardtii, N. oceanica, P. tricornutum, A. thaliana chromosome 1) + the three T4 bacteria at 10x",
+  "pairs": "{D}/sim/T9_1.fastq.gz,{D}/sim/T9_2.fastq.gz",
+  "refs": [
+   "tauri={D}/refs/otauri/GCF_000214015.3_version_140606_genomic.fna.gz",
+   "luci={D}/refs/olucimarinus/GCF_000092065.1_ASM9206v1_genomic.fna.gz",
+   "creinh={D}/refs/creinhardtii/GCF_000002595.2_Chlamydomonas_reinhardtii_v5.5_genomic.fna.gz",
+   "noce={D}/refs/noceanica/GCA_051622145.2_ASM5162214v2_genomic.fna.gz",
+   "ptri={D}/refs/ptricornutum/GCF_000150955.2_ASM15095v2_genomic.fna.gz",
+   "athal1={D}/sim/athaliana_chr1.fna.gz",
+   "ecoli={D}/refs/ecoli/GCF_000005845.2_ASM584v2_genomic.fna.gz",
+   "bsub={D}/refs/bsubtilis/GCF_000009045.1_ASM904v1_genomic.fna.gz",
+   "paer={D}/refs/paeruginosa/GCF_000006765.1_ASM676v1_genomic.fna.gz"
+  ],
+  "sim": {
+   "seed": 91,
+   "genomes": [
+    "{D}/refs/otauri/GCF_000214015.3_version_140606_genomic.fna.gz:3",
+    "{D}/refs/olucimarinus/GCF_000092065.1_ASM9206v1_genomic.fna.gz:3",
+    "{D}/refs/creinhardtii/GCF_000002595.2_Chlamydomonas_reinhardtii_v5.5_genomic.fna.gz:3",
+    "{D}/refs/noceanica/GCA_051622145.2_ASM5162214v2_genomic.fna.gz:3",
+    "{D}/refs/ptricornutum/GCF_000150955.2_ASM15095v2_genomic.fna.gz:3",
+    "{D}/sim/athaliana_chr1.fna.gz:3",
+    "{D}/refs/ecoli/GCF_000005845.2_ASM584v2_genomic.fna.gz:10",
+    "{D}/refs/bsubtilis/GCF_000009045.1_ASM904v1_genomic.fna.gz:10",
+    "{D}/refs/paeruginosa/GCF_000006765.1_ASM676v1_genomic.fna.gz:10"
+   ]
+  }
+ }
+}

@@ -52,8 +52,11 @@ PYTHONPATH = 'C:\LLM Projects\Algae_ID\python'           # ADJUST: where opus_on
 
 [commands]
 # One list item per argument. {out} is always the step's own output folder.
-# The solver with the algae profile. Check the flag names against the windows-port branch.
-bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{out}", "--no-uemb", "--algae"]
+# The solver with the algae profile. --algae turns on the eukaryote rejoin, and run.py refuses to start it
+# without euk_busco_dirs (UNIVERSAL,LINEAGE,...). euk_markers lets the package 4 ceiling confirm a large alga.
+bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{out}", "--no-uemb", "--algae",
+       "--set", "euk_markers=true",
+       "--set", "euk_busco_dirs=D:/Algae_Data/busco/x_eukaryota/eukaryota_odb12.2,D:/Algae_Data/busco/x_chlorophyta/chlorophyta_odb12.2,D:/Algae_Data/busco/x_stramenopiles/stramenopiles_odb12.2"]   # ADJUST
 # Optional extra inputs for the eukaryote check. Each must write its result to {out}.
 # {query} is all candidate bins in one FASTA; {bins_dir} holds them one file per bin.
 # tiara = ['C:\envs\tiara\Scripts\tiara.exe', "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
