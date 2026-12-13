@@ -70,6 +70,10 @@ NODES = [
     (999010, 6073, "genus", "Homonyma"),                       # a cnidarian genus ...
     (999011, 3041, "genus", "Homonyma"),                       # ... and a green-algal one of the same name
     (1117, 2, "phylum", "Cyanobacteriota"),
+    (10239, 1, "superkingdom", "Viruses"),
+    (10292, 10239, "family", "Herpesviridae"),
+    (10298, 10292, "species", "Human alphaherpesvirus 1"),
+    (181082, 10239, "species", "Chlorella virus PBCV1"),
     (1142, 1117, "genus", "Synechocystis"),
     (1148, 1142, "species", "Synechocystis sp. PCC 6803"),
 ]
@@ -99,6 +103,8 @@ ASSEMBLIES = [
     ("GCF_900000002.1", 999002, 999002, "Candidatus Nofamilia alpha", "na", "Contig", "2020/01/01", "latest", True, 5),
     ("GCF_900000003.1", 999003, 999003, "Candidatus Nofamilia beta", "na", "Complete Genome", "2019/01/01", "latest", True, 5),
     ("GCF_000009725.1", 1148, 1148, "Synechocystis sp. PCC 6803", "reference genome", "Complete Genome", "2003/05/01", "latest", True, 30),
+    # a viral assembly: viruses come from the RefSeq release viral division instead
+    ("GCF_000859985.2", 10298, 10298, "Human alphaherpesvirus 1", "reference genome", "Complete Genome", "2009/01/01", "latest", False, 0),
     # replaced version: ignored
     ("GCF_000001405.39", 9606, 9606, "Homo sapiens", "na", "Chromosome", "2019/02/28", "replaced", True, 30),
 ]
@@ -194,11 +200,16 @@ def build_mirror(root: Path, base_url: str, seed: int = 7) -> dict:
           "YP_000000004.1": ("Notareal organismus", protein(rng))}          # unresolved
     mt = {"YP_000000101.1": ("Homo sapiens", protein(rng)),
           "YP_000000102.1": ("Acropora millepora", protein(rng))}
-    for div, prots, k in (("plastid", pl, 1), ("mitochondrion", mt, 1)):
+    vir = {"YP_000000201.1": ("Human alphaherpesvirus 1", protein(rng)),
+           "YP_000000202.1": ("Chlorella virus PBCV1", protein(rng)),
+           "YP_000000203.1": ("Unnamed phage X", protein(rng))}
+    truth["viral"] = vir
+    for div, prots, k in (("plastid", pl, 1), ("mitochondrion", mt, 1), ("viral", vir, 1)):
         _gz(root / "refseq" / "release" / div / f"{div}.{k}.protein.faa.gz",
             "".join(f">{sid} photosystem protein ({div}) [{org}]\n{s}\n" for sid, (org, s) in prots.items()))
         (root / "refseq" / "release" / div / f"{div}.{k}.1.genomic.fna.gz").write_bytes(b"")
-        truth["organelle"].update({sid: (div, org, s) for sid, (org, s) in prots.items()})
+        if div != "viral":
+            truth["organelle"].update({sid: (div, org, s) for sid, (org, s) in prots.items()})
 
     # EukProt
     ep = root / "eukprot"

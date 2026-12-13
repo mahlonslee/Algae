@@ -69,10 +69,18 @@ DEFAULT_RULES = [
     {"name": "cyanobacteria", "clades": [1117], "per": "genus"},
     {"name": "bacteria", "clades": [2], "per": "family"},
     {"name": "archaea", "clades": [2157], "per": "family"},
-    {"name": "giant_viruses", "clades": [2732007], "per": "genus"},          # Nucleocytoviricota
-    {"name": "viruses", "clades": [10239], "per": "family"},
 ]
 ORGANELLE_DIVISIONS = {"plastid": "plastid", "mitochondrion": "mitochondrion"}
+VIRUSES = 10239
+# Viruses come from the RefSeq release viral division, not from per-assembly
+# files: most viral RefSeq assemblies have no *_protein.faa.gz under genomes/all.
+
+
+def missing_tolerated(n_missing: int, n_picks: int) -> bool:
+    """A handful of assemblies without a downloadable protein file (withdrawn
+    or never annotated) cannot block the build; more than that looks like an
+    outage. Same rule as genome_ani: at most 10, or 2% of the picks."""
+    return n_missing <= max(10, int(0.02 * n_picks))
 EUKPROT_SKIP_CLADES = ("Metazoa", "Fungi", "Embryophyta")
 
 GROUP_RANKS = ["species", "genus", "family", "order", "class", "phylum", "kingdom", "superkingdom", "domain"]
@@ -349,7 +357,7 @@ class Assembly:
         # ~ protein-coding genes x 1.3 isoforms x 520 bytes; prokaryotes and viruses have no isoforms
         if not self.proteins:
             return 1_500_000
-        iso = 1.0 if self.rule in ("bacteria", "archaea", "cyanobacteria", "viruses", "giant_viruses") else 1.3
+        iso = 1.0 if self.rule in ("bacteria", "archaea", "cyanobacteria") else 1.3
         return int(self.proteins * iso * 520)
 
 
@@ -553,6 +561,7 @@ class Build:
     keep_fasta: bool = False
     clean: bool = False
     allow_missing: bool = False
+    viruses: bool = True
     summary_name: str = "assembly_summary_refseq.txt"
 
     def run(self) -> int:
@@ -580,12 +589,22 @@ class Build:
 
         # downloads ------------------------------------------------------------------
         got, missing = self._download_assemblies(picks, groups)
-        if missing and not self.allow_missing:
-            log(f"stopping before the database is built: {len(missing)} assemblies could not be downloaded "
-                f"({', '.join(missing[:10])}{'...' if len(missing) > 10 else ''}). Run the same command again "
-                f"to retry them, or add --allow-missing to build without them.")
-            return 3
+        if missing:
+            log(f"download: retrying the {len(missing)} groups that failed")
+            again, missing = self._download_assemblies([a for a in picks if a.accession in set(missing)], groups)
+            got = sorted(got + again, key=lambda x: x[0].accession)
+        if missing:
+            shown = f"{', '.join(missing[:10])}{'...' if len(missing) > 10 else ''}"
+            if self.allow_missing or missing_tolerated(len(missing), len(picks)):
+                log(f"WARNING: building without {len(missing)} of {len(picks)} RefSeq assemblies that have no "
+                    f"downloadable protein file ({shown}); they are listed in {self.name}.build.json")
+            else:
+                log(f"stopping before the database is built: {len(missing)} of {len(picks)} assemblies could not "
+                    f"be downloaded ({shown}), more than 10 or 2%, which looks like a network or NCBI problem. "
+                    f"Run the same command again to retry them, or add --allow-missing to build without them.")
+                return 3
         organelle_files = self._download_organelles() if self.organelles else {}
+        viral_files = self._download_division("viral") if self.viruses else []
         eukprot = self._download_eukprot() if self.eukprot else None
 
         # combine ------------------------------------------------------------------------
@@ -598,6 +617,7 @@ class Build:
                        "organelles": sorted(str(p) for fs in organelle_files.values() for p in fs),
                        "eukprot": [str(p) for p in eukprot] if eukprot else None,
                        "eukprot_size": eukprot[1].stat().st_size if eukprot else None,
+                       "viral": sorted(str(p) for p in viral_files),
                        "eukprot_all": self.eukprot_all, "missing": missing}
         stats = None
         if marker.exists() and faa.exists() and tmap.exists() and osub.exists():
@@ -607,7 +627,7 @@ class Build:
                 log(f"combine: already done from the same inputs ({stats['proteins']:,} proteins), reusing {faa}")
         if stats is None:
             marker.unlink(missing_ok=True)
-            stats = self._combine(tax, got, organelle_files, eukprot, faa, tmap, osub)
+            stats = self._combine(tax, got, organelle_files, eukprot, faa, tmap, osub, viral_files)
             stats["missing_assemblies"] = missing
             marker.write_text(json.dumps({"fingerprint": fingerprint, "stats": stats}, indent=2), encoding="utf-8")
 
@@ -658,7 +678,7 @@ class Build:
             est = sum(a.est_bytes for a in sel)
             total += est
             log(f"plan: {rule['name']:<20} {len(sel):>5} assemblies  ~{est / 1e9:5.1f} GB of protein FASTA")
-        extra = (0.6 if self.organelles else 0) + (7.5 if self.eukprot else 0)
+        extra = (0.6 if self.organelles else 0) + (7.5 if self.eukprot else 0) + (0.4 if self.viruses else 0)
         log(f"plan: RefSeq total ~{total / 1e9:.1f} GB; with organelles and EukProt (before its "
             f"overlap is dropped) up to ~{total / 1e9 + extra:.0f} GB. The .dmnd is about the same size. "
             f"List: {plan}")
@@ -698,16 +718,17 @@ class Build:
         got.sort(key=lambda x: x[0].accession)
         return got, sorted(failed)
 
+    def _download_division(self, div: str) -> list[Path]:
+        url = f"{self.base}/refseq/release/{div}"
+        names = list_dir(url, rf"{div}\.\d+\.protein\.faa\.gz")
+        if not names:
+            raise SystemExit(f"no protein files listed at {url}/")
+        files = [download(f"{url}/{n}", self.cache / "division" / n, check_gzip=True) for n in names]
+        log(f"RefSeq release {div}: {len(names)} protein file(s)")
+        return files
+
     def _download_organelles(self) -> dict[str, list[Path]]:
-        out = {}
-        for div, kind in ORGANELLE_DIVISIONS.items():
-            url = f"{self.base}/refseq/release/{div}"
-            names = list_dir(url, rf"{div}\.\d+\.protein\.faa\.gz")
-            if not names:
-                raise SystemExit(f"no protein files listed at {url}/")
-            out[kind] = [download(f"{url}/{n}", self.cache / "organelle" / n, check_gzip=True) for n in names]
-            log(f"organelles: {len(names)} {div} protein file(s)")
-        return out
+        return {kind: self._download_division(div) for div, kind in ORGANELLE_DIVISIONS.items()}
 
     def _download_eukprot(self):
         meta = download(self.eukprot_metadata, self.cache / "eukprot" / "EukProt_included_data_sets.txt")
@@ -717,12 +738,12 @@ class Build:
         return meta, tgz
 
     # ----------------------------------------------------------------------------------
-    def _combine(self, tax, got, organelle_files, eukprot, faa, tmap, osub) -> dict:
+    def _combine(self, tax, got, organelle_files, eukprot, faa, tmap, osub, viral_files=()) -> dict:
         stats: dict = {"assemblies": len(got), "proteins": 0, "by_source": {}}
         # names to resolve: organelle organisms and EukProt species
         wanted: set[str] = set()
         org_names: dict[Path, set[str]] = {}
-        for files in organelle_files.values():
+        for files in list(organelle_files.values()) + [list(viral_files)]:
             for f in files:
                 with gzip.open(f, "rt", encoding="utf-8", errors="replace") as fh:
                     names = {organism_of(l) for l in fh if l.startswith(">")}
@@ -738,9 +759,9 @@ class Build:
         log(f"combine: resolving {len(wanted):,} organism names against names.dmp")
         cands = tax.names_to_taxids(wanted)
 
-        def name_taxid(names, avoid=()) -> int | None:
+        def name_taxid(names, avoid=(), under=EUKARYOTA) -> int | None:
             for n in names:
-                t = tax.pick(cands.get(n.lower(), []), avoid=avoid)
+                t = tax.pick(cands.get(n.lower(), []), under=under, avoid=avoid)
                 if t:
                     return t
             return None
@@ -748,7 +769,7 @@ class Build:
         tmp_faa, tmp_map, tmp_osub = (Path(str(p) + ".tmp") for p in (faa, tmap, osub))
         w = Writer(tmp_faa, tmp_map)
         try:
-            self._write_all(w, tax, got, organelle_files, eukprot, rows, name_taxid, tmp_osub, stats)
+            self._write_all(w, tax, got, organelle_files, eukprot, rows, name_taxid, tmp_osub, stats, viral_files)
         finally:
             w.close()
         for tmp, final in ((tmp_faa, faa), (tmp_map, tmap), (tmp_osub, osub)):
@@ -756,7 +777,7 @@ class Build:
         log(f"combine: {w.n:,} proteins, {w.residues / 1e9:.2f} G residues")
         return stats
 
-    def _write_all(self, w, tax, got, organelle_files, eukprot, rows, name_taxid, tmp_osub, stats):
+    def _write_all(self, w, tax, got, organelle_files, eukprot, rows, name_taxid, tmp_osub, stats, viral_files=()):
         refseq_species = set()
         for a, path in got:
             n0 = w.n
@@ -788,6 +809,21 @@ class Build:
             log(f"combine: organelle proteins added; {unresolved:,} had an organism name not in the taxdump "
                 f"(kept, as Eukaryota)")
         stats["organelle_unresolved_names"] = unresolved
+
+        if viral_files:
+            n0, unresolved = w.n, 0
+            for f in viral_files:
+                with gzip.open(f, "rt", encoding="utf-8", errors="replace") as fh:
+                    for head, seq in read_faa(fh):
+                        org = organism_of(head)
+                        t = name_taxid([org], under=VIRUSES) if org else None
+                        if t is None or VIRUSES not in tax.path(t):
+                            unresolved += 1
+                            t = VIRUSES
+                        w.add(head.split()[0], seq, t)
+            stats["by_source"]["viral"] = w.n - n0
+            stats["viral_unresolved_names"] = unresolved
+            log(f"combine: {w.n - n0:,} viral proteins; {unresolved:,} kept as Viruses (name not in the taxdump)")
 
         if eukprot:
             stats["eukprot"] = self._add_eukprot(w, tax, rows, eukprot[1], name_taxid, refseq_species)
@@ -904,11 +940,13 @@ def add_parser(sub) -> None:
     b.add_argument("--no-eukprot", action="store_true", help="leave EukProt out (saves a 5.5 GB download)")
     b.add_argument("--eukprot-all", action="store_true",
                    help="keep EukProt animal, fungal, land-plant and RefSeq-duplicate sets too")
+    b.add_argument("--no-viruses", action="store_true", help="leave out RefSeq viral proteins")
     b.add_argument("--no-organelles", action="store_true", help="leave out RefSeq plastid and mitochondrion proteins")
     b.add_argument("--max-assemblies", type=int, default=0, help="cap the RefSeq assemblies (for a quick test build)")
     b.add_argument("--keep-fasta", action="store_true", help="keep the combined FASTA in the cache after the build")
     b.add_argument("--allow-missing", action="store_true",
-                   help="build even if some RefSeq protein files could not be downloaded (they are listed in build.json)")
+                   help="build even if more than 10 (or 2%%) of the RefSeq protein files could not be downloaded "
+                        "(fewer are always tolerated; all are listed in build.json)")
     b.add_argument("--clean", action="store_true", help="delete the download cache after a successful build")
     b.add_argument("--ncbi-base", default=NCBI, help=argparse.SUPPRESS)
     b.add_argument("--eukprot-proteins-url", default=EUKPROT_PROTEINS, help=argparse.SUPPRESS)
@@ -931,5 +969,5 @@ def cmd_build_db(args) -> int:
               eukprot_size=args.eukprot_size if args.eukprot_size > 0 else None,
               organelles=not args.no_organelles, max_assemblies=args.max_assemblies,
               plan_only=args.plan_only, keep_fasta=args.keep_fasta, clean=args.clean,
-              allow_missing=args.allow_missing)
+              allow_missing=args.allow_missing, viruses=not args.no_viruses)
     return b.run()

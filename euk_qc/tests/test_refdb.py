@@ -155,6 +155,10 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
     assert all(tmap[k] == 3041 for k in truth["eukprot"]["EP00004"])   # genus unknown -> Chlorophyta
     assert all(tmap[k] == 999011 for k in truth["eukprot"]["EP00005"])  # not the cnidarian homonym
     assert build["eukprot"]["data_sets_used"] == 3
+    # viruses from the RefSeq release viral division, not per assembly
+    assert "GCF_000859985.2" not in _plan(out)
+    assert tmap["YP_000000201.1"] == 10298 and tmap["YP_000000202.1"] == 181082
+    assert tmap["YP_000000203.1"] == 10239
 
     osub = (out / "organelle_subjects.tsv").read_text().splitlines()
     kinds = dict(l.split("\t") for l in osub if not l.startswith("#"))
@@ -216,11 +220,31 @@ def test_failed_download_stops_before_makedb(mirror, tmp_path, monkeypatch):
     monkeypatch.setattr(refdb.Assembly, "protein_url",
                         lambda self, base: real(self, base) + ("x" if self.taxid == 1148 else ""))
     out = tmp_path / "db"
+    monkeypatch.setattr(refdb, "missing_tolerated", lambda n, total: False)   # as if many had failed
     assert main(_args(mirror, out, "--diamond", DIAMOND, "--no-eukprot")) == 3
     assert not (out / "algae_ref.dmnd").exists()
     assert main(_args(mirror, out, "--diamond", DIAMOND, "--no-eukprot", "--allow-missing")) == 0
     build = json.loads((out / "algae_ref.build.json").read_text())
     assert build["missing_assemblies"] == ["GCF_000009725.1"] and build["self_test"] == "ok"
+
+
+@pytest.mark.skipif(not DIAMOND, reason="needs a diamond binary (PATH or DIAMOND=...)")
+def test_a_few_missing_assemblies_do_not_block_the_build(mirror, tmp_path, monkeypatch):
+    monkeypatch.setattr(refdb.time, "sleep", lambda s: None)
+    real = refdb.Assembly.protein_url
+    monkeypatch.setattr(refdb.Assembly, "protein_url",
+                        lambda self, base: real(self, base) + ("x" if self.taxid == 1148 else ""))
+    out = tmp_path / "db"
+    assert main(_args(mirror, out, "--diamond", DIAMOND, "--no-eukprot")) == 0
+    build = json.loads((out / "algae_ref.build.json").read_text())
+    assert build["missing_assemblies"] == ["GCF_000009725.1"] and build["assemblies"] == 8
+
+
+def test_missing_tolerance_rule():
+    assert refdb.missing_tolerated(5, 1913)          # Dan's first real build
+    assert refdb.missing_tolerated(10, 100)
+    assert not refdb.missing_tolerated(11, 100)
+    assert refdb.missing_tolerated(38, 1913) and not refdb.missing_tolerated(39, 1913)
 
 
 @pytest.mark.skipif(not DIAMOND, reason="needs a diamond binary (PATH or DIAMOND=...)")
