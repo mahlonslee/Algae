@@ -9,6 +9,7 @@ of its parent plus "_X", the convention PR2 itself uses.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -102,6 +103,48 @@ def lca(lineages: Iterable[Lineage]) -> Lineage:
         if len(names) != 1:
             break
         out.append(names.pop())
+    return tuple(out)
+
+
+_PLACEHOLDER = re.compile(r"_X+$|_X+_sp\.$|_sp\.$")
+
+
+def is_placeholder(name: str) -> bool:
+    """PR2's stand-ins for a missing or unnamed taxon: 'Dinophyceae_XXX',
+    'Cryptomonadales_X', 'Dinophyceae_XXX_sp.', 'Chlorella_sp.'."""
+    return bool(_PLACEHOLDER.search(name))
+
+
+def majority_lineage(lineages: Iterable[Lineage], fraction: float) -> Lineage:
+    """Deepest lineage that at least `fraction` of `lineages` share.
+
+    Walks down the ranks keeping the most common name among the lineages
+    that still agree with the names chosen above; the walk stops when that
+    name's lineages fall below `fraction` of all of them. fraction=1.0 is
+    the strict lowest common ancestor (`lca`). A lower fraction lets a few
+    mislabelled or synonym references (PR2 still carries Phaeodactylum
+    tricornutum's old name, Nitzschia closterium f. minutissima) sit in the
+    tie window without hiding a lineage every other tied hit agrees on."""
+    lineages = list(lineages)
+    if not lineages:
+        return ()
+    if fraction >= 1.0:
+        return lca(lineages)
+    need = fraction * len(lineages)
+    active = lineages
+    out: list[str] = []
+    for i in range(len(RANKS)):
+        counts: dict[str, int] = {}
+        for lin in active:
+            if len(lin) > i:
+                counts[lin[i]] = counts.get(lin[i], 0) + 1
+        if not counts:
+            break
+        name = max(sorted(counts), key=counts.get)
+        if counts[name] < need:
+            break
+        out.append(name)
+        active = [lin for lin in active if len(lin) > i and lin[i] == name]
     return tuple(out)
 
 

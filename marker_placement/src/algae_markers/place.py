@@ -5,7 +5,9 @@ its own way:
 
 1. Best-hit classification. BLAST against the reference set; the lineage is
    the lowest common ancestor of all hits within `tie_window` percent of the
-   best identity, cut back to the finest rank the best identity supports.
+   best identity (or, for near-identical hits, the named genus nearly all of
+   them agree on: see `tie_consensus`), cut back to the finest rank the best
+   identity supports.
    The best identity alone gives the novelty call (known species, new
    species, new genus ... candidate) from the marker's rank thresholds.
 2. Tree placement. The query, its closest references (one per species) and
@@ -40,7 +42,9 @@ from .taxonomy import (
     Lineage,
     consistent,
     lca,
+    is_placeholder,
     lineage_to_str,
+    majority_lineage,
 )
 from .tools import Toolbox, run, run_blast
 
@@ -51,6 +55,18 @@ class PlaceParams:
     max_target_seqs: int = 250
     min_query_cov: float = 0.7  # alignment must span this share of the query
     tie_window: float = 0.5  # percent identity below the best still counted
+    # Near-identical hits only: when the best identity reaches
+    # `tie_consensus_min_identity` and at least `tie_consensus` of the tied
+    # hits agree down to a named genus, that lineage is kept even though a
+    # few tied references disagree. Otherwise the lineage is the strict LCA of
+    # the tied hits. This stops a few synonym or mislabelled references from
+    # cutting a known alga back to its subdivision (Phaeodactylum tricornutum:
+    # 43 of 47 tied hits, the rest its old name Nitzschia closterium
+    # f. minutissima and three Cymbella/Cocconeis records). A majority that
+    # only reaches a placeholder (Dinophyceae_XXX, Cryptomonadales_X) never
+    # overrules. tie_consensus=1.0 turns this off.
+    tie_consensus: float = 0.9
+    tie_consensus_min_identity: float = 99.5
     n_neighbours: int = 15  # closest references (one per species) in the tree
     use_backbone: bool = True
     tree: str = "fasttree"  # fasttree | iqtree | none
@@ -132,12 +148,20 @@ def classify(hits: list[Hit], ref: RefSet, p: PlaceParams, pl: Placement) -> lis
     pl.best_identity = round(best.pident, 2)
     pl.best_ref_lineage = lineage_to_str(ref.taxonomy[best.ref])
     tied = [ref.taxonomy[h.ref] for h in valid if h.pident >= best.pident - p.tie_window]
-    lineage = lca(tied)
+    lineage = strict = lca(tied)
+    if p.tie_consensus < 1.0 and best.pident >= p.tie_consensus_min_identity:
+        majority = majority_lineage(tied, p.tie_consensus)
+        genus = RANK_INDEX["genus"]
+        if len(majority) > max(len(strict), genus) and not is_placeholder(majority[genus]):
+            lineage = majority
     th = ref.thresholds_for(ref.taxonomy[best.ref])
     rank = th.deepest_rank(best.pident)
     # Ranks above class are always kept; below that only what identity supports.
     max_depth = RANK_INDEX[rank] + 1 if rank else RANK_INDEX["class"]
     lineage = lineage[:max_depth]
+    if len(lineage) > len(strict):
+        # named past the point where every tied hit agrees: say so
+        pl.flags.append("minority_tied_hits_overruled")
     pl.blast_lineage = lineage_to_str(lineage)
     pl.blast_rank = RANKS[len(lineage) - 1] if lineage else ""
     pl.novelty = th.novelty(best.pident)

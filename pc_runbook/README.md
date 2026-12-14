@@ -172,3 +172,7 @@ Not checked:
 - Any real solver or pilot run.
 
 The first real run of each step is the test.
+
+## Pilot batch notes
+
+- Batch 2: co-assembly off by default (Dan, 2026-12-13) until the re-download fix lands.
