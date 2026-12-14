@@ -117,3 +117,4 @@ def test_never_raises(tmp_path):
     (tmp_path / "bins").mkdir()
     (tmp_path / "bins" / "unified_manifest.json").write_text("{not json")
     assert write_job(_job(), tmp_path / "bins", tmp_path / "qc", tmp_path / "out") == 0
+

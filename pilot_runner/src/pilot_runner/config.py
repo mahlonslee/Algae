@@ -238,8 +238,14 @@ class Config:
     def has_command(self, name: str) -> bool:
         return bool(self.raw["commands"].get(name))
 
+    # Thread pools that otherwise take every logical CPU: the solver's Rust library, NumPy's BLAS,
+    # numba, OpenMP. Capped at [run] threads (Dan's CPU limit) unless [env] / [stage_env] set them.
+    THREAD_ENV = ("BM_ONEPHASE_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+                  "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS")
+
     def env_for(self, stage: str) -> dict:
-        env = {str(k): str(v) for k, v in self.raw["env"].items()}
+        env = {k: str(int(self.run["threads"])) for k in self.THREAD_ENV}
+        env.update({str(k): str(v) for k, v in self.raw["env"].items()})
         env.update({str(k): str(v) for k, v in self.raw["stage_env"].get(stage, {}).items()})
         extra = []
         if stage == "qc" and self.path("euk_qc_src"):
