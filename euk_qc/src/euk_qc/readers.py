@@ -42,6 +42,8 @@ _DEPTH_PATTERNS = [
 _CIRCULAR_PATTERNS = [
     re.compile(r"(?:^|[\s;])(?:circular|suggestCircular|is_circular)=(?:true|yes|y|1)\b", re.I),
     re.compile(r"(?:^|\s)circular(?:\s|$)", re.I),
+    # opus_onephase names closed circles {bin}_c{j}_len{N}_circ[_...]
+    re.compile(r"_circ(?:_|\s|$)"),
 ]
 
 
@@ -147,8 +149,11 @@ def read_host_screen(path: str | Path) -> dict[str, HostKmerHit]:
         hits = _int(get("host_hits"))
         if hits <= 0 or not get("containment"):
             continue
-        out[first_word(get("contig"))] = HostKmerHit(get("host") or "host", _int(get("sampled")), hits,
-                                                    float(get("containment")))
+        sampled = _int(get("sampled"))
+        # the TSV rounds containment to 4 decimals; recompute it from the integer counts so a
+        # contig just under the threshold is not called host here and clean by host_filter
+        containment = hits / sampled if sampled > 0 else float(get("containment"))
+        out[first_word(get("contig"))] = HostKmerHit(get("host") or "host", sampled, hits, containment)
     return out
 
 

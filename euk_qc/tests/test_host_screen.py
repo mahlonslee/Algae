@@ -1,5 +1,6 @@
 """The nucleotide stage of the host veto: host_filter's k-mer screen (--host-screen)."""
 
+import pytest
 from conftest import Scenario, clean_alga
 
 from euk_qc.cli import main
@@ -107,3 +108,27 @@ def test_read_host_screen_and_bad_table(tmp_root):
     rc = main(["run", "--bins", str(tmp_root / "bins"), "--out", str(tmp_root / "o"),
                "--host-screen", str(bad)])
     assert rc == 2
+
+
+def test_containment_is_recomputed_from_the_counts_not_the_rounded_column(tmp_root):
+    # HF-4: 602/2007 = 0.29995 is written as 0.3000; host_filter calls it clean, and so must euk_qc
+    tsv = screen_file(tmp_root, [("edge", 2007, 602, "acropora"), ("over", 2000, 600, "acropora")])
+    got = read_host_screen(tsv)
+    assert got["edge"].containment == 602 / 2007 < 0.3
+    assert got["over"].containment == 0.3
+    s = clean_alga(completeness=80)
+    s.contig("edge", 250_000, 30.0, tiara=("eukarya", "n/a"))
+    s.contig("over", 250_000, 30.0, tiara=("eukarya", "n/a"))
+    c = s.run(tmp_root, "--host-screen", str(tsv))["_contigs"]
+    assert c["edge"] == "eukaryote" and c["over"] == "host"
+
+
+def test_host_screen_round_trip_agrees_with_host_filter(tmp_root):
+    screen = pytest.importorskip("host_filter.screen")
+    rows = [screen.ContigResult("edge", "bin1", 250_000, 2007, 602, 602 / 2007, "acropora", "clean", ""),
+            screen.ContigResult("over", "bin1", 250_000, 2000, 600, 0.3, "acropora", "host", "")]
+    p = tmp_root / "host_screen.tsv"
+    screen.write_table(p, rows)
+    got = read_host_screen(p)
+    for r in rows:
+        assert (got[r.contig].containment >= screen.DEFAULT_MIN_CONTAINMENT) == (r.call == "host")

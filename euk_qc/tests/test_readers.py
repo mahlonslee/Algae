@@ -18,6 +18,11 @@ def test_header_depth_and_circularity():
     assert parse_header("u12 depth=8 circular=true") == (8.0, True)
     assert parse_header("tig1 len=100 suggestCircular=yes") == (None, True)
     assert parse_header("plain") == (None, False)
+    # opus_onephase solver names: a _circ token marks a closed circle
+    assert parse_header("ns1circ0000_c0_len117400_circ") == (None, True)
+    assert parse_header("b3_c2_len9000_circ_attached_depth_discordant") == (None, True)
+    assert parse_header("b3_c2_len9000_circular_x") == (None, False)
+    assert parse_header("b3_c2_len9000") == (None, False)
 
 
 def test_fasta_gz_and_crlf(tmp_path):
