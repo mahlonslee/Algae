@@ -284,6 +284,36 @@ def test_summary_flags():
     assert "host_animal" in s.flags
 
 
+def test_rbcl_without_hit_does_not_hide_plastid_16s():
+    """MK-1: an rbcL locus whose placement found no reference hit must not blank a good 16S call."""
+    loci = [_loc("n1", "18S", "18S_nuclear"), _loc("p16", "16S_plastid", "16S_plastid"),
+            _loc("prb", "rbcL", "rbcL_plastid")]
+    no_hit = Placement(locus_id="prb", marker="rbcL", query_length=1400, flags=["no_full_length_hit"])
+    s = summarise_bin("b", loci, [_pl("n1", "18S", GREEN, "known_species"),
+                                  _pl("p16", "16S_plastid", STRAM, "known_species", 99.8), no_hit])
+    assert s.plastid_lineage == STRAM and s.plastid_novelty == "known_species"
+    assert s.plastid_best_identity == 99.8
+    assert "nuclear_plastid_disagree" in s.flags and "rbcL_no_full_length_hit" in s.flags
+    # an rbcL with a hit still wins over 16S
+    s = summarise_bin("b", loci, [_pl("p16", "16S_plastid", STRAM, "known_species", 99.8),
+                                  _pl("prb", "rbcL", GREEN, "new_species_candidate", 97.0)])
+    assert s.plastid_lineage == GREEN
+    # nothing hit: still reported from rbcL, as before
+    s = summarise_bin("b", loci, [Placement(locus_id="p16", marker="16S_plastid", query_length=1500), no_hit])
+    assert s.plastid_best_identity is None and s.plastid_novelty == no_hit.novelty
+
+
+def test_bare_header_contig_is_named(tmp_path: Path):
+    """MK-2: a bare '>' header used to crash extract_bin with IndexError."""
+    from algae_markers.extract import _read_bin_contigs
+    f = tmp_path / "b.fa"
+    f.write_text(">NODE_1 len=8\nacgtacgt\n>\nGGGGCCCC\n>   \nTTTT\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="no name"):
+        contigs, names = _read_bin_contigs(f)
+    assert contigs == {"c1": "ACGTACGT", "c2": "GGGGCCCC", "c3": "TTTT"}
+    assert names == {"c1": "NODE_1", "c2": "unnamed_contig_2", "c3": "unnamed_contig_3"}
+
+
 # ---------------------------------------------------------------- tools
 
 def test_toolbox_tool_dir(tmp_path: Path):

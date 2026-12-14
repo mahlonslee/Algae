@@ -23,11 +23,12 @@ from __future__ import annotations
 
 import json
 import tempfile
+import warnings
 from dataclasses import asdict, dataclass, field
 from importlib import resources
 from pathlib import Path
 
-from .fasta import read_fasta, revcomp, translate, write_fasta
+from .fasta import read_fasta, revcomp, seq_id, translate, write_fasta
 from .tools import Toolbox, makeblastdb, run_blast
 
 BLAST_FIELDS = "qseqid sseqid pident length qstart qend sstart send evalue bitscore qlen slen"
@@ -368,6 +369,22 @@ def seed_path(name: str) -> Path:
     return Path(str(resources.files("algae_markers") / "data" / name))
 
 
+def _read_bin_contigs(bin_fasta: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Contigs renamed c1..cN, and each one's own id (the header's first word). A contig with
+    an empty header is kept and called unnamed_contig_<n>, n being its place in the file."""
+    contigs: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for i, (header, seq) in enumerate(read_fasta(bin_fasta), 1):
+        cid = f"c{i}"
+        contigs[cid] = seq.upper()
+        names[cid] = seq_id(header)
+        if not names[cid]:
+            names[cid] = f"unnamed_contig_{i}"
+            warnings.warn(f"{bin_fasta}: contig {i} has no name (bare '>' header); "
+                          f"called {names[cid]}", stacklevel=2)
+    return contigs, names
+
+
 def extract_bin(
     bin_fasta: Path,
     tools: Toolbox,
@@ -390,14 +407,8 @@ def extract_bin(
         work_dir = Path(own_tmp.name)
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
-        contigs: dict[str, str] = {}
-        names: dict[str, str] = {}
-        recs = []
-        for i, (header, seq) in enumerate(read_fasta(bin_fasta), 1):
-            cid = f"c{i}"
-            contigs[cid] = seq.upper()
-            names[cid] = header.split()[0]
-            recs.append((cid, contigs[cid]))
+        contigs, names = _read_bin_contigs(bin_fasta)
+        recs = list(contigs.items())
         if not recs:
             return []
         write_fasta(work_dir / "bin.fasta", recs)

@@ -67,7 +67,7 @@ Outputs:
 
 | File | What is in it |
 |---|---|
-| `bins.tsv` | One row per bin: nuclear and plastid lineage, novelty, best identity, photosynthesis evidence, flags |
+| `bins.tsv` | One row per bin: nuclear and plastid lineage, novelty, best identity, photosynthesis evidence, flags. The plastid call comes from rbcL when an rbcL locus found a reference hit, otherwise from plastid 16S |
 | `placements.tsv` | One row per placed marker: best hit and identity, best-hit lineage, novelty, tree lineage, support, nearest references, flags |
 | `loci.tsv`, `loci.fasta` | Every marker found: position, strand, kind, the competing kind, seed coverage, introns removed, partial or not |
 | `trees/*.nwk` | One tree per marker, leaves named `accession|species`, the query as `QUERY` |
@@ -121,7 +121,7 @@ python -m pip install pytest
 python -m pytest tests
 ```
 
-The 40 unit tests need no external programs. The 10 integration tests run BLAST, MAFFT and FastTree on synthetic bins built around real public sequences, plus a small calibration run on the bundled PR2 extract, and are skipped if those tools are missing. They take about two minutes. The work folders deliberately contain spaces. The real sequences are:
+The 45 unit tests need no external programs. The 10 integration tests run BLAST, MAFFT and FastTree on synthetic bins built around real public sequences, plus a small calibration run on the bundled PR2 extract, and are skipped if those tools are missing. They take about two minutes. The work folders deliberately contain spaces. The real sequences are:
 
 * *Ostreococcus tauri*: genomic 18S (PR2 `CR954212.101402.103167_G`), plastid-genome 16S (`CR954199.69730.71299_U`), and the RbcL protein (Swiss-Prot Q0P3J3), back-translated because Swiss-Prot has no nucleotide sequence.
 * *Nannochloropsis oceanica*: genomic 18S (`AFGK01001789.14839.16627_U`) and plastid 16S (`KC598090.113385.114875_U`).
