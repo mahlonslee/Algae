@@ -55,7 +55,7 @@ class PrepError(RuntimeError):
 
 def load_hosts(path: Path = HERE / "hosts.csv") -> dict:
     hosts = {}
-    with open(path, newline="", encoding="utf-8") as fh:
+    with open(path, newline="", encoding="utf-8-sig") as fh:     # Excel adds a BOM
         for row in csv.DictReader(fh):
             name = row["name"].strip()
             if not NAME_RE.match(name):
@@ -80,7 +80,7 @@ def load_hosts(path: Path = HERE / "hosts.csv") -> dict:
 def load_jobs(hosts: dict, path: Path = HERE / "job_hosts.csv") -> dict:
     """job -> list of host names (default hosts not included)."""
     jobs = {}
-    with open(path, newline="", encoding="utf-8") as fh:
+    with open(path, newline="", encoding="utf-8-sig") as fh:     # Excel adds a BOM
         for row in csv.DictReader(fh):
             job = row["job"].strip()
             if job in jobs:
@@ -280,7 +280,7 @@ def _fresh(out: Path, inputs) -> bool:
 
 def _first_line(path: Path) -> str:
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:      # the list may be edited by hand
             return fh.readline().rstrip("\n")
     except OSError:
         return ""
@@ -339,8 +339,8 @@ def _sketch_inputs(h: dict, exclude) -> str:
     """What a host sketch was built from: the genome's MD5 and the excluded contig ids."""
     ids = ""
     if exclude:
-        ids = "".join(sorted(l.split("\t")[0] + "\n" for l in exclude.read_text(encoding="utf-8").splitlines()
-                             if l.strip() and not l.startswith("#")))
+        lines = exclude.read_text(encoding="utf-8-sig").splitlines()
+        ids = "".join(sorted(l.split("\t")[0] + "\n" for l in lines if l.strip() and not l.startswith("#")))
     return f"genome_md5={h['md5']} exclude_sha1={hashlib.sha1(ids.encode()).hexdigest()}\n"
 
 

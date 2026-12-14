@@ -120,7 +120,14 @@ A host reference assembled from whole animals or lichen thalli can contain conti
 | Polytrichum piliferum, Sphagnum fallax | the three Coccomyxa |
 | Spirodela polyrhiza, Lemna minuta | Chlorella variabilis, Micractinium conductrix |
 
-What it can and cannot catch: a contaminating contig is found only if it is within about 95% identity of one of the check genomes. Algal contamination from a strain far from all of them stays in the host sketch, and if the sample carries that same strain, the screen would remove the sample's alga there. That is why the check genomes include the exact symbiont strain the shortlist found in the cnidarian runs, and lichen-derived Coccomyxa. Two signs show it on the first real runs: a `host_reference_conflict` flag from `euk_qc`, or an algal bin with a large `removed_host_kmer_bp`. Then add the bin's contigs that matched (column `host` in `host_screen.tsv`) to `<host>.exclude.txt` and run `prepare_hosts.py run` again. The sketch is rebuilt because its exclude list changed. Note that a re-run of the check rewrites the exclude list, so for a lasting fix add a closer check genome to `hosts.csv`.
+What it can and cannot catch: a contaminating contig is found only if it is within about 95% identity of one of the check genomes. Algal contamination from a strain far from all of them stays in the host sketch, and if the sample carries that same strain, the screen would remove the sample's alga there. That is why the check genomes include the exact symbiont strain the shortlist found in the cnidarian runs, and lichen-derived Coccomyxa. Two signs show it on the first real runs: a `host_reference_conflict` flag from `euk_qc`, or an algal bin with a large `removed_host_kmer_bp`. Then find the contigs of the host reference that the bin's contigs match. The exclude list must name reference contigs: the ids in `host_screen.tsv` are the sample's contigs, and its `host` column is only the sketch name, so neither works there. Put the bin's contigs with call `host` in `host_screen.tsv` into one FASTA file, then:
+
+```
+python -m host_filter build --fasta conflict_contigs.fa --name conflict --out conflict.hsk
+python -m host_filter screen --contigs "<db>\genomes\<host reference>_genomic.fna.gz" --sketch conflict.hsk --min-containment 0 --out ref_vs_conflict.tsv
+```
+
+The rows of `ref_vs_conflict.tsv` with call `host` are the reference contigs. With `--min-containment 0` that means every reference contig with `host_hits` of at least 3 (`--min-hits`). Keep it: the bin's contigs usually cover only part of a long reference scaffold, so the scaffold's containment stays below the default 0.3 and it would be called `clean`. The symbiont check (`symbiont_check` in `prepare_hosts.py`) does the same with the check genomes, but keeps the normal thresholds, since a whole check genome covers the scaffold. Add the ids of those `host` rows (first column) to `<host>.exclude.txt` and run `prepare_hosts.py run` again. The sketch is rebuilt because its exclude list changed. `host_filter build` warns about ids that name no reference contig, and fails if none of them does. Note that a re-run of the check rewrites the exclude list, so for a lasting fix add a closer check genome to `hosts.csv`.
 
 The check uses `min_containment` and `min_hits` from `[host]` of the `--config` file (0.3 and 3 by default), or `--min-containment` / `--min-hits`. Changing them, or the checks in `hosts.csv`, makes the check run again. The host is re-sketched only if the list of excluded contigs changes.
 
@@ -140,5 +147,6 @@ The check uses `min_containment` and `min_hits` from `[host]` of the `--config` 
 - a file NCBI has since changed in size and MD5 is accepted when it matches NCBI's live MD5;
 - a corrupt file is downloaded again, and a removed assembly gives a clear error;
 - a host reference with a symbiont contig gets that contig excluded, so the alga screens clean and the host does not;
+- `hosts.csv`, `job_hosts.csv` and exclude lists saved with a BOM (Excel, PowerShell 5.1) are read correctly;
 - changed thresholds re-run the check but do not re-sketch when the exclude list is the same;
 - the `pilot.toml` tables pass the pilot runner's own config check, keep the user's settings and their own sketch paths, never leave a job pointing at a missing sketch, keep comments above the next table, keep Windows line endings, and are unchanged on a second run.

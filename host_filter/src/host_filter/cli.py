@@ -62,11 +62,23 @@ def _progress(bp, n):
 def cmd_build(args) -> int:
     exclude = None
     if args.exclude:
-        exclude = {l.split()[0] for l in Path(args.exclude).read_text(encoding="utf-8").splitlines()
+        # utf-8-sig: a list saved by Windows PowerShell 5.1 or Notepad starts with a BOM,
+        # which would otherwise stick to the first id so that it matched nothing.
+        exclude = {l.split()[0] for l in Path(args.exclude).read_text(encoding="utf-8-sig").splitlines()
                    if l.strip() and not l.startswith("#")}
     sk = build(args.fasta, args.name, k=args.k, scaled=args.scaled, threads=args.threads,
                exclude=exclude, progress=_progress)
     print(file=sys.stderr)
+    missing = sk.meta.get("exclude_not_found", 0)
+    if missing:
+        examples = ", ".join(sk.meta["exclude_not_found_examples"])
+        more = ", ..." if missing > len(sk.meta["exclude_not_found_examples"]) else ""
+        print(f"WARNING: {missing:,} of {sk.meta['exclude_ids']:,} ids in {args.exclude} name no sequence "
+              f"of the reference ({examples}{more}). The exclude list must name contigs of the host "
+              "reference, not contigs of a sample.", file=sys.stderr)
+        if missing == sk.meta["exclude_ids"]:
+            print("no id in the exclude list was found in the reference; no sketch written", file=sys.stderr)
+            return 2
     if not len(sk):
         print("no k-mers kept: is the FASTA empty or not DNA?", file=sys.stderr)
         return 2

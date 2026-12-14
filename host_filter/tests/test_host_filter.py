@@ -204,6 +204,47 @@ def test_cli_end_to_end(tmp_path, contigs, host_fasta, capsys):
     assert ">b2_host depth=3" in (clean / "bin.2.host.fa").read_text()
 
 
+def test_cli_exclude_file_with_bom(tmp_path, host_genome):
+    """HF-2: a list saved by PowerShell 5.1 starts with a BOM; its first id must still match."""
+    fa = tmp_path / "host.fa"
+    fa.write_text(f">chr1\n{host_genome[:300_000]}\n>symbiont_ctg\n{host_genome[300_000:]}\n")
+    ids = tmp_path / "ids.txt"
+    ids.write_text("symbiont_ctg\n", encoding="utf-8-sig")
+    hsk = tmp_path / "h.hsk"
+    assert main(["build", "--fasta", str(fa), "--name", "h", "--out", str(hsk),
+                 "--scaled", "50", "--exclude", str(ids)]) == 0
+    assert Sketch.read(hsk).meta["excluded_sequences"] == 1
+
+
+def test_cli_exclude_ids_not_in_reference(tmp_path, host_genome, capsys):
+    """HF-3: ids that name no reference sequence are reported; if none matches, build fails."""
+    fa = tmp_path / "host.fa"
+    fa.write_text(f">chr1\n{host_genome[:300_000]}\n>symbiont_ctg\n{host_genome[300_000:]}\n")
+    hsk = tmp_path / "h.hsk"
+    some = tmp_path / "some.txt"
+    some.write_text("# header\nsymbiont_ctg\tx\nbin_ctg_1\nbin_ctg_2\n")
+    assert main(["build", "--fasta", str(fa), "--name", "h", "--out", str(hsk),
+                 "--scaled", "50", "--exclude", str(some)]) == 0
+    err = capsys.readouterr().err
+    assert "WARNING: 2 of 3 ids" in err and "bin_ctg_1, bin_ctg_2" in err
+    meta = Sketch.read(hsk).meta
+    assert meta["excluded_sequences"] == 1 and meta["exclude_not_found"] == 2
+
+    none = tmp_path / "none.txt"
+    none.write_text("bin_ctg_1\nbin_ctg_2\n")
+    hsk2 = tmp_path / "h2.hsk"
+    assert main(["build", "--fasta", str(fa), "--name", "h", "--out", str(hsk2),
+                 "--scaled", "50", "--exclude", str(none)]) == 2
+    assert "no id in the exclude list was found" in capsys.readouterr().err
+    assert not hsk2.exists()
+
+    empty = tmp_path / "empty.txt"
+    empty.write_text("# only a header\n")
+    assert main(["build", "--fasta", str(fa), "--name", "h", "--out", str(hsk2),
+                 "--scaled", "50", "--exclude", str(empty)]) == 0
+    assert "WARNING" not in capsys.readouterr().err
+
+
 def test_cli_errors(tmp_path, contigs, capsys):
     root, bin1, _ = contigs
     (tmp_path / "bad.hsk").write_bytes(b"junk")

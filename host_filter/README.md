@@ -19,7 +19,14 @@ Containment falls steeply with sequence divergence. At k = 21, a contig at 99% i
 Reference assemblies of corals, anemones, sponges and lichens sometimes contain contigs from their algal symbionts. Screening against such a reference would remove the very alga being looked for. Two guards:
 
 - In `euk_qc`, a contig that matches a host genome but whose genes vote for an algal lineage (Chlorophyta, Dinophyceae, diatoms and the rest of `algal_clades`) is **kept**, and the bin gets a `host_reference_conflict` flag naming the host. Turn this off with `"host_kmer_algal_guard": false` in a `euk_qc` params file.
-- `build --exclude ids.txt` leaves listed reference sequences out of the sketch. When a conflict flag shows up, look up which reference contigs the conflicting bin contigs match, add them to the exclude list and rebuild.
+- `build --exclude ids.txt` leaves listed reference sequences out of the sketch. The list must name contigs of the **host reference** (one id per line, first word of the FASTA header), not contigs of a sample. `build` warns when ids name no reference sequence, and stops with exit code 2 if none of them does. When a conflict flag shows up, find the reference contigs like this:
+
+  ```
+  python -m host_filter build --fasta conflict_contigs.fa --name conflict --out conflict.hsk
+  python -m host_filter screen --contigs host_reference.fna.gz --sketch conflict.hsk --min-containment 0 --out ref_vs_conflict.tsv
+  ```
+
+  `conflict_contigs.fa` holds the bin's contigs that matched the host (call `host` in `host_screen.tsv`). `--min-containment 0` matters: a reference scaffold is often much longer than the bin's pieces of it, so only a small share of its words is in `conflict.hsk` and the default 0.3 would call it `clean`. With it, a row has call `host` when `host_hits` is at least `--min-hits` (default 3). Those rows are the reference contigs to add to the exclude list. Then rebuild the host sketch. `hosts/prepare_hosts.py` runs the same two steps for its symbiont check (`symbiont_check`), with the normal thresholds, because there the check genome is a whole genome and covers the scaffold.
 
 ## Use
 
@@ -75,7 +82,7 @@ cd host_filter
 python -m pytest
 ```
 
-18 tests, about 6 seconds, on synthetic genomes with known truth: sketch format round trip, strand and letter case independence, N splits, simple repeats left out, parallel build equal to single-thread build with chunk cuts inside sequences, gzipped references and `--exclude`, bad and truncated sketch files; host contigs at 100%, 99% and 97% identity found and at 90% not, reverse strand, 1 kb host pieces, contigs with N runs, algal contigs with zero hits, a 70/30 alga-host chimera, two hosts at different scales (including a coarse sketch that must not hide a qualifying fine one), mixed k and duplicate contig ids refused, parallel screen equal to single-thread; the command line including `--clean-dir`, which refuses to overwrite inputs or let two inputs write the same file and clears an old host file; and one run of the screen feeding the real `euk_qc`, where a coral repeat contig and the coral mitochondrion are removed and the alga is kept. CI runs them on Windows and Linux.
+20 tests, about 6 seconds, on synthetic genomes with known truth: sketch format round trip, strand and letter case independence, N splits, simple repeats left out, parallel build equal to single-thread build with chunk cuts inside sequences, gzipped references and `--exclude` (also from a list with a BOM, with a warning for ids not in the reference and an error when none is), bad and truncated sketch files; host contigs at 100%, 99% and 97% identity found and at 90% not, reverse strand, 1 kb host pieces, contigs with N runs, algal contigs with zero hits, a 70/30 alga-host chimera, two hosts at different scales (including a coarse sketch that must not hide a qualifying fine one), mixed k and duplicate contig ids refused, parallel screen equal to single-thread; the command line including `--clean-dir`, which refuses to overwrite inputs or let two inputs write the same file and clears an old host file; and one run of the screen feeding the real `euk_qc`, where a coral repeat contig and the coral mitochondrion are removed and the alga is kept. CI runs them on Windows and Linux.
 
 ## Not validated yet
 

@@ -78,6 +78,28 @@ def test_bad_manifest_rows_refused(tmp_path):
         ph.load_jobs(ph.load_hosts(), jobs)
 
 
+def test_manifests_saved_with_bom_load(tmp_path):
+    """HF-5: Excel saves CSV with a BOM; the first column name must still be found."""
+    hosts_bom = tmp_path / "hosts.csv"
+    hosts_bom.write_text((HOSTS_DIR / "hosts.csv").read_text(encoding="utf-8"), encoding="utf-8-sig")
+    jobs_bom = tmp_path / "job_hosts.csv"
+    jobs_bom.write_text((HOSTS_DIR / "job_hosts.csv").read_text(encoding="utf-8"), encoding="utf-8-sig")
+    hosts = ph.load_hosts(hosts_bom)
+    assert hosts == ph.load_hosts()
+    assert ph.load_jobs(hosts, jobs_bom) == ph.load_jobs(hosts)
+
+
+def test_exclude_list_with_bom_reads_like_without(tmp_path):
+    """HF-2: a hand-edited exclude list with a BOM gives the same ids and header."""
+    plain, bom = tmp_path / "a.txt", tmp_path / "b.txt"
+    text = "# header\nctg1\tx\nctg2\n"
+    plain.write_text(text, encoding="utf-8")
+    bom.write_text(text, encoding="utf-8-sig")
+    h = {"md5": "0"}
+    assert ph._sketch_inputs(h, bom) == ph._sketch_inputs(h, plain)
+    assert ph._first_line(bom) == ph._first_line(plain) == "# header"
+
+
 def test_ftp_url():
     h = ph.load_hosts()["human"]
     assert ph.ftp_url(h) == ("https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/009/914/755/"
