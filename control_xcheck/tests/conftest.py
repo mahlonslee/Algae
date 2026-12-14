@@ -106,7 +106,9 @@ def fakebin(tmp_path, monkeypatch):
         p.write_text(f"#!{sys.executable}\n" + COMMON + textwrap.dedent(body))
         p.chmod(p.stat().st_mode | stat.S_IEXEC)
         monkeypatch.setenv(f"XC_{name.upper()}", str(p))
-    monkeypatch.delenv("EUKCC2_DB", raising=False)
+    db = tmp_path / "eukcc_db"
+    db.mkdir()
+    monkeypatch.setenv("EUKCC2_DB", str(db))
     monkeypatch.delenv("XC_BUSCO_LIB", raising=False)
     monkeypatch.delenv("FAKE_COMPLEASM", raising=False)
     return d

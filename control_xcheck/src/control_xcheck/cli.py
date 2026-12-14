@@ -115,6 +115,13 @@ def cmd_run(a) -> int:
     out.mkdir(parents=True, exist_ok=True)
     jobs = a.jobs or list(CONTROLS)
     steps = set(a.steps.split(",")) if a.steps else set(STEPS)
+    notes = []
+    db = os.environ.get("EUKCC2_DB", "")
+    if "eukcc" in steps and not (db and Path(db).is_dir()):
+        steps.discard("eukcc")
+        notes.append("EukCC was not run: no database (EUKCC2_DB unset or missing). Its rows are MISSING "
+                     "and the independent tier is left blank.")
+        print(notes[-1], file=sys.stderr)
     inputs: dict[str, dict] = {}
     if a.bins:
         src = Path(a.bins)
@@ -183,7 +190,7 @@ def cmd_run(a) -> int:
         pipeline.write_tsv(out / "xcheck_bins.tsv", bin_rows)
     if check_rows:
         pipeline.write_tsv(out / "xcheck_checks.tsv", check_rows)
-    md = pipeline.report_md(ref_rows, bin_rows, check_rows, targets)
+    md = pipeline.report_md(ref_rows, bin_rows, check_rows, targets, notes)
     (out / "xcheck_report.md").write_text(md)
     print(md)
     bad = any(c["result"] == pipeline.DISAGREE and targets.get(c["job"]) == c["bin"] for c in check_rows)

@@ -32,12 +32,25 @@ mk ek "eukcc=2.3.1" "python=3.10"
 mk ti "tiara=1.0.3" "python=3.8"
 
 E="$MAMBA_ROOT_PREFIX/envs"
-if [ -z "$(ls -d "$XC_HOME"/db/eukcc2_db_ver_* 2>/dev/null)" ]; then
-  # `eukcc download_db` knows the current database URL for this EukCC version
-  PATH="$E/ek/bin:$PATH" "$E/ek/bin/eukcc" download_db --out "$XC_HOME/db"
-  rm -f "$XC_HOME"/db/*.tar.gz
+# EukCC 2 database. EBI's server sometimes refuses HTTPS from cloud machines (GitHub runners
+# included), so plain HTTP and FTP are tried too. Without the database the check still runs,
+# with EukCC left out of the report.
+EUKCC_DB_URL=${EUKCC_DB_URL:-$("$E/ek/bin/eukcc" download_db -h | tr -d ' \n' | grep -o 'https://ftp[^]]*tar\.gz' | head -1)}
+EUKCC_DB_URL=${EUKCC_DB_URL:-https://ftp.ebi.ac.uk/pub/databases/metagenomics/eukcc/eukcc2_db_ver_2026-11.tar.gz}
+if [ -z "$(ls -d "$XC_HOME"/db/eukcc2_db_ver_*/ 2>/dev/null)" ]; then
+  path=${EUKCC_DB_URL#*://}
+  for url in "https://$path" "http://$path" "ftp://$path"; do
+    echo "EukCC database: trying $url"
+    if curl -fL --retry 4 --retry-delay 20 --retry-all-errors --connect-timeout 30 -C - \
+         -o "$XC_HOME/db/eukcc_db.tar.gz" "$url"; then
+      tar -xzf "$XC_HOME/db/eukcc_db.tar.gz" -C "$XC_HOME/db" && rm -f "$XC_HOME/db/eukcc_db.tar.gz"
+      break
+    fi
+  done
 fi
-DB=$(ls -d "$XC_HOME"/db/eukcc2_db_ver_* | head -1)
+DB=$(ls -d "$XC_HOME"/db/eukcc2_db_ver_*/ 2>/dev/null | head -1 || true)
+DB=${DB%/}
+[ -n "$DB" ] || echo "WARNING: no EukCC database (EBI unreachable); the check will run without EukCC"
 
 cat > xc.env <<EOF
 export XC_COMPLEASM="$E/cq/bin/compleasm"

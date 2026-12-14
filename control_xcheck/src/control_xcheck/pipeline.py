@@ -226,8 +226,11 @@ def _fmt(v) -> str:
     return str(v)
 
 
-def report_md(ref_rows: list[dict], bin_rows: list[dict], check_rows: list[dict], targets: dict[str, str]) -> str:
+def report_md(ref_rows: list[dict], bin_rows: list[dict], check_rows: list[dict], targets: dict[str, str],
+              notes: list[str] | None = None) -> str:
     lines = ["# Control cross-check (Linux, independent tools)", ""]
+    for n in notes or []:
+        lines += [f"> **Note:** {n}", ""]
     if ref_rows:
         lines += ["## Published reference genomes", "",
                   "What each tool gives a finished genome: the ceiling a perfect bin could reach.", "",

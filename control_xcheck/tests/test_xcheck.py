@@ -239,3 +239,12 @@ def test_pack_sizes_gzipped_bins_by_sequence(tmp_path):
         fh.write(">a\n" + "A" * 200_000 + "\n")      # a few hundred bytes on disk
     tar = tmp_path / "b.tar.gz"
     assert cli.main(["pack", "--results", str(tmp_path / "res"), "--out", str(tar), "--min-mb", "0.1"]) == 0
+
+
+def test_runs_without_eukcc_database(fakebin, tmp_path, monkeypatch):
+    monkeypatch.delenv("EUKCC2_DB")
+    out = tmp_path / "out"
+    assert cli.main(["run", "--out", str(out), "--jobs", "SRR37784535", "--spike", "5"]) == 0
+    row = tsv(out / "xcheck_bins.tsv")[0]
+    assert row["eukcc_completeness"] == "" and row["compleasm_stramenopiles"] == "85.0"
+    assert "EukCC was not run" in (out / "xcheck_report.md").read_text()
