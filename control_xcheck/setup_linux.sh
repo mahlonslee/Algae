@@ -37,11 +37,16 @@ E="$MAMBA_ROOT_PREFIX/envs"
 # with EukCC left out of the report.
 EUKCC_DB_URL=${EUKCC_DB_URL:-$("$E/ek/bin/eukcc" download_db -h | tr -d ' \n' | grep -o 'https://ftp[^]]*tar\.gz' | head -1)}
 EUKCC_DB_URL=${EUKCC_DB_URL:-https://ftp.ebi.ac.uk/pub/databases/metagenomics/eukcc/eukcc2_db_ver_2026-11.tar.gz}
-if [ -z "$(ls -d "$XC_HOME"/db/eukcc2_db_ver_*/ 2>/dev/null)" ]; then
+# EUKCC_DB_TARBALL: an already-downloaded tarball to use instead (the CI cache);
+# EUKCC_DB_SKIP_DOWNLOAD=1: do not download at all.
+if [ -z "$(ls -d "$XC_HOME"/db/eukcc2_db_ver_*/ 2>/dev/null)" ] && [ -n "${EUKCC_DB_TARBALL:-}" ]; then
+  tar -xzf "$EUKCC_DB_TARBALL" -C "$XC_HOME/db"
+fi
+if [ -z "$(ls -d "$XC_HOME"/db/eukcc2_db_ver_*/ 2>/dev/null)" ] && [ -z "${EUKCC_DB_SKIP_DOWNLOAD:-}" ]; then
   path=${EUKCC_DB_URL#*://}
   for url in "https://$path" "http://$path" "ftp://$path"; do
     echo "EukCC database: trying $url"
-    if curl -fL --retry 4 --retry-delay 20 --retry-all-errors --connect-timeout 30 -C - \
+    if curl -fL -sS --retry 4 --retry-delay 20 --retry-all-errors --connect-timeout 30 -C - \
          -o "$XC_HOME/db/eukcc_db.tar.gz" "$url"; then
       tar -xzf "$XC_HOME/db/eukcc_db.tar.gz" -C "$XC_HOME/db" && rm -f "$XC_HOME/db/eukcc_db.tar.gz"
       break
