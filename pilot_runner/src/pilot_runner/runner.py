@@ -29,7 +29,8 @@ from .report import write_summary
 from .stages import (STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb,
                      read_archive_stamps)
 from .state import INPUTS, STAGES, StateStore, now
-from .system import RunnerLock, Stopped, dir_size, free_gb, prevent_sleep, promote_dir, remove_tree
+from .system import (RunnerLock, Stopped, aside_dir, dir_size, free_gb, prevent_sleep, promote_dir,
+                     recover_aside, remove_tree)
 from .transfer import export_dir, export_graph, is_exported
 
 log = logging.getLogger("pilot_runner")
@@ -366,7 +367,10 @@ class Runner:
             if not self.store.path(job.name).exists():
                 self.store.save(st)
             if st["status"] == "done" and not self.cfg.run["keep_work"] and self.ctx(job).job_dir.exists():
-                remove_tree(self.ctx(job).job_dir)     # left by a stop just after archiving
+                try:
+                    remove_tree(self.ctx(job).job_dir)     # left by a stop just after archiving
+                except OSError as exc:
+                    log.warning("%s: could not delete its scratch folder (%s); it is left for now", job.name, exc)
             if st["status"] in ("done", "failed", "skipped"):
                 continue
             if self.until and is_exported(self.export, job):
@@ -381,7 +385,19 @@ class Runner:
             self.active.append(job)
         for leftover in self.cfg.work.glob("*/*.partial"):
             log.info("removing unfinished output %s", leftover)
-            remove_tree(leftover)
+            try:
+                remove_tree(leftover)
+            except OSError as exc:
+                # run_stage deletes it again before the step reuses the name
+                log.warning("could not delete %s (%s); it is left for now", leftover, exc)
+        for job in self.all_jobs:
+            # an archive moved aside by promote_dir: put back after a crash, or deleted.
+            # Only known jobs' own '<job>.old', so another folder is never touched.
+            final = self.cfg.results_dir / job.name
+            try:
+                recover_aside(final)
+            except OSError as exc:
+                log.warning("could not tidy %s (%s); it is left for now", aside_dir(final), exc)
 
     def run(self) -> int:
         cfg = self.cfg

@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -609,3 +610,207 @@ def test_log_tail_shows_only_the_last_attempt(tmp):
     log = tmp / "x.log"
     log.write_text("\n$ tool a\nold error line\n[exit 1 after 1.0s]\n\n$ tool a\nnew error\n[exit 1 after 1.0s]\n")
     assert stages.log_tail(log) == "new error"
+
+
+# --------------------------------------------------------------------------- review fixes
+
+def test_archive_replace_keeps_old_archive_when_folder_is_locked(tmp, monkeypatch):
+    """C1: a file held open in results/<job> must not cost the archived graph."""
+    from pilot_runner import runner as runner_mod
+    from pilot_runner import system
+    job = "SRR0000001"
+    cfg = make(tmp, run__keep_graph=True)
+    assert run(cfg, only=[job]) == 0
+    res = cfg.results_dir / job
+    before = sorted(p.relative_to(res).as_posix() for p in res.rglob("*"))
+    assert "graph/graph.gfa" in before
+    StateStore(cfg.state_dir).reset_from(job, "place", "test")
+    real_remove, real_replace = system.remove_tree, os.replace
+
+    def remove_locked(path, retries=5):
+        if Path(path) == res:  # Windows: rmtree deletes what it can, then gives up
+            shutil.rmtree(res / "graph")
+            shutil.rmtree(res / "bins")
+            raise OSError(f"could not delete {path} (a program may still have a file open there)")
+        return real_remove(path, retries)
+
+    def replace_locked(src, dst):
+        if Path(src) == res:  # Windows will not rename a folder with an open file inside
+            raise PermissionError("[WinError 5] Access is denied")
+        return real_replace(src, dst)
+    monkeypatch.setattr(system, "remove_tree", remove_locked)
+    monkeypatch.setattr(runner_mod, "remove_tree", remove_locked)
+    monkeypatch.setattr(system.os, "replace", replace_locked)
+    monkeypatch.setattr(system.time, "sleep", lambda s: None)
+    run(cfg, only=[job])
+    st = state(cfg, job)
+    assert st["status"] == "failed" and st["stages"]["archive"]["status"] == "failed"
+    assert sorted(p.relative_to(res).as_posix() for p in res.rglob("*")) == before
+    monkeypatch.undo()
+    monkeypatch.setattr(stages, "network_up", lambda hosts: True)
+    assert run(cfg, only=[job], retry_failed=True) == 0
+    assert state(cfg, job)["status"] == "done"
+    assert (res / "graph" / "graph.gfa").is_file() and count(tmp, "bm-graph") == 1
+    assert not (cfg.results_dir / (job + ".old")).exists()
+
+
+def test_archive_moved_aside_is_recovered(tmp, monkeypatch):
+    """C1: a crash between the two renames, or an .old that could not be deleted."""
+    from pilot_runner import system
+    job = "SRR0000001"
+    cfg = make(tmp, run__keep_graph=True)
+    assert run(cfg, only=[job]) == 0
+    res = cfg.results_dir / job
+    old = cfg.results_dir / (job + ".old")
+    # an .old that cannot be deleted leaves the job done, with the new archive in place
+    StateStore(cfg.state_dir).reset_from(job, "archive", "test")
+    real_remove = system.remove_tree
+
+    def remove_locked(path, retries=5):
+        if Path(path) == old:
+            raise OSError(f"could not delete {path}")
+        return real_remove(path, retries)
+    monkeypatch.setattr(system, "remove_tree", remove_locked)
+    assert run(cfg, only=[job]) == 0
+    monkeypatch.undo()
+    monkeypatch.setattr(stages, "network_up", lambda hosts: True)
+    assert state(cfg, job)["status"] == "done" and (res / "graph" / "graph.gfa").is_file()
+    assert old.is_dir()
+    run(cfg, only=[job])           # tidied at the next start
+    assert not old.exists() and (res / "graph" / "graph.gfa").is_file()
+    # a crash after the old archive was moved aside and before the new one moved in
+    os.replace(res, old)
+    run(cfg, only=[job])
+    assert not old.exists() and (res / "graph" / "graph.gfa").is_file()
+
+
+def test_locked_leftover_partial_does_not_stop_the_runner(tmp, monkeypatch):
+    """C2: a leftover folder Windows will not release is logged, not fatal."""
+    from pilot_runner import runner as runner_mod
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    (cfg.work / "SRR0000001" / "bin").mkdir(parents=True)      # done job's scratch
+    (cfg.work / "SRR0000002" / "fetch.partial").mkdir(parents=True)
+    real = runner_mod.remove_tree
+
+    def locked(path, retries=5):
+        p = Path(path)
+        if p.name.endswith(".partial") and p.parent.name == "SRR0000002" or p == cfg.work / "SRR0000001":
+            raise OSError(f"could not delete {path} (a program may still have a file open there)")
+        return real(path, retries)
+    monkeypatch.setattr(runner_mod, "remove_tree", locked)
+    assert run(cfg, only=["SRR0000001", "SRR0000004"]) == 0
+    assert state(cfg, "SRR0000004")["status"] == "done"
+
+
+@pytest.mark.skipif(not hasattr(os, "wait4"), reason="per-process rusage needs os.wait4")
+def test_peak_ram_is_per_tool(tmp):
+    """C3: a small tool after a big one reports its own peak, not the big one's."""
+    from pilot_runner.system import run_tool
+    small = [sys.executable, "-c", "pass"]
+    big = [sys.executable, "-c", "b = bytearray(400 * 1024 * 1024); b[::4096] = b'x' * len(b[::4096])"]
+    first = run_tool(small, tmp / "l.log").peak_ram_gb
+    peak = run_tool(big, tmp / "l.log").peak_ram_gb
+    after = run_tool(small, tmp / "l.log").peak_ram_gb
+    assert first < 0.1 and peak > 0.35 and after < 0.1
+    res = run_tool([sys.executable, "-c", "import sys; sys.exit(3)"], tmp / "l.log")
+    assert res.returncode == 3
+
+
+def test_duplicate_job_names_are_refused(tmp):
+    """C4: two jobs must never share a state file and folders."""
+    from conftest import ROWS, write_shortlist
+    cfg = make(tmp, coassembly=[{"name": "pond a", "runs": ["SRR0000001"]},
+                                {"name": "pond_a", "runs": ["SRR0000002"]}])
+    with pytest.raises(ConfigError, match="co_pond_a"):
+        build_jobs(cfg)
+    cfg = make(tmp, coassembly=[{"name": "Pond", "runs": ["SRR0000001"]},
+                                {"name": "pond", "runs": ["SRR0000002"]}])
+    with pytest.raises(ConfigError, match="ignoring case"):
+        build_jobs(cfg)
+    cfg = make(tmp)
+    write_shortlist(tmp / "shortlist.csv", ROWS + [(5, "SRR0000001", "A_coverage_ready", 4.0, "PAIRED")])
+    with pytest.raises(ConfigError, match="SRR0000001"):
+        build_jobs(cfg)
+
+
+def test_coassembly_finds_shortlist_rows_with_stray_spaces(tmp):
+    """C4: by_acc is keyed by the stripped accession, like the jobs."""
+    from conftest import ROWS, write_shortlist
+    rows = [r if r[1] != "SRR0000003" else (r[0], " SRR0000003 ", *r[2:]) for r in ROWS]
+    cfg = make(tmp, coassembly=[{"name": "x", "runs": ["SRR0000003", "SRR0000004"]}])
+    write_shortlist(tmp / "shortlist.csv", rows)
+    co = {j.name: j for j in build_jobs(cfg)}["co_x"]
+    assert [(r.acc, r.gbp_total, r.layout) for r in co.runs] == [("SRR0000003", 2.0, "SINGLE"),
+                                                                 ("SRR0000004", 8.0, "PAIRED")]
+
+
+def test_job_names_that_clash_with_runner_folders_are_refused(tmp):
+    """A co-assembly named like another job's '.old' or '.partial' folder, or with a
+    trailing dot that Windows drops, would share that job's folders."""
+    for name, match in (("lake.old", r"\.old"), ("lake.PARTIAL", r"\.partial"),
+                        ("lake.Old", r"\.old"), ("lake.", "dot or space")):
+        cfg = make(tmp, coassembly=[{"name": "lake", "runs": ["SRR0000001"]},
+                                    {"name": name, "runs": ["SRR0000002"]}])
+        with pytest.raises(ConfigError, match=match):
+            build_jobs(cfg)
+    cfg = make(tmp, coassembly=[{"name": "lake.oldest", "runs": ["SRR0000001"]}])
+    assert "co_lake.oldest" in {j.name for j in build_jobs(cfg)}
+
+
+def test_startup_tidies_only_known_jobs_aside_folders(tmp):
+    """Start-up recovery looks only at '<job>.old' for the configured jobs, never at
+    another folder that happens to end in '.old'."""
+    cfg = make(tmp)
+    job = "SRR0000001"
+    other, other_old = cfg.results_dir / "co_lake", cfg.results_dir / "co_lake.old"
+    for d in (other, other_old):
+        d.mkdir(parents=True)
+        (d / "keep.txt").write_text(d.name, encoding="utf-8")
+    assert run(cfg, only=[job]) == 0
+    assert (other_old / "keep.txt").read_text(encoding="utf-8") == "co_lake.old"
+    # a known job's stale aside is still tidied
+    stale = cfg.results_dir / (job + ".old")
+    stale.mkdir()
+    run(cfg, only=[job])
+    assert not stale.exists() and (cfg.results_dir / job).is_dir()
+    assert other_old.is_dir()
+
+
+def test_promote_dir_moves_a_locked_stale_aside_out_of_the_way(tmp, monkeypatch):
+    """A stale '<final>.old' that cannot be deleted does not fail the step: it is renamed
+    to '<final>.old.<time>' and the new folder goes in. If that rename fails too, it raises."""
+    from pilot_runner import system
+    final, partial = tmp / "res" / "job", tmp / "res" / "job.partial"
+    old = system.aside_dir(final)
+    for d, text in ((final, "current"), (old, "stale"), (partial, "new")):
+        d.mkdir(parents=True)
+        (d / "f.txt").write_text(text, encoding="utf-8")
+    real_remove, real_replace = system.remove_tree, os.replace
+
+    def remove_locked(path, retries=5):
+        if Path(path) == old:
+            raise OSError(f"could not delete {path}")
+        return real_remove(path, retries)
+    monkeypatch.setattr(system, "remove_tree", remove_locked)
+    monkeypatch.setattr(system.time, "sleep", lambda s: None)
+    system.promote_dir(partial, final)
+    assert (final / "f.txt").read_text(encoding="utf-8") == "new" and not partial.exists()
+    moved = [p for p in final.parent.iterdir() if p.name.startswith("job.old.")]
+    assert len(moved) == 1 and (moved[0] / "f.txt").read_text(encoding="utf-8") == "stale"
+    # the old archive moved aside during this promote is now stuck too: handled the same way
+    assert not old.exists() or (old / "f.txt").read_text(encoding="utf-8") == "current"
+
+    # both the delete and the rename refused: the step fails and nothing is touched
+    shutil.rmtree(old, ignore_errors=True)
+    old.mkdir()
+    partial.mkdir()
+
+    def replace_locked(src, dst):
+        if Path(src) == old:
+            raise PermissionError("[WinError 5] Access is denied")
+        return real_replace(src, dst)
+    monkeypatch.setattr(system.os, "replace", replace_locked)
+    with pytest.raises(OSError):
+        system.promote_dir(partial, final)
+    assert partial.is_dir() and old.is_dir() and (final / "f.txt").read_text(encoding="utf-8") == "new"

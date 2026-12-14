@@ -13,6 +13,7 @@ whole process tree, which is recorded for every step.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import socket
@@ -25,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
+log = logging.getLogger("pilot_runner")
 
 
 # --------------------------------------------------------------------------- files
@@ -82,17 +84,76 @@ def remove_tree(path: Path, retries: int = 5) -> None:
         raise OSError(f"could not delete {path} (a program may still have a file open there)")
 
 
-def promote_dir(partial: Path, final: Path) -> None:
-    """Rename a finished '.partial' folder to its final name."""
-    if final.exists():
-        remove_tree(final)
-    for attempt in range(10):
+def _replace_retry(src: Path, dst: Path, tries: int = 10) -> None:
+    """os.replace, retrying briefly on the PermissionError Windows gives for a busy folder."""
+    for attempt in range(tries):
         try:
-            os.replace(partial, final)
+            os.replace(src, dst)
             return
         except PermissionError:
             time.sleep(0.5 * (attempt + 1))
-    os.replace(partial, final)
+    os.replace(src, dst)
+
+
+def aside_dir(final: Path) -> Path:
+    """Where promote_dir parks the old `final` while the new one moves in."""
+    final = Path(final)
+    return final.with_name(final.name + ".old")
+
+
+def recover_aside(final: Path) -> None:
+    """Tidy up after a promote_dir that was cut short.
+
+    If only `<final>.old` is there (a crash between the two renames), it is put back.
+    If both are there, the stale `.old` is deleted; raises OSError if it cannot be."""
+    final = Path(final)
+    old = aside_dir(final)
+    if not old.exists():
+        return
+    if final.exists():
+        remove_tree(old)
+    else:
+        _replace_retry(old, final)
+
+
+def promote_dir(partial: Path, final: Path) -> None:
+    """Rename a finished '.partial' folder to its final name.
+
+    An existing `final` is first renamed to `<final>.old`, and is deleted only once the new
+    folder is in place. If the old folder cannot be moved aside (on Windows: a file in it is
+    open), this raises and nothing is deleted. A stale `<final>.old` that cannot be deleted
+    is renamed to `<final>.old.<time>` and left for the user; only if that fails too does
+    this raise."""
+    partial, final = Path(partial), Path(final)
+    old = aside_dir(final)
+    try:
+        recover_aside(final)
+    except OSError as exc:
+        if not (final.exists() and old.exists()):
+            raise
+        stale = old.with_name(f"{old.name}.{time.strftime('%Y%m%d-%H%M%S')}")
+        n = 1
+        while stale.exists():
+            stale = old.with_name(f"{old.name}.{time.strftime('%Y%m%d-%H%M%S')}-{n}")
+            n += 1
+        _replace_retry(old, stale)  # raises if this is refused too
+        log.warning("could not delete the stale %s (%s); moved it to %s, delete it by hand",
+                    old, exc, stale.name)
+    if final.exists():
+        _replace_retry(final, old)
+    try:
+        _replace_retry(partial, final)
+    except OSError:
+        if old.exists() and not final.exists():
+            try:
+                os.replace(old, final)
+            except OSError:  # pragma: no cover - recover_aside puts it back next time
+                pass
+        raise
+    try:
+        remove_tree(old)
+    except OSError:
+        pass  # a stale .old is deleted on the next promote or at start-up
 
 
 def dir_size(path: Path) -> int:
@@ -354,13 +415,21 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
                 except OSError:
                     job = None
             timed_out = stopped = False
+            child_rss_kib = None
             try:
                 while True:
-                    try:
-                        proc.wait(timeout=1.0)
-                        break
-                    except subprocess.TimeoutExpired:
-                        pass
+                    if hasattr(os, "wait4"):
+                        # Reap the child ourselves to get its own rusage (Linux, macOS).
+                        status, ru = _wait4(proc, timeout=1.0)
+                        if status is not None:
+                            child_rss_kib = ru.ru_maxrss if ru is not None else None
+                            break
+                    else:
+                        try:
+                            proc.wait(timeout=1.0)
+                            break
+                        except subprocess.TimeoutExpired:
+                            pass
                     if timeout_s is not None and time.monotonic() - start > timeout_s:
                         timed_out = True
                     elif stop_event is not None and stop_event.is_set():
@@ -376,13 +445,10 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
                 pb = job.peak_bytes()
                 peak = pb / 1e9 if pb else None
                 job.close()
-            elif not IS_WINDOWS:
-                try:
-                    import resource
-                    # ru_maxrss of the largest child so far (KiB on Linux); a lower bound per step.
-                    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024 / 1e9
-                except Exception:  # pragma: no cover
-                    peak = None
+            elif child_rss_kib is not None:
+                # this tool's own peak (it and the processes it waited for); KiB on Linux, bytes on macOS
+                scale = 1 if sys.platform == "darwin" else 1024
+                peak = child_rss_kib * scale / 1e9 if child_rss_kib else None
         finally:
             if stdout_path:
                 out_fh.close()
@@ -391,6 +457,29 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
         log.write(f"[exit {rc} after {seconds:.1f}s"
                   f"{', timed out' if timed_out else ''}{', stopped' if stopped else ''}]\n".encode())
     return RunResult(rc, seconds, peak, timed_out, stopped)
+
+
+def _wait4(proc: subprocess.Popen, timeout: float):
+    """Wait up to `timeout` s for `proc` with os.wait4. Returns (status, rusage), or (None, None)
+    if it is still running. On exit, proc.returncode is set as Popen.wait would set it."""
+    deadline = time.monotonic() + timeout
+    delay = 0.005
+    while True:
+        if proc.returncode is not None:  # pragma: no cover - reaped elsewhere
+            return proc.returncode, None
+        try:
+            pid, status, ru = os.wait4(proc.pid, os.WNOHANG)
+        except ChildProcessError:  # pragma: no cover - already reaped
+            proc.wait()
+            return proc.returncode, None
+        if pid:
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            return status, ru
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None, None
+        time.sleep(min(delay, left))
+        delay = min(delay * 2, 0.25)
 
 
 def _kill(proc: subprocess.Popen, job) -> None:
