@@ -216,6 +216,19 @@ def test_derep_ignores_a_not_assessed_bin(tmp_path):
     assert [p[:2] for p in pairs] == [("whole", "frag")], pairs
 
 
+def test_not_assessed_ani_warns(pilot):
+    """A not_assessed genome_ani result gets a warning naming the best hit (only when there is one)."""
+    pilot.run("SRR1000001")
+    pilot.add_bin("SRR1000001", "bin.1", pilot.genome("A"), ani_call="not_assessed", ani="99.0",
+                  ani_organism="Chlorella vulgaris NIES-227", ani_ref="GCA_1")
+    pilot.add_bin("SRR1000001", "bin.2", pilot.genome("C"), ani_call="not_assessed")
+    b = by_bin(run_build(pilot.write()))
+    w1 = [c["detail"] for c in b["bin.1"].checks if c["check"] == "genome_ani" and c["level"] == "WARN"]
+    w2 = [c["detail"] for c in b["bin.2"].checks if c["check"] == "genome_ani" and c["level"] == "WARN"]
+    assert len(w1) == 1 and "could not assess" in w1[0] and "Chlorella vulgaris NIES-227 at 99.0%" in w1[0]
+    assert len(w2) == 1 and "could not assess" in w2[0] and "best hit" not in w2[0]
+
+
 def test_dereplicate_without_genome_ani(pilot, monkeypatch):
     import mag_submit.derep as d
     monkeypatch.setattr(d, "import_genome_ani", lambda src=None: None)

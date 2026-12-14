@@ -207,6 +207,10 @@ def _quality_checks(m: Mag, cfg: Config) -> None:
     if not r.get("ani_call"):
         m.check(BOTH, WARN, "genome_ani", "no genome ANI against published genomes: run `python -m pilot_runner ani` "
                                           "so a species that already has a genome is not deposited as new")
+    elif r.get("ani_call") == "not_assessed":
+        hit = (f"; best hit {r.get('ani_organism') or r.get('ani_ref')} at {r.get('ani')}%"
+               if r.get("ani") and (r.get("ani_organism") or r.get("ani_ref")) else "")
+        m.check(BOTH, WARN, "genome_ani", "genome ANI could not assess most of this MAG (short contigs)" + hit)
     elif "ani_near_cutoff" in (r.get("needs_review") or "") or "ani_near_cutoff" in (r.get("flags") or ""):
         m.check(BOTH, WARN, "genome_ani", f"ANI {r.get('ani')} is near 95%: confirm with skani or FastANI")
 
