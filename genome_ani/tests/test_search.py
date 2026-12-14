@@ -187,7 +187,8 @@ def test_cli_search(db, genomes, tmp_path, capsys):
     hits = read_tsv(out / "ani_hits.tsv")
     assert any(h["bin"] == "part40" and h["ref"] == "refA" for h in hits)
     params = json.loads((out / "params.json").read_text())
-    assert params["min_ani"] == 95.0 and params["db_genomes"] == 2
+    assert params["min_ani"] == 95.0 and params["db_genomes"] == 2 and params["min_assessed_pct"] == 50.0
+    assert float(rows["div1"]["assessed_pct"]) > 99
     assert main(["info", "--db", str(db)]) == 0
     assert "Chlorophyta: 2 genomes" in capsys.readouterr().out
     assert main(["search", "--db", str(tmp_path / "nothing"), "--bins", str(genomes["bins"]),
@@ -206,3 +207,41 @@ def test_uneven_divergence(db, genomes, tmp_path):
         res = compare(sketch_bin(p, d.k, d.scaled), d)
     assert 94.5 < res.best.ani < 96.0, res.best.ani
     assert "ani_near_cutoff" in res.flags
+
+
+def test_mostly_short_contigs_not_assessed(db, genomes, tmp_path):
+    """ANI-1: 120 kb of A in 10 kb contigs plus 480 kb of unrelated 1.5 kb contigs (too short to
+    assess, under 10 sampled words). Only 20% of the bin is assessed, so it is not_assessed, not a
+    known species (it was known_species with AF about 58 before); AF stays over the assessed bp."""
+    rng = random.Random(21)
+    a = genomes["A"]
+    contigs = [a[i:i + 10_000] for i in range(0, 120_000, 10_000)]
+    contigs += [rand_seq(rng, 1500) for _ in range(320)]
+    p = write_fasta(tmp_path / "short.fa", contigs)
+    with Database(db) as d:
+        res = compare(sketch_bin(p, d.k, d.scaled), d)
+    assert res.assessed_pct < 50
+    assert res.call == "not_assessed" and "low_assessed_fraction" in res.flags
+    assert res.best is not None and res.best.af_query > 50   # over the assessed windows
+
+
+def test_fragmented_identical_bin_not_assessed(db, genomes, tmp_path):
+    """A bin of 1.0-2.0 kb pieces identical to refA: most windows are too sparse to assess. It is
+    not_assessed, not no_close_genome (AF over the whole bin read about 22); with the assessed-share
+    floor lowered, it is a known species."""
+    rng = random.Random(22)
+    a = genomes["A"]
+    contigs, i = [], 0
+    while i < len(a):
+        n = rng.randint(1000, 2000)
+        contigs.append(a[i:i + n])
+        i += n
+    p = write_fasta(tmp_path / "frag.fa", contigs)
+    with Database(db) as d:
+        b = sketch_bin(p, d.k, d.scaled)
+        res = compare(b, d)
+        low = compare(b, d, min_assessed_pct=10)
+    assert res.call == "not_assessed" and "low_assessed_fraction" in res.flags, (res.call, res.assessed_pct)
+    assert res.best is not None and res.best.af_query > 90
+    assert 15 < res.assessed_pct < 30
+    assert low.call == "known_species" and "low_assessed_fraction" not in low.flags

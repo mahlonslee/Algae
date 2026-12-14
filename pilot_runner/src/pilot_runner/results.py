@@ -363,7 +363,8 @@ def _kb(v) -> str:
     return f"{x / 1e3:.1f}" if x else ""
 
 
-ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff")
+ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
+                    "low_assessed_fraction")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
 
 
@@ -757,7 +758,9 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
             "Each bin's nuclear contigs (after euk_qc's cleaning) are compared with a catalog of published "
             "algal genomes (genome_ani: windowed k-mer ANI, one genome per species from NCBI plus any added "
             "by hand). Xu's rule: the same species when ANI is 95% or more over at least 25% of the bin "
-            "(ani_af). known_species overrides a marker novelty call, because the marker references lack "
+            "(ani_af, the share of the assessed part of the bin). not_assessed: under half of the bin is in "
+            "contigs long enough to assess (mostly short contigs), so there is no call; these bins are "
+            "flagged ani_low_assessed_fraction for review, and the best hit is still listed. known_species overrides a marker novelty call, because the marker references lack "
             "many sequenced species. new_species: the closest genome is related but below 95%. "
             "no_close_genome: no genome in the catalog shares a quarter of the bin, which for algae usually "
             "means the species has no published genome yet, not that it is new to science. The k-mer ANI "

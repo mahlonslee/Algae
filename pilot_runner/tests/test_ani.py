@@ -126,6 +126,17 @@ def test_report_partial_match_is_not_a_first_genome(tmp):
     assert m["first_genome"] == "" and "ani_partial_match_at_species_level" in m["needs_review"]
 
 
+def test_report_not_assessed_bin_needs_review(tmp):
+    """A bin mostly in short contigs is not_assessed (flag low_assessed_fraction): no ANI call,
+    though its best hit may be at 99%, so someone has to look at it."""
+    cfg, store = setup(tmp)
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", [
+        ani_row("bin.3", "not_assessed", "99.20", "80.0", "GCA_1.1", "X y", flags="low_assessed_fraction")])
+    _, rep = make_report(cfg, store)
+    m = by(rep["bins"], job="SRR0000002", bin="bin.3")
+    assert m["ani_call"] == "not_assessed" and "ani_low_assessed_fraction" in m["needs_review"]
+
+
 def test_report_ani_new_species_where_markers_say_known(tmp):
     cfg, store = setup(tmp)
     write_ani(cfg.results_dir / "SRR0000001" / "ani", [

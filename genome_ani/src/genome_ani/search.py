@@ -13,7 +13,12 @@ For each bin:
    `min_window_hits` of its k-mers are found; with 50 sampled k-mers per 10 kb
    window that happens for windows at about 87% identity or more, and almost never
    by chance.
-4. Aligned fraction (AF) = aligned window bp / assessed window bp. Each aligned
+4. Aligned fraction (AF) = aligned window bp / assessed window bp. Windows with
+   fewer than 10 sampled k-mers (mostly contigs under about 2 kb) are not assessed.
+   When the assessed windows cover less than `min_assessed_pct` (50%) of the bin,
+   the AF of the rest is unknown, so the bin is `not_assessed` (flag
+   `low_assessed_fraction`) whatever its hits; ani.tsv's `assessed_pct` shows how
+   much was assessed. Each aligned
    window's identity is c ** (1/k), the standard conversion from k-mer containment
    to identity (Mash, sourmash, skani's own screen), and ANI is their mean weighted
    by window length, as fastANI and skani average over fragments. (Pooling the
@@ -53,11 +58,12 @@ DEFAULT_MIN_WINDOW_HITS = 3
 MIN_WINDOW_KMERS = 10       # windows with fewer sampled k-mers are not assessed
 NEAR_BELOW, NEAR_ABOVE = 1.0, 1.5   # ani_near_cutoff band around min_ani
 MIN_BIN_KMERS = 100         # bins with fewer assessed k-mers are not assessed
+DEFAULT_MIN_ASSESSED_PCT = 50.0   # bins with less of their bp in assessed windows are not assessed
 
 CALLS = ("known_species", "new_species", "no_close_genome", "not_assessed")
 HIT_COLUMNS = ["bin", "rank", "ref", "organism", "group", "ani", "af_query", "af_ref",
                "aligned_windows", "assessed_windows", "shared_kmers", "screen_hits", "ref_bp"]
-BIN_COLUMNS = ["bin", "bp", "windows", "assessed_windows", "assessed_bp", "sampled_kmers",
+BIN_COLUMNS = ["bin", "bp", "windows", "assessed_windows", "assessed_bp", "assessed_pct", "sampled_kmers",
                "call", "ani", "af_query", "af_ref", "best_ref", "best_organism", "best_group",
                "second_ref", "second_ani", "second_af_query", "references_hit", "flags"]
 
@@ -103,6 +109,10 @@ class BinResult:
     best: Hit | None = None
     flags: list[str] = field(default_factory=list)
 
+    @property
+    def assessed_pct(self) -> float:
+        return 100.0 * self.assessed_bp / self.bp if self.bp else 0.0
+
 
 def bin_name(path: Path) -> str:
     n = path.name
@@ -146,7 +156,8 @@ def ani_from_containment(c: float, k: int) -> float:
 
 def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
             min_screen_hits: int = DEFAULT_MIN_SCREEN_HITS, min_window_hits: int = DEFAULT_MIN_WINDOW_HITS,
-            min_ani: float = DEFAULT_MIN_ANI, min_af: float = DEFAULT_MIN_AF) -> BinResult:
+            min_ani: float = DEFAULT_MIN_ANI, min_af: float = DEFAULT_MIN_AF,
+            min_assessed_pct: float = DEFAULT_MIN_ASSESSED_PCT) -> BinResult:
     k = db.k
     assessed = [w for w in b.windows if len(w.values) >= MIN_WINDOW_KMERS]
     assessed_bp = sum(w.end - w.start for w in assessed)
@@ -208,6 +219,11 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
     if len(good) >= 2 and res.call == "known_species" and (good[1].ani or 0) >= min_ani:
         if good[0].ref.organism.split()[:2] != good[1].ref.organism.split()[:2]:
             res.flags.append("two_species_at_95")
+    if res.assessed_pct < min_assessed_pct:
+        # most of the bin is in windows too sparse to assess (short contigs): the AF says
+        # nothing about them, so no call either way; the hits are still reported
+        res.call = "not_assessed"
+        res.flags.append("low_assessed_fraction")
     return res
 
 
@@ -252,7 +268,7 @@ def result_rows(results: list[BinResult]) -> tuple[list[dict], list[dict]]:
         g2 = second.ref if second else None
         bins.append({
             "bin": r.name, "bp": r.bp, "windows": r.windows, "assessed_windows": r.assessed_windows,
-            "assessed_bp": r.assessed_bp, "sampled_kmers": r.sampled, "call": r.call,
+            "assessed_bp": r.assessed_bp, "assessed_pct": _fmt(r.assessed_pct, 1), "sampled_kmers": r.sampled, "call": r.call,
             "ani": _fmt(b.ani) if b else "", "af_query": _fmt(b.af_query, 1) if b else "",
             "af_ref": _fmt(b.af_ref, 1) if b else "",
             "best_ref": g.id if g else "", "best_organism": g.organism if g else "",

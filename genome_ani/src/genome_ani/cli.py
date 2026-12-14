@@ -14,8 +14,8 @@ from .catalog import (API, DEFAULT_TAXA, FetchError, add_local, build_catalog, c
                       find_fasta)
 from .db import DEFAULT_INDEX_SCALED, Database, build_index, sketch_dir, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED
-from .search import (BIN_COLUMNS, DEFAULT_CANDIDATES, DEFAULT_MIN_AF, DEFAULT_MIN_ANI, DEFAULT_MIN_SCREEN_HITS,
-                     DEFAULT_MIN_WINDOW_HITS, DEFAULT_WINDOW, HIT_COLUMNS, result_rows, search)
+from .search import (BIN_COLUMNS, DEFAULT_CANDIDATES, DEFAULT_MIN_AF, DEFAULT_MIN_ANI, DEFAULT_MIN_ASSESSED_PCT,
+                     DEFAULT_MIN_SCREEN_HITS, DEFAULT_MIN_WINDOW_HITS, DEFAULT_WINDOW, HIT_COLUMNS, result_rows, search)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -84,6 +84,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--threads", type=int, default=4)
     s.add_argument("--min-ani", type=float, default=DEFAULT_MIN_ANI)
     s.add_argument("--min-af", type=float, default=DEFAULT_MIN_AF, help="aligned fraction of the bin, %%")
+    s.add_argument("--min-assessed-pct", type=float, default=DEFAULT_MIN_ASSESSED_PCT,
+                   help="share of the bin's bp in assessable windows below which the call is not_assessed, %%")
     s.add_argument("--window", type=int, default=DEFAULT_WINDOW)
     s.add_argument("--candidates", type=int, default=DEFAULT_CANDIDATES,
                    help="reference genomes compared in detail per bin")
@@ -182,7 +184,7 @@ def _run(args) -> int:
         results = search(args.db, fastas, threads=args.threads, window=args.window,
                          candidates=args.candidates, min_screen_hits=args.min_screen_hits,
                          min_window_hits=args.min_window_hits, min_ani=args.min_ani, min_af=args.min_af,
-                         progress=lambda name: _log(f"  {name}"))
+                         min_assessed_pct=args.min_assessed_pct, progress=lambda name: _log(f"  {name}"))
         bins, hits = result_rows(results)
         with Database(args.db) as db:
             meta = dict(db.meta)
@@ -191,7 +193,8 @@ def _run(args) -> int:
         write_tsv(args.out / "ani_hits.tsv", HIT_COLUMNS, hits)
         params = {"db": str(args.db), "db_genomes": meta.get("genomes"), "db_built": meta.get("built"),
                   "k": meta.get("k"), "scaled": meta.get("scaled"), "index_scaled": meta.get("index_scaled"),
-                  "min_ani": args.min_ani, "min_af": args.min_af, "window": args.window,
+                  "min_ani": args.min_ani, "min_af": args.min_af,
+                  "min_assessed_pct": args.min_assessed_pct, "window": args.window,
                   "candidates": args.candidates, "min_screen_hits": args.min_screen_hits,
                   "min_window_hits": args.min_window_hits, "seconds": round(time.time() - t0, 1),
                   "version": __version__}

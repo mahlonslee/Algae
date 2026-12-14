@@ -71,6 +71,10 @@ def pairwise(fastas: dict[str, Path], *, min_ani: float, min_af: float, threads:
                             min_ani=min_ani, min_af=min_af)
         out = []
         for r in res:
+            if r.call == "not_assessed":
+                # too little of this MAG could be assessed (mostly short contigs): its AF covers only
+                # the assessed part, so its hits do not make a pair (the other MAG's search still may)
+                continue
             a = names.get(r.name, r.name)
             for h in r.hits:
                 b = names.get(h.ref.id, h.ref.id)
