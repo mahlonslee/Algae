@@ -87,6 +87,10 @@ powershell -ExecutionPolicy Bypass -File .\run_pc.ps1 -Track pilot
 
 Logs: `work\runbook\logs\<step>.log` (every command with its full output) and a transcript of each session. Each solver run also appends its row to `mag-research\results\solver_changes_log.tsv` as before.
 
+## CPU load limit (Dan, 2026-12-13)
+
+Keep the PC at about 25% of the CPU (12 of 48 threads) in normal running, and at most 50% (24 threads) when the speed is worth it. Never push all cores and threads to 100%: no 48-thread runs and no full-load stress tests. `[run] threads = 24` is the ceiling for every step (assembler, solver, DIAMOND, scanners). Running two jobs side by side means splitting those 24, for example 12 each, one on each memory-attached die (logical CPUs 0 to 11 and 12 to 23). Timing tests compare 12 and 24 threads only.
+
 ## Before batch 4a, by hand
 
 These need an administrator window or Dan's judgement, so the driver does not do them:

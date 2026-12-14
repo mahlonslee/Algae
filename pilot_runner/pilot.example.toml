@@ -13,7 +13,8 @@ genome_ani_src = 'C:\LLM Projects\Algae_ID\genome_ani\src'     # ADJUST, or leav
 
 [run]
 cap_gbp = 10              # read cap per job; plan section 7 risk 2: lower to 6-8 if phase 0 says so
-threads = 24              # phase 0 timing (16, 24, 48) decides this
+threads = 24              # Dan's limit: about 25% of the CPU (12 threads) normally, at most 50% (24 threads);
+                          # never all 48. Two jobs side by side must share the 24, e.g. 12 each.
 max_ram_gb = 46
 fetch_ahead = 1           # download the next job while this one assembles
 keep_sra = true           # keep downloaded .sra files on D: (small runs only; big runs are streamed)
