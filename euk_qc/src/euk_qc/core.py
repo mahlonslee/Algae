@@ -439,7 +439,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         "chimera": chim,
         "markers": comp,
         "markers_before_cleaning": comp_before,
-        "lineage": _bin_lineage(calls, params),
+        "lineage": bin_lineage(calls, params),
     }
     return result
 
@@ -473,35 +473,44 @@ def _lineage_is_algal(calls, params) -> bool:
     return any(c in clades for c in params.algal_clades)
 
 
-def _bin_lineage(calls, params: Params) -> str:
-    """The bin's lineage down to class, as a CAT/BAT-style walk over the
-    assigned nuclear contigs weighted by bp. A name at a rank needs more than
-    half of the bp of every contig that has not disagreed with the names chosen
-    above. Contigs with no name at the rank stay in that total: those whose
-    lineage ends higher up, and those that skip the rank (NCBI gives a diatom
-    no kingdom). So a minor contaminant cannot set a rank, and neither can a
-    well-resolved minority of a bin that is mostly resolved only to domain.
-    When most of the bp has no name at a rank, the rank is left out and the
-    walk goes on with the same contigs; otherwise it stops at the first rank
-    where no name has a majority."""
-    pool = [k for k in calls if k.category in NUCLEAR_KEEP and k.vote is not None
-            and k.vote.n_loci >= params.min_loci_for_call]
+BIN_LINEAGE_RANKS = RANKS[:4]       # domain .. class, as organelles.PAIR_MAX_RANK expects
+
+
+def bin_lineage(calls, params: Params) -> str:
+    """The bin's lineage, domain to class, from its retained nuclear contigs.
+
+    A CAT-style walk weighted by assigned bp: at each rank the contigs still
+    in agreement with the names chosen above vote, and a name is kept only
+    when it holds more than half of that vote. A contig that has no name at a
+    rank but does have one deeper (a diatom at "kingdom": Stramenopiles carry
+    no kingdom rank in NCBI) votes for "this lineage has no such rank". When
+    that vote wins, the rank is skipped instead of ending the walk, and the
+    contigs that did name the rank drop out, so a few green contigs cannot
+    hang k__Viridiplantae on a diatom. Contigs named neither here nor deeper
+    are neutral. The walk ends at the first rank with no majority, or where
+    no contig in agreement is named at or below it."""
+    active = [k for k in calls if k.category in NUCLEAR_KEEP and k.vote is not None
+              and k.vote.n_loci >= params.min_loci_for_call]
+    n = len(BIN_LINEAGE_RANKS)
     parts = []
-    for i, rank in enumerate(RANKS[:4]):
-        if not any(any(k.vote.lineage.ranks[i:]) for k in pool):
-            break                                # nothing below here is named
-        tally: dict = {}
-        for k in pool:
-            key = k.vote.lineage.ranks[i]        # None: no name at this rank
-            tally[key] = tally.get(key, 0) + k.contig.length
-        total = sum(tally.values())
-        named = [n for n in tally if n is not None]
-        best = max(named, key=lambda n: (tally[n], n), default=None)
-        if best is not None and tally[best] * 2 > total:
-            parts.append(f"{rank[0]}__{best}")
-            # drop only the contigs naming another taxon here
-            pool = [k for k in pool if k.vote.lineage.ranks[i] in (best, None)]
-        elif tally.get(None, 0) * 2 <= total:
-            break                                # named, but split: stop
-        # else: most of the bin has no name here; skip the rank, keep every contig
+    for i, rank in enumerate(BIN_LINEAGE_RANKS):
+        tally: dict[str, int] = {}
+        skip_bp = 0
+        for k in active:
+            name = k.vote.lineage.ranks[i]
+            if name:
+                tally[name] = tally.get(name, 0) + k.contig.length
+            elif any(k.vote.lineage.ranks[i + 1:n]):
+                skip_bp += k.contig.length
+        voting = sum(tally.values()) + skip_bp
+        if not voting:
+            break
+        dominant = max(sorted(tally), key=tally.get) if tally else None
+        if dominant is not None and tally[dominant] * 2 > voting:
+            parts.append(f"{rank[0]}__{dominant}")
+            active = [k for k in active if k.vote.lineage.ranks[i] in (None, dominant)]
+        elif skip_bp * 2 > voting:
+            active = [k for k in active if not k.vote.lineage.ranks[i]]
+        else:
+            break
     return ";".join(parts)

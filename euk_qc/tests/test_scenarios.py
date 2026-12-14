@@ -305,19 +305,20 @@ def test_bin_lineage_stops_where_no_taxon_holds_a_majority(tmp_root):
     assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta"
 
 
-def test_contigs_resolved_only_to_domain_stay_in_the_lineage_total(tmp_root):
-    # 90% of the bp is known only as Eukaryota; the 10% Chlamydomonas must not name the kingdom
+def test_contigs_resolved_only_to_domain_do_not_vote_in_the_lineage(tmp_root):
+    # PC rule (replaces main's #42 test): domain-only contigs carry no vote below the domain, so
+    # they no longer hide a class the named contigs agree on (main's rule cut 25 PC bins short).
     s = Scenario()
     for i in range(9):
         s.contig(f"eu_{i}", 300_000, 30.0, taxon="euk_only", tiara=("eukarya", "n/a"))
     s.contig("ch_0", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
     r = s.run(tmp_root)
-    assert r["lineage"] == "d__Eukaryota"
+    assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae"
 
 
-def test_skipped_rank_keeps_every_contig_in_the_next_total(tmp_root):
-    # diatom 35, haptophyte 25 (neither has a kingdom), green 40: no kingdom has a majority and
-    # most bp has none, so the rank is skipped, but the diatom's 35 is not a majority of the phylum
+def test_skipped_rank_drops_the_contigs_that_named_it(tmp_root):
+    # PC rule (replaces main's #42 test): when most bp has no kingdom, the green contigs that named
+    # one leave the vote, so they cannot block the diatom-and-haptophyte majority below it.
     s = Scenario()
     for i in range(7):
         s.contig(f"ph_{i}", 300_000, 30.0, taxon="diatom", tiara=("eukarya", "n/a"))
@@ -326,7 +327,7 @@ def test_skipped_rank_keeps_every_contig_in_the_next_total(tmp_root):
     for i in range(8):
         s.contig(f"ch_{i}", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
     r = s.run(tmp_root)
-    assert r["lineage"] == "d__Eukaryota"
+    assert r["lineage"] == "d__Eukaryota;p__Bacillariophyta;c__Bacillariophyceae"
 
 
 def test_solver_circ_name_token_marks_a_circle(tmp_root):
