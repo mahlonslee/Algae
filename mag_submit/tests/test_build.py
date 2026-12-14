@@ -305,6 +305,42 @@ def test_ena_size_without_organelle_fragments(pilot):
     assert res.ncbi and not res.ena
 
 
+def test_solver_circ_suffix_is_a_closed_circle(pilot):
+    """MS-1: the solver names closed circles <bin>_c<j>_len<N>_circ, with no circular= tag."""
+    rng = random.Random(5)
+    pilot.run("SRR7000001")
+    pilot.add_bin("SRR7000001", "bin.1", pilot.genome("A"),
+                  plastid=[("ns1circ0001_c0_len30000_circ", rand_seq(30_000, rng, 0.35))])
+    res = run_build(pilot.write())
+    iso = res.mags[0].isolate
+    with gzip.open(res.out / "ena" / "fasta" / f"{iso}.fasta.gz", "rt") as fh:
+        heads = [l.strip()[1:] for l in fh if l.startswith(">")]
+    man = dict(l.split("\t", 1) for l in (res.out / "ena" / "manifests" / f"{iso}.manifest").read_text().splitlines())
+    with gzip.open(man["CHROMOSOME_LIST"].strip(), "rt") as fh:
+        cl = fh.read().strip().split("\t")
+    assert cl[1:] == ["PT", "circular-chromosome", "Chloroplast"] and cl[0] in heads
+    pt = [l for l in (res.out / "ncbi" / "fasta" / f"{iso}.fsa").read_text().splitlines()
+          if "[location=chloroplast]" in l]
+    assert len(pt) == 1 and "[topology=circular]" in pt[0]
+
+
+def test_assembly_quality_is_a_checklist_value(pilot):
+    """ERC000047 'assembly quality' takes fixed values only: HQ and MQ MAGs get the checklist texts verbatim."""
+    from mag_submit.build import HQ_TEXT, MQ_TEXT
+    pilot.run("SRR7000002")
+    pilot.add_bin("SRR7000002", "bin.1", pilot.genome("A"), completeness="95.5", contamination="1.2")
+    pilot.add_bin("SRR7000002", "bin.2", pilot.genome("C"), rrna="")
+    res = run_build(pilot.write())
+    sheet = (res.out / "ena" / "samples_ERC000047.tsv").read_text(encoding="utf-8").splitlines()
+    cols = sheet[2].split("\t")
+    d = {x["sample_alias"]: x for x in (dict(zip(cols, l.split("\t"))) for l in sheet[4:])}
+    assert d, "no ENA samples written"
+    for iso, row in d.items():
+        assert row["assembly quality"] in (HQ_TEXT, MQ_TEXT), (iso, row["assembly quality"])
+    assert HQ_TEXT == ("Multiple fragments where gaps span repetitive regions. Presence of the 23S, 16S, and 5S "
+                       "rRNA genes and at least 18 tRNAs")
+
+
 def test_cli_paths_relative_to_current_folder(pilot, tmp_path, monkeypatch):
     standard(pilot)
     cfg = pilot.write()
