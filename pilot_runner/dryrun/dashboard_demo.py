@@ -294,8 +294,9 @@ def build(out: Path, seed: int, n_jobs: int) -> Path:
         page = out_dir / "pilot_report.html"
         page.write_text(page.read_text(encoding="utf-8").replace(
             "<body>", f"<body><p style='background:#fff4d6;padding:8px;font-weight:600'>{note}</p>", 1), encoding="utf-8")
-        for tsv in out_dir.glob("*.tsv"):
-            tsv.rename(tsv.with_name("SYNTHETIC_" + tsv.name))
+        for tsv in list(out_dir.glob("*.tsv")):
+            if not tsv.name.startswith("SYNTHETIC_"):   # replace() overwrites a previous run's file, also on Windows
+                tsv.replace(tsv.with_name("SYNTHETIC_" + tsv.name))
         (out_dir / "SYNTHETIC_DATA.txt").write_text(note + "\n", encoding="utf-8")
         return out_dir
     finally:

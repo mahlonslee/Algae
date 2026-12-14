@@ -10,7 +10,7 @@ from pathlib import Path
 from .build import NCBI, ENA, build
 from .config import ConfigError, load_config
 from .metadata import (SOURCE_COLUMNS, Eutils, FetchError, fetch_biosamples, fetch_runinfo, merge_sources)
-from .pilot import InputError, load_pilot
+from .pilot import InputError, load_pilot, qc_tier
 from .tables import read_tsv, write_tsv
 
 
@@ -66,7 +66,7 @@ def _fetch(args, cfg, pilot) -> int:
     if args.all_jobs:
         jobs = list(pilot.jobs.values())
     else:
-        names = {r["job"] for r in pilot.bins() if r.get("kind") == "nuclear_bin" and r.get("tier") in tiers}
+        names = {r["job"] for r in pilot.bins() if r.get("kind") == "nuclear_bin" and qc_tier(r) in tiers}
         jobs = [pilot.jobs[n] for n in sorted(names) if n in pilot.jobs]
     runs = sorted({r for j in jobs for r in j.runs})
     if not runs:

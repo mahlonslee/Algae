@@ -17,7 +17,7 @@ from .config import Config
 from .metadata import (HABITAT_DEFAULTS, deg, ena_metagenomes, is_missing, metagenome_for, ncbi_latlon,
                        parse_latlon, split_geo, valid_date)
 from .naming import propose
-from .pilot import Pilot, bin_files, job_for
+from .pilot import Pilot, bin_files, job_for, qc_tier
 from .tables import read_tsv, write_text, write_tsv
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
@@ -390,7 +390,7 @@ def _ncbi_rows(mags: list[Mag], cfg: Config) -> tuple[list[dict], list[dict], li
     bios, genomes, tax = [], [], []
     for m in mags:
         me, n, r = m.meta, m.names, m.row
-        tier = r.get("tier", "")
+        tier = qc_tier(r)
         desc = (f"Eukaryotic algal metagenome-assembled genome from SRA run(s) {', '.join(m.jobinfo.runs)}"
                 f" ({me.get('bioprojects', '')}); {'third-party data, ' if p['third_party'] else ''}"
                 f"{r.get('completeness')}% complete by {mt['completeness_software']}")
@@ -487,7 +487,7 @@ def _ena_sample_sheet(mags: list[Mag], cfg: Config) -> str:
             "project name": p["title"],
             "sequencing method": me.get("instrument_model") or me.get("platform", ""),
             "assembly software": " ".join(x for x in (mt["assembly_software"], mt["assembly_software_version"]) if x),
-            "assembly quality": HQ_TEXT if r.get("tier") == "HQ" else MQ_TEXT,
+            "assembly quality": HQ_TEXT if qc_tier(r) == "HQ" else MQ_TEXT,
             "binning software": " ".join(x for x in (mt["binning_software"], mt["binning_software_version"]) if x),
             "binning parameters": mt["binning_parameters"],
             "completeness software": mt["completeness_software"],
@@ -569,7 +569,7 @@ def _mag_row(m: Mag) -> dict:
         "slice": m.jobinfo.slice or r.get("slice", ""), "habitat": m.jobinfo.habitat or r.get("habitat", ""),
         "runs": ",".join(m.jobinfo.runs), "source_biosamples": me.get("biosamples", ""),
         "source_bioprojects": me.get("bioprojects", ""),
-        "tier": r.get("tier", ""), "completeness": r.get("completeness", ""),
+        "tier": qc_tier(r), "completeness": r.get("completeness", ""),
         "contamination": r.get("contamination", ""),
         "nuclear_rrna": m.files.qc.get("nuclear_rrna", "") if m.files else "", "coverage": me.get("coverage", ""),
         "genome_bp": c.bp if c else "", "nuclear_bp": c.bp_of("") if c else "",
@@ -605,7 +605,7 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
     rows = pilot.bins()
     tiers = set(cfg.select["tiers"])
     nuclear = [r for r in rows if r.get("kind") == "nuclear_bin"]
-    cand = [r for r in nuclear if r.get("tier") in tiers]
+    cand = [r for r in nuclear if qc_tier(r) in tiers]
     sources = {r["run"]: r for r in read_tsv(out / "source_metadata.tsv") if r.get("run")}
     overrides = {}
     for r in read_tsv(out / "overrides.tsv"):
