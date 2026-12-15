@@ -13,6 +13,7 @@ import pytest
 import conftest
 from euk_qc.keptlists import DEFAULT_DIR, KeptList, load_kept_lists, pick_kept_list, read_kept_list
 from euk_qc.params import Params
+from euk_qc.readers import read_busco_table
 from test_marker_sets import Graded
 
 CYAN = "d__Eukaryota;p__Rhodophyta;c__Cyanidiophyceae;o__Galdieriales;g__Galdieria"
@@ -149,23 +150,58 @@ def test_green_alga_is_unchanged(tmp_root):
 
 
 def test_packaged_lists():
-    lists = {k.clade: k for k in load_kept_lists()}
-    assert set(lists) == {"Cyanidiophyceae", "Galdieriales", "Cyanidiales", "Bangiales"}
+    lists = {(k.clade, k.grader): k for k in load_kept_lists()}
+    assert set(lists) == {(c, g) for c in ("Cyanidiophyceae", "Galdieriales", "Cyanidiales", "Bangiales")
+                          for g in ("bm-scg-m4", "compleasm")}
     assert all(k.marker_set == "rhodophyta_odb12.2" for k in lists.values())
-    assert {c: len(k.refs) for c, k in lists.items()} == {
+    assert {c: len(k.refs) for (c, g), k in lists.items() if g == "compleasm"} == {
         "Cyanidiophyceae": 6, "Galdieriales": 4, "Cyanidiales": 2, "Bangiales": 3}
-    assert {c: len(k.markers) for c, k in lists.items()} == {
-        "Cyanidiophyceae": 1205, "Galdieriales": 1366, "Cyanidiales": 1313, "Bangiales": 976}
-    assert all(m.endswith("at2763") for k in lists.values() for m in k.markers)
-    # the class list is what the order lists of its members share
-    assert lists["Cyanidiophyceae"].markers == lists["Galdieriales"].markers & lists["Cyanidiales"].markers
+    assert {(c, g): len(k.markers) for (c, g), k in lists.items()} == {
+        ("Cyanidiophyceae", "compleasm"): 1205, ("Galdieriales", "compleasm"): 1366,
+        ("Cyanidiales", "compleasm"): 1313, ("Bangiales", "compleasm"): 976,
+        ("Cyanidiophyceae", "bm-scg-m4"): 757, ("Galdieriales", "bm-scg-m4"): 832,
+        ("Cyanidiales", "bm-scg-m4"): 1318, ("Bangiales", "bm-scg-m4"): 794}
+    assert all(m.isdigit() for k in lists.values() for m in k.markers)     # ids kept without "at2763"
+    for g in ("bm-scg-m4", "compleasm"):   # the class list is what the order lists of its members share
+        assert lists[("Cyanidiophyceae", g)].markers == \
+            lists[("Galdieriales", g)].markers & lists[("Cyanidiales", g)].markers
     p = Params()
-    k, cal = pick_kept_list(load_kept_lists(), "rhodophyta_odb12.2",
-                            {"Rhodophyta", "Cyanidiophyceae", "Cyanidiales"}, p.relative_min_refs)
-    assert (k.clade, cal) == ("Cyanidiophyceae", True)    # Cyanidiales has 2 references only
-    k, cal = pick_kept_list(load_kept_lists(), "Rhodophyta_odb12.2", {"Bangiales"}, 3)
-    assert (k.clade, cal) == ("Bangiales", True)
-    assert pick_kept_list(load_kept_lists(), "rhodophyta_odb12", {"Bangiales"}, 3) == (None, False)
+    for g in ("bm-scg-m4", "compleasm"):
+        k, cal = pick_kept_list(load_kept_lists(), "rhodophyta_odb12.2",
+                                {"Rhodophyta", "Cyanidiophyceae", "Cyanidiales"}, p.relative_min_refs, g)
+        assert (k.clade, k.grader, cal) == ("Cyanidiophyceae", g, True)   # Cyanidiales: 2 references only
+    k, cal = pick_kept_list(load_kept_lists(), "Rhodophyta_odb12.2", {"Bangiales"}, 3, "bm-scg-m4")
+    assert (k.clade, k.grader, cal) == ("Bangiales", "bm-scg-m4", True)
+    assert pick_kept_list(load_kept_lists(), "rhodophyta_odb12", {"Bangiales"}, 3, "compleasm") == (None, False)
+    assert pick_kept_list(load_kept_lists(), "rhodophyta_odb12.2", {"Bangiales"}, 3, "") == (None, False)
+
+
+@pytest.mark.parametrize("first,grader", [
+    ("# BUSCO-style table written by euk_qc scan-markers (bm-scg-m4), lineage rhodophyta_odb12.2, 1556 markers",
+     "bm-scg-m4"),
+    ("# compleasm version is: 0.2.10", "compleasm"),
+    ("# BUSCO version is: 6.1.0", "busco"),
+    ("Gene\tStatus\tSequence\tGene Start\tGene End\tStrand\tScore\tLength\tIdentity\tFraction\t"
+     "Frameshift events\tBest gene\tCodons", "compleasm"),
+    ("# Busco id\tStatus\tSequence", ""),
+])
+def test_table_names_its_grader(tmp_path, first, grader):
+    p = tmp_path / "t.tsv"
+    p.write_text(first + "\n1000\tMissing\n")
+    assert read_busco_table(p).grader == grader
+
+
+def test_list_from_another_grader_is_not_used(tmp_root, reds):
+    lists = tmp_root / "lists"
+    p = write_list(lists, "Cyanidiophyceae", "class", refs=6)
+    p.write_text(p.read_text().replace("# set:", "# grader: compleasm\n# set:"))
+    r = red_bin().run(tmp_root, *config(tmp_root, lists))      # the scenario's table is scan-markers'
+    assert r["relative_completeness"] is None and r["tier_basis"] == "raw"
+    assert any(f.startswith("relative_completeness_uncalibrated") and "compleasm" in f for f in r["flags"])
+    p.write_text(p.read_text().replace("# grader: compleasm", "# grader: bm-scg-m4"))
+    load_kept_lists.cache_clear()
+    r = red_bin().run(tmp_root, *config(tmp_root, lists))
+    assert r["relative_completeness"] == 100.0 and r["tier_basis"] == "relative"
 
 
 def test_a_list_must_name_its_clade_and_set(tmp_path):

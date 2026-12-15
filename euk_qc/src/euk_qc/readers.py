@@ -237,6 +237,7 @@ class MarkerTable:
     hits: list[MarkerHit] = field(default_factory=list)
     source: str = ""
     lineage: str = ""      # the BUSCO set the table was made with, when its header names it
+    grader: str = ""       # what made it: "bm-scg-m4" (scan-markers), "compleasm" or "busco"; "" unknown
 
 
 _COMPLETE = {"complete", "single", "duplicated"}
@@ -258,6 +259,8 @@ def read_busco_table(path: str | Path) -> MarkerTable:
                 m = _LINEAGE_HEADER.search(line)
                 if m:
                     table.lineage = next(g for g in m.groups() if g)
+            if not table.grader:
+                table.grader = _grader(line)
             if not line or line.startswith("#") or line.startswith("Gene\tStatus"):
                 continue
             row = line.split("\t")
@@ -271,6 +274,20 @@ def read_busco_table(path: str | Path) -> MarkerTable:
             end = _int(row[4]) if len(row) > 4 else 0
             table.hits.append(MarkerHit(marker, first_word(row[2]), start, end, status in _COMPLETE))
     return table
+
+
+def _grader(line: str) -> str:
+    """The tool a marker table's header or column line names, or ""."""
+    low = line.lower()
+    if line.startswith("#") and "scan-markers" in low:
+        return "bm-scg-m4" if "bm-scg" in low else "scan-markers"
+    if line.startswith("#") and "compleasm" in low:
+        return "compleasm"
+    if line.startswith("#") and "busco version" in low:
+        return "busco"
+    if line.startswith("Gene\tStatus") and "best gene" in low:   # compleasm full_table.tsv columns
+        return "compleasm"
+    return ""
 
 
 def read_generic_markers(path: str | Path, marker_list: set[str] | None = None) -> MarkerTable:

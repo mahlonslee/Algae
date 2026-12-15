@@ -7,7 +7,7 @@ import re
 
 from dataclasses import dataclass, field
 
-from .keptlists import load_kept_lists, pick_kept_list
+from .keptlists import bare_busco_id, load_kept_lists, pick_kept_list
 from .params import MITO_PROK_CLADES, PLASTID_PROK_CLADES, UNIVERSAL_MARKER_SETS, Params
 from .readers import Contig, HostKmerHit, MarkerTable, TiaraCall
 from .taxonomy import RANKS
@@ -607,11 +607,6 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     return result
 
 
-def _bare_busco_id(marker: str) -> str:
-    """1000at2763 -> 1000."""
-    return re.sub(r"at\d+$", "", marker)
-
-
 def relative_completeness(table: MarkerTable | None, calls, nuclear_depth, subset, params: Params) -> dict:
     """Completeness on the bin's lineage kept list (keptlists.py), or {} when none fits.
 
@@ -623,8 +618,15 @@ def relative_completeness(table: MarkerTable | None, calls, nuclear_depth, subse
     clades = _dominant_clades(calls, params)
     watched = next((c for c in params.ceiling_watch_clades if c in clades), None)
     kept, calibrated = pick_kept_list(load_kept_lists(params.kept_lists_dir), table.lineage,
-                                      clades, params.relative_min_refs)
+                                      clades, params.relative_min_refs, table.grader)
     if kept is None:
+        other = sorted({k.grader for k in load_kept_lists(params.kept_lists_dir)
+                        if k.marker_set == (table.lineage or "").lower() and k.clade in clades})
+        if other:
+            return {"flag": f"relative_completeness_uncalibrated: kept lists for this lineage on "
+                            f"{table.lineage} exist only for {', '.join(other)} tables, and this table "
+                            f"was made by {table.grader or 'an unnamed tool'}; graders find different "
+                            "genes, so none is used"}
         if watched and table.lineage:
             return {"flag": f"lineage_ceiling_unknown: no kept list for this {watched} lineage on "
                             f"{table.lineage}; finished genomes of some {watched} lineages score well "
@@ -632,8 +634,7 @@ def relative_completeness(table: MarkerTable | None, calls, nuclear_depth, subse
         return {}
     # compleasm writes "1000at2763", scan-markers writes "1000". pick_kept_list already matched the
     # set exactly, so the number alone names the same gene.
-    kept_ids = {_bare_busco_id(m) for m in kept.markers}
-    markers = {m for m in table.markers if _bare_busco_id(m) in kept_ids}
+    markers = {m for m in table.markers if bare_busco_id(m) in kept.markers}
     if subset is not None:
         markers &= subset
     r = completeness(table, calls, nuclear_depth, NUCLEAR_KEEP, params, markers)
