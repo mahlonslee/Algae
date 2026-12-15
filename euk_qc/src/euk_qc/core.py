@@ -607,6 +607,11 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     return result
 
 
+def _bare_busco_id(marker: str) -> str:
+    """1000at2763 -> 1000."""
+    return re.sub(r"at\d+$", "", marker)
+
+
 def relative_completeness(table: MarkerTable | None, calls, nuclear_depth, subset, params: Params) -> dict:
     """Completeness on the bin's lineage kept list (keptlists.py), or {} when none fits.
 
@@ -625,7 +630,10 @@ def relative_completeness(table: MarkerTable | None, calls, nuclear_depth, subse
                             f"{table.lineage}; finished genomes of some {watched} lineages score well "
                             "under 100% on their own set, so completeness may read low"}
         return {}
-    markers = table.markers & kept.markers
+    # compleasm writes "1000at2763", scan-markers writes "1000". pick_kept_list already matched the
+    # set exactly, so the number alone names the same gene.
+    kept_ids = {_bare_busco_id(m) for m in kept.markers}
+    markers = {m for m in table.markers if _bare_busco_id(m) in kept_ids}
     if subset is not None:
         markers &= subset
     r = completeness(table, calls, nuclear_depth, NUCLEAR_KEEP, params, markers)

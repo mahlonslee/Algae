@@ -67,6 +67,15 @@ def test_calibrated_list_sets_the_tier(tmp_root, reds):
     assert cols[-4:] == ["relative_completeness", "relative_list", "relative_refs", "tier_basis"]
 
 
+def test_list_ids_match_a_table_without_the_taxid_suffix(tmp_root, reds):
+    """The packaged lists say 1000at2763 (compleasm); scan-markers tables say 1000."""
+    lists = tmp_root / "lists"
+    write_list(lists, "Cyanidiophyceae", "class", refs=6, ids=[f"{m}at2763" for m in KEPT])
+    r = red_bin().run(tmp_root, *config(tmp_root, lists))
+    assert r["relative"]["markers_total"] == 80
+    assert r["relative_completeness"] == 100.0 and r["tier_basis"] == "relative"
+
+
 def test_partial_bin_moves_up_a_tier(tmp_root, reds):
     lists = tmp_root / "lists"
     write_list(lists, "Cyanidiophyceae", "class", refs=6)
