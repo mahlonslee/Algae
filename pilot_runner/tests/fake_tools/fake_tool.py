@@ -7,7 +7,7 @@ Behaviour switches (environment):
   FAKE_SLEEP   "tool:S"         sleep S seconds before doing anything (to test kills and timeouts)
 
 bm-graph memory behaviour (the runner's memory cap, ramcap.py), all optional:
-  FAKE_BM_SOLID        solid k=19 k-mers at 10 Gbp; logged scaled by (bases / 10 Gbp) ** 0.8
+  FAKE_BM_SOLID        solid k=19 k-mers at 10 Gbp; logged scaled by (bases / 10 Gbp) ** 0.95 (as measured)
   FAKE_BM_HOLD         seconds to wait after that line (the runner may stop it meanwhile)
   FAKE_BM_K19_HOLD     the wait after the k=19 line alone, if not FAKE_BM_HOLD
   FAKE_BM_OVER_ABOVE   Gbp: above this read cap, log a [mem] line at 61 GB, then wait FAKE_BM_HOLD
@@ -111,7 +111,7 @@ elif tool == "bm-graph":
     print(f"[bm-flowrasm] loaded {int(gbp * 6.6e6)} reads, {loaded} bp, median length 151 (1.0s)",
           file=sys.stderr, flush=True)
     if os.environ.get("FAKE_BM_SOLID"):
-        solid = int(float(os.environ["FAKE_BM_SOLID"]) * (gbp / 10) ** 0.8)
+        solid = int(float(os.environ["FAKE_BM_SOLID"]) * (gbp / 10) ** 0.95)
         print(f"[table k=19] distinct {int(solid * 1.17)} solid {solid} (min_count 2) [sk_part=1.0s]",
               file=sys.stderr, flush=True)
         time.sleep(float(os.environ.get("FAKE_BM_K19_HOLD", hold)))

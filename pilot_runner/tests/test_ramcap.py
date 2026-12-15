@@ -14,16 +14,20 @@ from test_runner import make, run, state
 
 MODEL = ramcap.RamModel()
 
-# What the PC measured (bm-graph's own log, 10 Gbp, 12 threads): solid k=19 k-mers and the
-# largest "max footprint" (peak commit) of the whole run. The biocrust run was still going at
-# 61.17 GB when this was written, so its figure is a lower bound.
+# What the PC measured (bm-graph's own log, 12 threads): read cap (Gbp), solid k=19 k-mers, the
+# largest "max footprint" (peak commit, GB) of the run, and whether that is only a lower bound.
+# The biocrust's first run, at 10 Gbp, was stopped by hand during k=49 at 105.40 GB (its peak,
+# at the k=31 table); the rerun at 6.25 Gbp finished at 52.98 GB, also at the k=31 table.
 MEASURED = {
-    "SRR37784535 Phaeodactylum": (96_552_393, 27.24),
-    "SRR7526649 Chlamydomonas": (134_849_756, 25.85),
-    "ERR13834996 Nannochloropsis": (538_743_551, 31.90),
-    "SRR35626486 soil": (605_848_038, 34.77),
-    "SRR10948661 biocrust": (1_516_517_234, 61.17),
+    "SRR37784535 Phaeodactylum": (10, 96_552_393, 27.24, False),
+    "SRR7526649 Chlamydomonas": (10, 134_849_756, 25.85, False),
+    "ERR13834996 Nannochloropsis": (10, 538_743_551, 31.90, False),
+    "SRR35626486 soil": (10, 605_848_038, 34.77, False),
+    "SRR10948661 biocrust 10 Gbp": (10, 1_516_517_234, 105.40, True),
+    "SRR10948661 biocrust 6.25 Gbp": (6.25, 970_885_471, 52.98, False),
 }
+SOIL = MEASURED["SRR35626486 soil"][1]
+BIOCRUST = MEASURED["SRR10948661 biocrust 10 Gbp"][1]
 
 BIOCRUST_LOG = """\
 $ bm-graph.exe --out X --threads 12 --pairs a,b --max-bases 10000000000 --max-ram-gb 46
@@ -45,25 +49,41 @@ def watch_for(path, **kw):
 
 @pytest.mark.parametrize("name", list(MEASURED))
 def test_model_matches_the_measured_runs(name):
-    solid, peak = MEASURED[name]
-    assert MODEL.predict(10, solid) == pytest.approx(peak, abs=2.5), name
+    gbp, solid, peak, lower_bound = MEASURED[name]
+    if lower_bound:
+        assert MODEL.predict(gbp, solid) >= peak, name
+    else:
+        assert MODEL.predict(gbp, solid) == pytest.approx(peak, abs=2.5), name
 
 
-def test_soil_keeps_10_gbp_and_biocrust_drops_to_about_6():
+def test_biocrust_is_predicted_over_the_cap_at_6_25_gbp():
+    # the first model put it at 41.2 GB, and the PC measured 52.98
+    assert MODEL.predict(6.25, MEASURED["SRR10948661 biocrust 6.25 Gbp"][1]) > 46
+    # and from its 10 Gbp count alone, as the runner sees it before choosing a lower cap
+    assert MODEL.predict(6.25, MODEL.solid_at(BIOCRUST, 10, 6.25)) > 46
+
+
+def test_exponent_matches_the_biocrust_pair():
+    assert MODEL.solid_at(BIOCRUST, 10, 6.25) == pytest.approx(MEASURED["SRR10948661 biocrust 6.25 Gbp"][1],
+                                                               rel=0.02)
+
+
+def test_soil_keeps_10_gbp_and_biocrust_drops_to_about_5():
     target = 46 * 0.9
-    assert MODEL.cap_for(target, MEASURED["SRR35626486 soil"][0], 10) == 10
+    assert MODEL.cap_for(target, SOIL, 10) == 10
     for name in ("SRR37784535 Phaeodactylum", "SRR7526649 Chlamydomonas", "ERR13834996 Nannochloropsis"):
-        assert MODEL.cap_for(target, MEASURED[name][0], 10) == 10, name
-    cap = MODEL.cap_for(target, MEASURED["SRR10948661 biocrust"][0], 10)
-    assert 5.0 <= cap <= 7.0
-    solid = MODEL.solid_at(MEASURED["SRR10948661 biocrust"][0], 10, cap)
+        assert MODEL.cap_for(target, MEASURED[name][1], 10) == 10, name
+    cap = MODEL.cap_for(target, BIOCRUST, 10)
+    assert 4.5 <= cap <= 5.75 and cap < 6.25
+    solid = MODEL.solid_at(BIOCRUST, 10, cap)
     assert MODEL.predict(cap, solid) <= target < MODEL.predict(cap + 0.25, MODEL.solid_at(solid, cap, cap + 0.25))
+    # the 6.25 Gbp rerun's own count gives the same answer
+    assert MODEL.cap_for(target, MEASURED["SRR10948661 biocrust 6.25 Gbp"][1], 6.25) == cap
 
 
 def test_scale_lowers_the_cap_and_nothing_fits_returns_zero():
-    s = MEASURED["SRR10948661 biocrust"][0]
-    assert MODEL.cap_for(41.4, s, 10, scale=1.3) < MODEL.cap_for(41.4, s, 10)
-    assert MODEL.cap_for(1, s, 10) == 0
+    assert MODEL.cap_for(41.4, BIOCRUST, 10, scale=1.3) < MODEL.cap_for(41.4, BIOCRUST, 10)
+    assert MODEL.cap_for(0.5, BIOCRUST, 10) == 0
 
 
 # ------------------------------------------------------------------ reading the log
@@ -74,15 +94,15 @@ def test_watch_stops_the_biocrust_at_its_k19_line(tmp):
     w = watch_for(log)
     assert w() == "complexity"
     assert w.solid == 1516517234 and w.loaded_gbp == pytest.approx(10.0)
-    assert w.predicted_gb == pytest.approx(61.5, abs=0.5)
-    assert "predict a peak of 61.5 GB (target 41.4 GB)" in w.detail
+    assert w.predicted_gb == pytest.approx(119.3, abs=0.5)
+    assert "predict a peak of 119.3 GB (target 41.4 GB)" in w.detail
 
 
 def test_watch_lets_the_soil_run(tmp):
     log = tmp / "assemble.log"
     log.write_text(SOIL_LOG)
     w = watch_for(log)
-    assert w() is None and w.predicted_gb == pytest.approx(34.2, abs=0.5)
+    assert w() is None and w.predicted_gb == pytest.approx(35.0, abs=0.5)
 
 
 def test_watch_reads_lines_as_they_arrive_and_from_its_offset(tmp):
@@ -170,7 +190,7 @@ def test_complex_sample_is_restarted_at_a_lower_read_cap(tmp):
     t0 = time.monotonic()
     assert run(cfg, only=["SRR0000001"]) == 0
     caps = bm_caps(tmp)
-    assert caps[0] == 10 and len(caps) == 2 and 5.0 <= caps[1] <= 7.0, caps
+    assert caps[0] == 10 and len(caps) == 2 and 4.5 <= caps[1] <= 5.75, caps
     a = state(cfg, "SRR0000001")["stages"]["assemble"]
     assert a["status"] == "done" and a["attempts"] == 1        # one step, two assembler runs
     f = a["facts"]
@@ -192,7 +212,7 @@ def test_a_known_complexity_starts_at_the_lower_cap(tmp):
     ramcap.save_probe(p, {"solid_k19": 1516517234, "at_gbp": 10.0, "scale": 1.0})
     assert run(cfg, only=["SRR0000001"]) == 0
     caps = bm_caps(tmp)
-    assert len(caps) == 1 and 5.0 <= caps[0] <= 7.0
+    assert len(caps) == 1 and 4.5 <= caps[0] <= 5.75
     f = state(cfg, "SRR0000001")["stages"]["assemble"]["facts"]
     assert f["cap_reason"] == "complexity known from an earlier attempt"
 
@@ -203,7 +223,7 @@ def test_simple_sample_runs_once_at_the_full_cap(tmp):
     assert bm_caps(tmp) == [10]
     f = state(cfg, "SRR0000001")["stages"]["assemble"]["facts"]
     assert f["read_cap_gbp"] == 10 and "ram_attempts" not in f
-    assert f["predicted_peak_gb"] == pytest.approx(34.2, abs=0.5)
+    assert f["predicted_peak_gb"] == pytest.approx(35.0, abs=0.5)
 
 
 def test_overrun_without_a_k19_count_backs_off(tmp):

@@ -58,10 +58,11 @@ DEFAULTS: dict = {
         "min_cap_gbp": 4.0,           # never lower a job's read cap below this
         "ram_retries": 3,             # restarts at a lower read cap per assembly attempt
         "ram_backoff": 0.7,           # cap x this after an overrun when no k=19 count was seen
-        "ram_gb_per_gbp": 1.6,        # model: peak = max(floor x Gbp, a x Gbp + b x solid k=19 k-mers [billions])
-        "ram_gb_per_billion_solid": 30.0,
+        "ram_gb_per_gbp": 1.9,        # model: peak = max(floor x Gbp, a x Gbp + b x S + c x S^2), S = solid k=19 k-mers [billions]
+        "ram_gb_per_billion_solid": 0.0,
+        "ram_gb_per_billion_solid_sq": 43.6,
         "ram_floor_gb_per_gbp": 2.75,
-        "solid_kmer_exponent": 0.8,   # solid k-mers ~ bases ** this when the cap changes
+        "solid_kmer_exponent": 0.95,  # solid k-mers ~ bases ** this when the cap comes down
         "disk_wait_hours": 6,         # wait this long for disk space to free up before failing a job
         "stop_file": "STOP",          # create <data>/STOP to stop cleanly after the current step
     },

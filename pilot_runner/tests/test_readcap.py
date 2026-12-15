@@ -178,14 +178,14 @@ def test_model_looks_for_a_cap_up_to_the_jobs_own():
     assert MODEL.cap_for(41.4, 50e6, 1.0, max_gbp=10.0) == 10.0
     # ... a complex one the largest cap that fits, assuming solid k-mers grow with the bases
     fit = MODEL.cap_for(41.4, 240e6, 1.0, max_gbp=10.0)
-    assert fit == 4.5 and MODEL.predict(fit, 240e6 * fit) <= 41.4 < MODEL.predict(fit + 0.25, 240e6 * (fit + 0.25))
+    assert fit == 3.5 and MODEL.predict(fit, 240e6 * fit) <= 41.4 < MODEL.predict(fit + 0.25, 240e6 * (fit + 0.25))
     # count taken at 10 Gbp, job capped lower: its cap is kept as it is when it fits
     assert MODEL.cap_for(41.4, 605_848_038, 10.0, max_gbp=5.13) == 5.13
-    assert MODEL.cap_for(41.4, 1_516_517_234, 10.0, max_gbp=8.0) == 6.25       # the biocrust, as before
+    assert MODEL.cap_for(41.4, 1_516_517_234, 10.0, max_gbp=8.0) == 5.25       # the biocrust (model refitted 2026-12-15)
     # without max_gbp nothing changed
-    assert MODEL.cap_for(41.4, 1_516_517_234, 10.0) == 6.25
+    assert MODEL.cap_for(41.4, 1_516_517_234, 10.0) == 5.25
     assert MODEL.cap_for(41.4, 605_848_038, 10.0) == 10.0
-    assert MODEL.solid_at(1e9, 10, 5) == pytest.approx(1e9 * 0.5 ** 0.8)
+    assert MODEL.solid_at(1e9, 10, 5) == pytest.approx(1e9 * 0.5 ** 0.95)
     assert MODEL.solid_at(1e9, 5, 10) == pytest.approx(2e9)
 
 
@@ -285,9 +285,10 @@ def test_a_count_from_a_lower_cap_does_not_hold_a_raised_job_down(tmp):
 def test_a_complex_count_from_a_lower_cap_starts_the_raised_job_where_it_fits(tmp):
     cfg = shortlist(capped(tmp))
     p = ramcap.probe_path(cfg.logs_dir, "SRR0000002")
-    ramcap.save_probe(p, {"solid_k19": 240_000_000, "at_gbp": 1.0, "scale": 1.0})
+    # 200 million at 1 Gbp (240 million before the 2026-12-15 refit, which now fits only below min_cap_gbp)
+    ramcap.save_probe(p, {"solid_k19": 200_000_000, "at_gbp": 1.0, "scale": 1.0})
     assert run(cfg, only=["SRR0000002"]) == 0
-    assert bm_caps(tmp) == [4.5]
+    assert bm_caps(tmp) == [4.25]
     a = state(cfg, "SRR0000002")["stages"]["assemble"]["facts"]
     assert a["cap_reason"] == "complexity known from an earlier attempt" and a["full_cap_gbp"] == 10
 

@@ -1,13 +1,14 @@
 """Keep the assembler under [run] max_ram_gb.
 
 bm-graph's own --max-ram-gb is advisory. It sizes some buffers and switches k >= 31 to
-partitioned compaction, but nothing bounds the k=21 table and unitigs. On a complex sample
-that step alone went to 61 GB of commit (biocrust SRR10948661, batch 1, 10 Gbp), against a
-46 GB cap. So the runner keeps the cap itself, in three layers:
+partitioned compaction, but nothing bounds its tables. On a complex sample the commit went to
+61 GB at k=21 and 105 GB at k=31 (biocrust SRR10948661, batch 1, 10 Gbp), and still to 53 GB
+at k=31 with the read cap at 6.25 Gbp, against a 46 GB cap. So the runner keeps the cap
+itself, in three layers:
 
 1. Read cap from sample complexity. bm-graph logs its first k-mer count early:
    "[table k=19] distinct D solid S", 6 to 16 minutes into a 10 Gbp run, long before the
-   k=21 peak. Peak memory is predicted from S and the bases loaded (`RamModel`). If the
+   k=21 and k=31 tables. Peak memory is predicted from S and the bases loaded (`RamModel`). If the
    prediction is above the target (max_ram_gb x ram_target_fraction), the run is stopped at
    once and restarted with the largest read cap predicted to fit. The count is saved in
    <data>/logs/<job>/ram_probe.json, so a later attempt starts at the right cap directly.
@@ -16,8 +17,9 @@ that step alone went to 61 GB of commit (biocrust SRR10948661, batch 1, 10 Gbp),
 3. On Windows, a hard limit on the job object (JobMemoryLimit = max_ram_gb). An allocation
    past it fails and the assembler exits; the runner treats that like layer 2.
 
-The model was fitted on the five assemblies run so far on the PC (batch 0 and batch 1, all
-at 10 Gbp, 12 threads); see research/fixes/ram-cap/README.md.
+The model was fitted on the six assemblies run so far on the PC (batch 0 and batch 1, 12
+threads; the biocrust at 10 and at 6.25 Gbp); see research/fixes/ram-cap/README.md and
+research/fixes/ram-cap-refit/README.md.
 """
 
 from __future__ import annotations
@@ -37,19 +39,26 @@ OOM = re.compile(r"memory allocation of \d+ bytes failed|out of memory|cannot al
 class RamModel:
     """Predicted peak commit (GB) of one bm-graph run.
 
-    peak = max(floor_per_gbp x Gbp, per_gbp x Gbp + per_bsolid x solid k=19 k-mers / 1e9)
+    peak = max(floor_per_gbp x Gbp, per_gbp x Gbp + per_bsolid x S + per_bsolid_sq x S^2),
+    S = solid k=19 k-mers in billions
 
     The floor is the tables bm-graph sizes from the read count (about 27 GB at 10 Gbp on every
-    low-complexity run). Above it, memory grows with the solid k-mers, which is what sent the
-    k=21 unitigs from 20 million (soil) to 200 million (biocrust).
+    low-complexity run). Above it, memory grows faster than the solid k-mers: the k=21 unitigs
+    (20 million in the soil, 200 million in the biocrust) become the next k's input, and the
+    biocrust's peak came at the k=31 table. Fitted (2026-12-15) on Nannochloropsis, the soil and
+    the biocrust at 6.25 Gbp; the biocrust at 10 Gbp (105 GB, run stopped at k=49) is under it.
     """
-    per_gbp: float = 1.6
-    per_bsolid: float = 30.0
+    per_gbp: float = 1.9
+    per_bsolid: float = 0.0
+    per_bsolid_sq: float = 43.6
     floor_per_gbp: float = 2.75
-    exponent: float = 0.8       # solid k-mers ~ bases ** exponent when the read cap changes
+    exponent: float = 0.95      # solid k-mers ~ bases ** exponent when the read cap comes down
+                                # (biocrust: 1.517 billion at 10 Gbp, 0.971 at 6.25 -> 0.95)
 
     def predict(self, gbp: float, solid: float) -> float:
-        return max(self.floor_per_gbp * gbp, self.per_gbp * gbp + self.per_bsolid * solid / 1e9)
+        b = solid / 1e9
+        return max(self.floor_per_gbp * gbp,
+                   self.per_gbp * gbp + self.per_bsolid * b + self.per_bsolid_sq * b * b)
 
     def solid_at(self, solid0: float, gbp0: float, gbp1: float) -> float:
         if gbp0 <= 0:
@@ -83,6 +92,7 @@ class RamModel:
 
 def model_from(run: dict) -> RamModel:
     return RamModel(per_gbp=float(run["ram_gb_per_gbp"]), per_bsolid=float(run["ram_gb_per_billion_solid"]),
+                    per_bsolid_sq=float(run["ram_gb_per_billion_solid_sq"]),
                     floor_per_gbp=float(run["ram_floor_gb_per_gbp"]),
                     exponent=float(run["solid_kmer_exponent"]))
 
