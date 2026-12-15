@@ -183,7 +183,7 @@ def test_summary_columns_are_appended_after_marker_set(tmp_root):
     r = clean_alga().run(tmp_root)
     with open(r["_out"] / "summary.tsv", newline="") as fh:
         cols = next(csv.reader(fh, delimiter="\t"))
-    assert cols[cols.index("marker_set") + 1:] == [
+    assert cols[cols.index("marker_set") + 1:cols.index("marker_set") + 5] == [
         "eukaryote_locus_share", "prokaryote_locus_share", "mixed_locus_share", "tiara_prokaryote_fraction"]
 
 

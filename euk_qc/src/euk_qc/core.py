@@ -7,6 +7,7 @@ import re
 
 from dataclasses import dataclass, field
 
+from .keptlists import load_kept_lists, pick_kept_list
 from .params import MITO_PROK_CLADES, PLASTID_PROK_CLADES, UNIVERSAL_MARKER_SETS, Params
 from .readers import Contig, HostKmerHit, MarkerTable, TiaraCall
 from .taxonomy import RANKS
@@ -445,6 +446,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     comp = completeness(markers, calls, nuclear_depth, NUCLEAR_KEEP, params, marker_subset,
                         params.chimera_ranks[-1] if params.chimera_ranks else "phylum")
     comp_before = completeness(markers, calls, nuclear_depth, CATEGORIES, params, marker_subset)
+    rel = relative_completeness(markers, calls, nuclear_depth, marker_subset, params)
 
     nuclear_bp = bp(NUCLEAR_KEEP)
     euk_bp, unk_bp = bp(("eukaryote",)), bp(("unknown",))
@@ -490,6 +492,8 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         flags.append(set_check)
     if chim["status"] == "warn":
         flags.append("chimera warning: " + "; ".join(chim["reasons"]))
+    if rel.get("flag"):
+        flags.append(rel["flag"])
 
     plastid_bp, mito_bp = bp(("plastid",)), bp(("mitochondrion",))
     lineage_algal = _lineage_is_algal(calls, params)
@@ -533,6 +537,13 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
 
     c = comp.get("completeness")
     d = comp.get("duplication_effective")
+    tier_basis = "raw"
+    if c is not None and rel.get("calibrated") and params.relative_tiering:
+        c = rel["completeness"]
+        tier_basis = "relative"
+        flags.append(f"tier_on_relative_completeness: {c}% of the {rel['markers_total']} genes that all "
+                     f"{rel['refs']} {rel['clade']} reference genomes carry ({rel['list']}); "
+                     f"raw {comp.get('completeness')}% on the whole set")
     if reasons:
         tier = "rejected"
     elif c is None:
@@ -547,7 +558,8 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
                            + (" or linked to it" if params.hq_accepts_linked_rrna else ""))
     else:
         tier = "LQ"
-        reasons.append(f"completeness {c}% / duplication {d}% below MQ")
+        reasons.append(f"completeness {c}%{' (relative)' if tier_basis == 'relative' else ''} "
+                       f"/ duplication {d}% below MQ")
 
     result.summary = {
         "bin": name,
@@ -586,8 +598,50 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         "mixed_locus_share": screen["mixed_locus_share"],
         "tiara_prokaryote_fraction": screen["tiara_prokaryote_fraction"],
         "marker_set": comp.get("lineage_set", ""),
+        "relative": rel,
+        "relative_completeness": rel.get("completeness"),
+        "relative_list": rel.get("list", ""),
+        "relative_refs": rel.get("refs"),
+        "tier_basis": tier_basis if tier in ("HQ", "MQ", "LQ") else "",
     }
     return result
+
+
+def relative_completeness(table: MarkerTable | None, calls, nuclear_depth, subset, params: Params) -> dict:
+    """Completeness on the bin's lineage kept list (keptlists.py), or {} when none fits.
+
+    {"completeness", "markers_total", "list", "clade", "refs", "calibrated", "flag"}. calibrated:
+    the list was made from at least relative_min_refs reference genomes and leaves at least
+    relative_min_markers of the table's markers, so the tier may be set on it."""
+    if not params.relative_completeness or table is None or not table.markers:
+        return {}
+    clades = _dominant_clades(calls, params)
+    watched = next((c for c in params.ceiling_watch_clades if c in clades), None)
+    kept, calibrated = pick_kept_list(load_kept_lists(params.kept_lists_dir), table.lineage,
+                                      clades, params.relative_min_refs)
+    if kept is None:
+        if watched and table.lineage:
+            return {"flag": f"lineage_ceiling_unknown: no kept list for this {watched} lineage on "
+                            f"{table.lineage}; finished genomes of some {watched} lineages score well "
+                            "under 100% on their own set, so completeness may read low"}
+        return {}
+    markers = table.markers & kept.markers
+    if subset is not None:
+        markers &= subset
+    r = completeness(table, calls, nuclear_depth, NUCLEAR_KEEP, params, markers)
+    n = r.get("markers_total", 0)
+    out = {"completeness": r.get("completeness") if n else None, "markers_total": n,
+           "list": kept.name, "clade": kept.clade, "refs": len(kept.refs), "calibrated": False}
+    if n < params.relative_min_markers:
+        out["flag"] = (f"relative_completeness_uncalibrated: kept list {kept.name} leaves only {n} of "
+                       f"the table's markers (needs {params.relative_min_markers})")
+    elif not calibrated:
+        out["flag"] = (f"relative_completeness_uncalibrated: kept list {kept.name} comes from "
+                       f"{len(kept.refs)} reference genome(s) (needs {params.relative_min_refs}); "
+                       "reported, not used for the tier")
+    else:
+        out["calibrated"] = True
+    return out
 
 
 def set_stem(name: str) -> str:

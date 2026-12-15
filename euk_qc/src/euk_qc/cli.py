@@ -36,6 +36,9 @@ SUMMARY_COLUMNS = [
     "marker_set",                       # the BUSCO set the bin was graded on (added after the above)
     # prokaryote screen (added after the above): domain kinds of all DIAMOND loci, and Tiara
     "eukaryote_locus_share", "prokaryote_locus_share", "mixed_locus_share", "tiara_prokaryote_fraction",
+    # relative completeness (added after the above): completeness on the bin's lineage kept list,
+    # the list, its number of reference genomes, and whether the tier was set on it or on raw
+    "relative_completeness", "relative_list", "relative_refs", "tier_basis",
 ]
 
 

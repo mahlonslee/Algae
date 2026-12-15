@@ -123,6 +123,19 @@ class Params:
     hq_accepts_linked_rrna: bool = True  # an 18S/28S array link-rrna tied to the bin through the graph counts
     two_eukaryote_cross_taxon_dup: float = 2.0  # % duplicated markers on contigs of different taxa
 
+    # --- relative completeness (lineage kept lists, keptlists.py) ---------------------------
+    # Finished genomes of some lineages cannot reach 100% on their BUSCO set (Cyanidiophyceae
+    # 85 to 95%, Bangiales 66 to 70% on rhodophyta_odb12.2). The relative completeness counts
+    # only the genes complete in every reference genome of the bin's clade.
+    relative_completeness: bool = True   # compute it when a kept list fits the bin
+    relative_tiering: bool = True        # set the tier on it when the list is calibrated
+    relative_min_refs: int = 3           # a list from fewer references is reported, never tiers
+    relative_min_markers: int = 300      # and a list must leave this many of the table's markers
+    kept_lists_dir: str = ""             # "" = the lists packaged in euk_qc/data/kept_lists
+    # Clades whose finished genomes are known to score well under 100% on their own set: a bin
+    # of one of them with no calibrated kept list is flagged lineage_ceiling_unknown.
+    ceiling_watch_clades: list = field(default_factory=lambda: ["Rhodophyta"])
+
     min_contig_len: int = 1000          # shorter pieces are dropped from outputs (Xu's post-hoc fix)
     algal_clades: list = field(default_factory=lambda: list(DEFAULT_ALGAL_CLADES))
 
