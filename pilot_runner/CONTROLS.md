@@ -53,7 +53,7 @@ The report finds, in each control's results, the best bin named as the expected 
 | 18S novelty call | known species (new species warns, deeper fails) | known species | known species | known species |
 | Plastid marker name (advisory) | *Phaeodactylum* | *Nannochloropsis* | *Chlamydomonas* | *Chlorella* |
 | Plastid, kb (advisory, ±15%) | 117.4 | about 117 | about 205 | about 125 |
-| Mitochondrion, kb (advisory, ±25%) | 77.4 | about 40 | 15.8, linear | about 78 |
+| Mitochondrion, kb (advisory, ±25%) | 77.4 (41.9 with its 35.5 kb repeat region collapsed) | about 40 | 15.8, linear | about 78 |
 
 Checks on every control:
 
@@ -87,7 +87,7 @@ The values are in `src/pilot_runner/controls.py`. To change one without editing 
 - **Genome sizes** come from the reference assemblies. The ranges allow for repeats the assembler collapses (smaller) and for leftover bacterial or organelle contigs (larger).
 - ***Phaeodactylum* is diploid.** Heterozygous regions can assemble twice, so a contamination or size warning on this control alone may be ploidy rather than contamination. Check `needs_review` and euk_qc's haplotig-like duplication before treating it as a problem.
 - **Nannochloropsis has two genus names.** *N. gaditana* is now *Microchloropsis gaditana*, and the two genera's 18S are identical, so the 18S name may stop above genus (the report sees it at class level, Eustigmatophyceae). The report accepts both genera, and the plastid 16S names the species. The aquaculture tank may hold *N. oceanica* rather than *N. gaditana*; only the genus is checked.
-- **Organelle sizes** are the published plastid and mitochondrial genomes (*N. gaditana* strains vary, 115 to 118 kb and 38 to 42 kb). The plastid often comes out as its own closed circle rather than in the nuclear bin, and the mitochondrion as a small bin of its own; the organelle track (`qc\organelles\`) pairs these with the nuclear bin and their length counts. An unpaired circle named as the genus also passes for the plastid. These checks only warn.
+- **Organelle sizes** are the published plastid and mitochondrial genomes (*N. gaditana* strains vary, 115 to 118 kb and 38 to 42 kb). The plastid often comes out as its own closed circle rather than in the nuclear bin, and the mitochondrion as a small bin of its own; the organelle track (`qc\organelles\`) pairs these with the nuclear bin and their length counts. An unpaired circle named as the genus also passes for the plastid. These checks only warn. The *Phaeodactylum* mitochondrion is 77.4 kb, but 35.5 kb of it is one large repeat region (Oudot-Le Secq and Green 2011), which short reads collapse, so its range starts at 75% of the 41.9 kb left when the repeat counts once.
 
 ### What the novelty check does and does not test
 

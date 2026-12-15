@@ -13,8 +13,16 @@ genome_ani_src = 'C:\LLM Projects\Algae_ID\genome_ani\src'     # ADJUST, or leav
 
 [run]
 cap_gbp = 10              # read cap per job; plan section 7 risk 2: lower to 6-8 if phase 0 says so
+target_cov = 0            # 40: stop reading at an estimated 40x of the job's dominant alga (see "A read cap for each job" in README.md); 0 = off
+depth_min_gbp = 1.0       # the depth target never reads less than this
+# One job's own cap, never above cap_gbp, goes in a [run.job_cap_gbp] table after the [run] keys:
+#   [run.job_cap_gbp]
+#   SRR29605924 = 1.5
 threads = 24              # phase 0 timing (16, 24, 48) decides this
-max_ram_gb = 46
+max_ram_gb = 46           # the assembler is held under this (see "Assembler memory cap" in README.md)
+ram_guard = true          # lower a job's read cap from its k=19 k-mer count when it would not fit
+ram_target_fraction = 0.9 # aim the predicted peak at 46 x 0.9 = 41.4 GB
+min_cap_gbp = 4.0         # never lower a job's read cap below this
 fetch_ahead = 1           # download the next job while this one assembles
 keep_sra = true           # keep downloaded .sra files on D: (small runs only; big runs are streamed)
 keep_fastq = false
@@ -63,11 +71,13 @@ bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{ou
 # tiara = ['C:\envs\tiara\Scripts\tiara.exe', "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
 # Completeness and duplication: without this every bin is "unscored". Runs the bm-scg-m4 scanner
 # ([env] BM_BM_SCG_M4) over all bins with BUSCO odb12 lineage sets and writes one BUSCO-style table
-# per bin. Each bin is graded with the set that finds most of its markers. Leave eukaryota_odb12
+# per bin. Each bin is graded with the set that finds most of its markers, so give a set for every
+# algal group expected: a red alga graded on a green or diatom set reads far too low. Leave eukaryota_odb12
 # out: the solver already bins with it, and grading with the markers that guided binning flatters.
 # Hits are confirmed with real HMMER when pyhmmer is installed in this Python (pip install pyhmmer).
 markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "--out", "{out}", "--threads", "{threads}",
-           "--lineage", 'D:\Algae_Data\busco\chlorophyta_odb12', 'D:\Algae_Data\busco\stramenopiles_odb12']   # ADJUST
+           "--lineage", 'D:\Algae_Data\busco\chlorophyta_odb12', 'D:\Algae_Data\busco\stramenopiles_odb12',
+           'D:\Algae_Data\busco\rhodophyta_odb12']   # ADJUST
 
 [qc]
 min_bin_mb = 2.0          # smaller bins skip the eukaryote check; they and the circles go to the organelle track
