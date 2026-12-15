@@ -169,6 +169,65 @@ def test_haplotig_duplicates_not_counted_when_ploidy_aware(tmp_root):
     assert r2["markers"]["duplication_effective"] == r2["markers"]["duplication"]
 
 
+def _redundant_scenario(divergence):
+    """A diatom at full depth whose assembly wrote 8 loci twice: 8 short
+    contigs, each the start of a longer one, so each carries the same marker."""
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"c_{i}", 300_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=3)
+    for i in range(8):
+        ids = [f"m{90 + i:04d}"]
+        s.contig(f"long_{i}", 60_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids)
+        s.contig(f"dup_{i}", 8_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids,
+                 copy_of=f"long_{i}", divergence=divergence)
+    s.n_markers = 100
+    return s
+
+
+def test_identical_marker_copies_count_once(tmp_root):
+    r = _redundant_scenario(0.0).run(tmp_root, "--rrna", str(_rrna(tmp_root, "c_0")))
+    m = r["markers"]
+    assert m["duplicated"] == 8 and m["duplication"] == 8.0
+    assert m["duplication_identical_copies"] == 8.0
+    assert m["duplication_haplotig_like"] == 0.0        # full depth: not haplotigs
+    assert m["duplication_effective"] == 0.0
+    assert r["tier"] == "HQ", r["reasons"]
+    with open(r["_out"] / "summary.tsv") as fh:
+        row = dict(zip(*(line.rstrip("\n").split("\t") for line in fh)))
+    assert row["duplication_identical_copies"] == "8.0" and row["duplication_effective"] == "0.0"
+
+
+def test_near_identical_copies_count_once_but_diverged_ones_do_not(tmp_root):
+    m = _redundant_scenario(0.005).run(tmp_root / "a")["markers"]   # 99.5% identity
+    assert m["duplication_identical_copies"] == 8.0
+    m = _redundant_scenario(0.05).run(tmp_root / "b")["markers"]    # 95%: a paralog
+    assert m["duplication_identical_copies"] == 0.0
+    assert m["duplication_effective"] == 8.0
+
+
+def test_identical_copy_rule_can_be_switched_off(tmp_root):
+    cfg = tmp_root / "p.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('{"collapse_identical_copies": false}')
+    m = _redundant_scenario(0.0).run(tmp_root, "--config", str(cfg))["markers"]
+    assert m["duplication_identical_copies"] == 0.0
+    assert m["duplication_effective"] == 8.0
+
+
+def test_marker_on_two_unrelated_contigs_stays_duplicated(tmp_root):
+    # the two-algae case: copies on contigs of different organisms never match
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"c_{i}", 300_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=3)
+    for i in range(6):
+        s.contig(f"x_{i}", 50_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=[f"m{i:04d}"])
+    s.n_markers = 100
+    m = s.run(tmp_root)["markers"]
+    assert m["duplicated"] == 6
+    assert m["duplication_identical_copies"] == 0.0
+    assert m["duplication_effective"] == 6.0
+
+
 def test_bacterial_bin_rejected_as_not_eukaryote(tmp_root):
     s = Scenario()
     for i in range(20):

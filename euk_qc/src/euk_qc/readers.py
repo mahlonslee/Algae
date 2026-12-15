@@ -195,15 +195,23 @@ def _rrna_type(text: str) -> str | None:
 
 
 def read_rrna(path: str | Path) -> dict[str, set[str]]:
-    """Barrnap GFF3 (Name=18S_rRNA) or a two-column TSV (contig, type)."""
+    """Barrnap GFF3 (Name=18S_rRNA), a two-column TSV (contig, type), or scan-rrna's
+    rrna.tsv, of which only the rows with counted=True are read."""
     out: dict[str, set[str]] = {}
+    counted_col = None
     for row in _rows(path):
-        if len(row) >= 9:              # GFF3
+        if row and row[0].lower() in ("contig", "sequence_id", "seqid"):
+            low = [c.strip().lower() for c in row]
+            counted_col = low.index("counted") if "counted" in low else None
+            continue
+        if counted_col is not None:    # scan-rrna: decoys and weak partial hits are listed too
+            if len(row) <= counted_col or row[counted_col].strip() != "True":
+                continue
+            kind = _rrna_type(row[1])
+        elif len(row) >= 9:            # GFF3
             m = re.search(r"(?:Name|product)=([^;]+)", row[8])
             kind = _rrna_type(m.group(1) if m else row[8])
         elif len(row) >= 2:
-            if row[0].lower() in ("contig", "sequence_id", "seqid"):
-                continue
             kind = _rrna_type(row[1])
         else:
             continue
@@ -228,9 +236,13 @@ class MarkerTable:
     markers: set[str] = field(default_factory=set)      # every marker of the set, incl. missing
     hits: list[MarkerHit] = field(default_factory=list)
     source: str = ""
+    lineage: str = ""      # the BUSCO set the table was made with, when its header names it
 
 
 _COMPLETE = {"complete", "single", "duplicated"}
+# Headers that name the lineage set: BUSCO and compleasm ("# The lineage dataset is: X (..."),
+# compleasm ("## lineage: X") and euk_qc scan-markers ("..., lineage X, N markers").
+_LINEAGE_HEADER = re.compile(r"lineage dataset is:\s*(\S+)|^##\s*lineage:\s*(\S+)|\blineage\s+([^\s,]+),", re.I)
 _FRAGMENT = {"fragmented", "interspaced", "interspersed", "incomplete"}
 
 
@@ -242,6 +254,10 @@ def read_busco_table(path: str | Path) -> MarkerTable:
     with open_text(path) as fh:
         for line in fh:
             line = line.rstrip("\r\n")
+            if line.startswith("#") and not table.lineage:
+                m = _LINEAGE_HEADER.search(line)
+                if m:
+                    table.lineage = next(g for g in m.groups() if g)
             if not line or line.startswith("#") or line.startswith("Gene\tStatus"):
                 continue
             row = line.split("\t")

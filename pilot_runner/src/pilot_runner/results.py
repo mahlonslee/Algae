@@ -352,7 +352,7 @@ def _primary(placements: list[dict], marker_set, identity: float | None) -> dict
 
 REVIEW_FLAGS = ("nuclear_plastid_disagree", "multiple_18S_lineages", "marker_novelty_disagree",
                 "tree_disagrees_with_best_hit", "weak_tree_support", "best_hit_unnamed", "partial_query",
-                "may_hold_two_eukaryotes", "chimera warning", "dominated by")
+                "may_hold_two_eukaryotes", "chimera warning", "dominated by", "marker_set_mismatch")
 HOST_FLAGS = ("host_animal", "host_land_plant", "host_fungus")
 ALGAL_CALLS = ("alga", "algal_lineage_no_plastid", "plastid_bearing_unplaced")   # euk_qc alga_call
 ORGANELLE_TYPES = ("plastid", "mitochondrion", "organelle_untyped")                # euk_qc organelles

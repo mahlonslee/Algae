@@ -67,10 +67,12 @@ bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{ou
 # {query} is all candidate bins in one FASTA; {bins_dir} holds them one file per bin.
 # tiara = ['C:\envs\tiara\Scripts\tiara.exe', "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
 # Completeness and duplication (euk_qc scan-markers, PR 17): the bm-scg-m4 scanner from [env] BM_BM_SCG_M4 over
-# the BUSCO odb12 lineage sets already on D:. Not eukaryota_odb12: the solver bins with it. Without this every bin
+# the BUSCO odb12 lineage sets on D: (rhodophyta: run_pc.ps1 step busco-rhodophyta; without it a red alga is graded
+# on the green or diatom set and reads LQ). Not eukaryota_odb12: the solver bins with it. Without this every bin
 # is "unscored" and every control fails. pyhmmer in the solver's .venv confirms hits (run_pc.ps1 step pydeps).
 markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "--out", "{out}", "--threads", "{threads}",
-           "--lineage", 'D:\Algae_Data\busco\x_chlorophyta\chlorophyta_odb12.2', 'D:\Algae_Data\busco\x_stramenopiles\stramenopiles_odb12.2']
+           "--lineage", 'D:\Algae_Data\busco\x_chlorophyta\chlorophyta_odb12.2', 'D:\Algae_Data\busco\x_stramenopiles\stramenopiles_odb12.2',
+           'D:\Algae_Data\busco\x_rhodophyta\rhodophyta_odb12.2']
 
 [qc]
 min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)

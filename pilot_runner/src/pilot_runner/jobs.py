@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config, ConfigError
+from .readcap import job_cap
 
 ACC_RE = re.compile(r"^[SDE]RR\d+$")
 
@@ -55,32 +56,39 @@ def _float(v) -> float | None:
 
 def build_jobs(cfg: Config) -> list[Job]:
     rows = read_shortlist(cfg.path("shortlist"))
-    cap = float(cfg.run["cap_gbp"])
     by_acc = {r["acc"].strip(): r for r in rows}
     jobs: list[Job] = []
     for r in sorted(rows, key=lambda r: int(r.get("rank") or 10**9)):
         acc = r["acc"].strip()
         if not ACC_RE.match(acc):
             raise ConfigError(f"shortlist: bad accession {acc!r}")
-        run = Run(acc, _float(r.get("gbp_total")), (r.get("librarylayout") or "PAIRED").upper(), cap,
+        cap = job_cap(cfg.run, acc, r, slice_name=r.get("slice") or "")     # this job's own read cap
+        run = Run(acc, _float(r.get("gbp_total")), (r.get("librarylayout") or "PAIRED").upper(), cap.gbp,
                   (r.get("habitat") or "").strip())
         info = {k: r.get(k, "") for k in ("organism", "habitat", "dominant_genus", "dominant_class",
                                           "assumed_genome_mb", "est_cov_10gbp", "bioproject")}
+        info.update(cap_source=cap.source, cap_note=cap.note)
         jobs.append(Job(acc, [run], int(r.get("rank") or 0), r.get("slice", ""), info))
     for i, co in enumerate(cfg.raw["coassembly"]):
         accs = [a.strip() for a in co["runs"]]
         bad = [a for a in accs if not ACC_RE.match(a)]
         if bad:
             raise ConfigError(f"coassembly {co['name']}: bad accession(s) {bad}")
-        share = cap / len(accs)
+        name = "co_" + re.sub(r"[^A-Za-z0-9_.-]", "_", str(co["name"]))
+        cap = job_cap(cfg.run, name, coassembly=True)       # [run.job_cap_gbp] or the global cap
+        share = cap.gbp / len(accs)
         runs = []
         for a in accs:
             row = by_acc.get(a, {})
             runs.append(Run(a, _float(row.get("gbp_total")),
                             (row.get("librarylayout") or "PAIRED").upper(), share,
                             (row.get("habitat") or "").strip()))
-        name = "co_" + re.sub(r"[^A-Za-z0-9_.-]", "_", str(co["name"]))
-        jobs.append(Job(name, runs, 100000 + i, "coassembly", {"runs": ",".join(accs)}))
+        jobs.append(Job(name, runs, 100000 + i, "coassembly",
+                        {"runs": ",".join(accs), "cap_source": cap.source, "cap_note": cap.note}))
+    unknown = set(cfg.run.get("job_cap_gbp") or {}) - {j.name for j in jobs}
+    if unknown:
+        raise ConfigError("[run.job_cap_gbp]: not in the shortlist or co-assembly sets: "
+                          + ", ".join(sorted(unknown)))
     # Each job owns a state file and folders named after it; Windows disks ignore case and
     # drop trailing dots and spaces, and '<job>.old' / '<job>.partial' are the runner's own.
     seen: dict[str, str] = {}

@@ -1,4 +1,5 @@
-"""Command line: `euk-qc run ...`, `euk-qc scan-markers ...`, `euk-qc commands ...` and `euk-qc build-db ...`.
+"""Command line: `euk-qc run ...`, `euk-qc scan-markers ...`, `euk-qc scan-rrna ...`,
+`euk-qc link-rrna ...`, `euk-qc commands ...` and `euk-qc build-db ...`.
 
 Run `python -m euk_qc run --help` for the options. Works the same on Windows
 (PowerShell or cmd) and Linux; paths may use either separator.
@@ -30,7 +31,11 @@ SUMMARY_COLUMNS = [
     "nuclear_depth", "removed_prokaryote_bp", "removed_host_bp", "removed_host_kmer_bp",
     "removed_foreign_eukaryote_bp",
     "plastid_bp", "plastid_circular", "mitochondrion_bp", "mitochondrion_circular",
-    "nuclear_rrna", "flags", "reasons",
+    "nuclear_rrna", "nuclear_rrna_linked", "flags", "reasons",
+    "duplication_identical_copies",     # last, so readers that count columns keep working
+    "marker_set",                       # the BUSCO set the bin was graded on (added after the above)
+    # prokaryote screen (added after the above): domain kinds of all DIAMOND loci, and Tiara
+    "eukaryote_locus_share", "prokaryote_locus_share", "mixed_locus_share", "tiara_prokaryote_fraction",
 ]
 
 
@@ -92,7 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--markers-format", choices=["busco", "generic"], default="busco")
     r.add_argument("--marker-list", help="all marker ids of the set (needed with --markers-format generic)")
     r.add_argument("--marker-subset", help="grade with only these marker ids (the hold-out half)")
-    r.add_argument("--rrna", nargs="*", default=[], help="barrnap GFF3 or contig<tab>type TSV")
+    r.add_argument("--rrna", nargs="*", default=[],
+                   help="barrnap GFF3, scan-rrna's rrna.tsv, or a contig<tab>type TSV")
+    r.add_argument("--rrna-links", nargs="*", default=[],
+                   help="link-rrna's rrna_links.tsv: rRNA arrays outside the bins, tied to a bin "
+                        "through the assembly graph")
     r.add_argument("--depth", nargs="*", default=[], help="contig<tab>depth TSV(s); else read from headers")
     r.add_argument("--circular", nargs="*", default=[], help="file(s) listing circular contig ids")
     r.add_argument("--config", help="JSON file overriding parameters (see params.py)")
@@ -142,6 +151,36 @@ def build_parser() -> argparse.ArgumentParser:
     from .scan import add_parser as add_scan_parser
     add_scan_parser(sub)
 
+    q = sub.add_parser("scan-rrna", help="find nuclear 18S, 5.8S and 28S rRNA genes (and decoy "
+                                         "16S/23S) with blastn; works on Windows, unlike barrnap")
+    q.add_argument("--bins", nargs="+", required=True, help="FASTA files or folders of them")
+    q.add_argument("--out", required=True, help="output folder (rrna.tsv, rrna.gff3, rrna_hits.tsv)")
+    q.add_argument("--threads", type=int, default=1)
+    q.add_argument("--tool-dir", help="folder holding blastn and makeblastdb (else PATH, "
+                                      "EUK_QC_TOOL_DIR or ALGAE_MARKERS_TOOL_DIR)")
+    q.add_argument("--scratch", help="temp folder without spaces in its path (else EUK_QC_SCRATCH or the system temp)")
+    q.add_argument("--seeds", help="seed panel FASTA(.gz) (default: the shipped data/rrna_seeds.fasta.gz)")
+    q.add_argument("--min-seed-coverage", type=float, help="share of the best seed a locus must cover (default 0.25)")
+    q.add_argument("--task", choices=["blastn", "dc-megablast"], help="blastn task (default blastn)")
+    q.add_argument("--hits", help=argparse.SUPPRESS)  # re-call a finished search (tests)
+
+    k = sub.add_parser("link-rrna", help="find rRNA arrays the binner left out (in the assembly "
+                                         "graph) and tie them to a bin through graph and read-pair links")
+    k.add_argument("--graph", required=True, help="bm-graph output folder (unitig_graph.gfa, "
+                                                  "unitig_links.tsv, unitig_prof.tsv)")
+    k.add_argument("--paths", nargs="+", required=True,
+                   help="the solver's contigs.paths.tsv (kept bins); the unitigs listed are 'binned'")
+    k.add_argument("--bins", help="the solver's kept_bins folder (names the bin of each contig; "
+                                  "else the contig name up to '_c')")
+    k.add_argument("--out", required=True, help="output folder (rrna_links.tsv, unbinned_scan/)")
+    k.add_argument("--threads", type=int, default=1)
+    k.add_argument("--tool-dir")
+    k.add_argument("--scratch")
+    k.add_argument("--max-hops", type=int, help="GFA edges from an rRNA unitig a spacer may be (default 3)")
+    k.add_argument("--min-share", type=float, help="share of the contact weight one bin needs (default 0.7)")
+    k.add_argument("--min-weight", type=float, help="contact weight the bin needs (default 3)")
+    k.add_argument("--hits", help=argparse.SUPPRESS)
+
     c = sub.add_parser("commands", help="print the tool commands that make this check's inputs")
     c.add_argument("--bin", default="bin.fa")
     c.add_argument("--diamond-db", default="algae_ref.dmnd")
@@ -168,8 +207,13 @@ diamond blastx -q {b} -d {args.diamond_db} -o {b}.diamond.tsv --threads {args.th
 #    Windows: python -m euk_qc scan-markers --bins {b} --lineage <busco>/{args.lineage} --out markers \\
 #                 --threads {args.threads}     (the bm-scg-m4 scanner; then pass --markers markers)
 
-# 4. Optional: nuclear 18S/28S for the HQ tier (barrnap is Perl + nhmmer; Linux)
-barrnap --kingdom euk --threads {args.threads} {b} > {b}.rrna.gff
+# 4. Nuclear 18S/28S for the HQ tier, either of:
+#    Windows or Linux: python -m euk_qc scan-rrna --bins {b} --out rrna --threads {args.threads}
+#                      (blastn; then pass --rrna rrna/rrna.tsv)
+#    Linux:            barrnap --kingdom euk --threads {args.threads} {b} > {b}.rrna.gff
+#    rDNA arrays the binner left out: python -m euk_qc link-rrna --graph <assembly> \
+#        --paths <solver>/contigs.paths.tsv --bins <solver>/kept_bins --out rrna_links
+#        (then pass --rrna-links rrna_links/rrna_links.tsv)
 
 # 5. The check
 python -m euk_qc run --bins {b} --out qc_out --tiara {b}.tiara.txt --diamond {b}.diamond.tsv \\
@@ -207,7 +251,15 @@ def cmd_run(args) -> int:
 
     tiara = _merge(read_tiara, args.tiara)
     depths = _merge(read_depth_table, args.depth)
-    rrna = _merge(read_rrna, args.rrna)
+    # a folder stands for the table scan-rrna / link-rrna wrote in it (the runner passes {out})
+    rrna_files = [Path(f) / "rrna.tsv" if Path(f).is_dir() else f for f in args.rrna]
+    rrna = _merge(read_rrna, rrna_files)
+    rrna_links: dict = {}
+    if args.rrna_links:
+        from .link import read_links
+        for f in (Path(f) / "rrna_links.tsv" if Path(f).is_dir() else f for f in args.rrna_links):
+            for b, rows in read_links(f).items():
+                rrna_links.setdefault(b, []).extend(rows)
     try:
         host_screen = _merge(read_host_screen, args.host_screen)
     except (ValueError, OSError) as exc:
@@ -275,7 +327,8 @@ def cmd_run(args) -> int:
                          else read_generic_markers(mpath, marker_list))
         result = evaluate_bin(name, contigs, tiara=tiara, votes=votes, depths=depths,
                               circular_ids=circular, markers=table, marker_subset=subset,
-                              rrna=rrna, host_screen=host_screen, params=params)
+                              rrna=rrna, rrna_linked=rrna_links.get(name), host_screen=host_screen,
+                              params=params)
         write_bin_outputs(out, result, not args.no_fasta)
         rows.append(result.summary)
         s = result.summary
@@ -321,11 +374,13 @@ def write_summary(path: Path, rows) -> None:
                 **{k: s.get(k) for k in SUMMARY_COLUMNS},
                 **{k: m.get(k) for k in ("completeness", "duplication", "duplication_effective",
                                          "duplication_haplotig_like", "duplication_cross_taxon",
+                                         "duplication_identical_copies",
                                          "fragmented_pct", "strict_score", "markers_total")},
                 "completeness_before": mb.get("completeness"),
                 "duplication_before": mb.get("duplication"),
                 "chimera": s["chimera"]["status"],
                 "nuclear_rrna": ",".join(s["nuclear_rrna"]),
+                "nuclear_rrna_linked": ",".join(s.get("nuclear_rrna_linked", [])),
                 "flags": " | ".join(s["flags"]),
                 "reasons": " | ".join(s["reasons"]),
             }
@@ -423,8 +478,70 @@ def cmd_organelle_subjects(args) -> int:
     return 0
 
 
+def cmd_scan_rrna(args) -> int:
+    from . import rrna as rr
+    p = rr.ScanParams()
+    if args.min_seed_coverage is not None:
+        p.min_seed_coverage = args.min_seed_coverage
+    if args.task:
+        p.task = args.task
+    files = find_bins(args.bins)
+    if not files:
+        print("no FASTA files found", file=sys.stderr)
+        return 2
+    try:
+        loci = rr.scan(files, Path(args.out), threads=args.threads, params=p, tool_dir=args.tool_dir,
+                       scratch=args.scratch, seeds=Path(args.seeds) if args.seeds else None,
+                       hits_tsv=Path(args.hits) if args.hits else None)
+    except rr.RrnaError as exc:
+        print(f"scan-rrna: {exc}", file=sys.stderr)
+        return 1
+    (Path(args.out) / "params.json").write_text(json.dumps(
+        {"version": __version__, "params": p.to_dict(), "argv": sys.argv[1:]}, indent=2), encoding="utf-8")
+    counted = [l for l in loci if l.counted]
+    by_type: dict[str, int] = {}
+    for l in counted:
+        by_type[l.type] = by_type.get(l.type, 0) + 1
+    print(f"{len(files)} file(s): {len(counted)} nuclear rRNA loci counted "
+          f"({', '.join(f'{v} {k}' for k, v in sorted(by_type.items())) or 'none'}) -> {args.out}")
+    return 0
+
+
+def cmd_link_rrna(args) -> int:
+    from . import link as lk
+    from . import rrna as rr
+    p = lk.LinkParams()
+    for a in ("max_hops", "min_share", "min_weight"):
+        if getattr(args, a) is not None:
+            setattr(p, a, getattr(args, a))
+    gfa = Path(args.graph) / "unitig_graph.gfa"
+    if not gfa.is_file():
+        print(f"link-rrna: no {gfa}", file=sys.stderr)
+        return 2
+    try:
+        rows = lk.link(Path(args.graph), args.paths, Path(args.out),
+                       bins_dir=Path(args.bins) if args.bins else None, threads=args.threads, params=p,
+                       tool_dir=args.tool_dir, scratch=args.scratch,
+                       hits_tsv=Path(args.hits) if args.hits else None)
+    except rr.RrnaError as exc:
+        print(f"link-rrna: {exc}", file=sys.stderr)
+        return 1
+    (Path(args.out) / "params.json").write_text(json.dumps(
+        {"version": __version__, "params": p.to_dict(), "argv": sys.argv[1:]}, indent=2), encoding="utf-8")
+    for r in rows:
+        print(f"{r['component']}\t{r['rrna_types']}\t{r['status']}\t{r['bin'] or '-'}\t"
+              f"weight={r['contact_weight']}\tshare={r['share']}")
+    print(f"{len(rows)} rDNA component(s) outside the bins; "
+          f"{sum(1 for r in rows if r['status'] == 'linked')} linked -> {args.out}")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.cmd == "scan-rrna":
+        return cmd_scan_rrna(args)
+    if args.cmd == "link-rrna":
+        return cmd_link_rrna(args)
     if args.cmd == "commands":
         return cmd_commands(args)
     if args.cmd == "organelles":

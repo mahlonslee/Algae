@@ -127,6 +127,16 @@ def test_majority_green_bin_keeps_kingdom_and_drops_the_minority():
                 _call("b", 1_000_000, DIATOM)) == CHLAMY
 
 
+def test_a_rank_winner_drops_the_contigs_that_lack_the_rank():
+    # green contigs named only to kingdom hold the majority; the diatom minority has no
+    # kingdom and must not go on to supply the phylum and class of a "green" bin
+    assert _lin(_call("a", 5_100_000, "d__Eukaryota;k__Viridiplantae"),
+                _call("b", 4_900_000, DIATOM)) == "d__Eukaryota;k__Viridiplantae"
+    # contigs named no deeper than the winner stay neutral and do not block it
+    assert _lin(_call("a", 3_000_000, CHLAMY), _call("b", 1_000_000, DIATOM),
+                _call("c", 9_000_000, "d__Eukaryota")) == CHLAMY
+
+
 def test_contigs_with_too_few_loci_do_not_vote():
     assert _lin(_call("a", 1_000_000, DIATOM),
                 _call("b", 9_000_000, CHLAMY, n_loci=1)) == DIATOM

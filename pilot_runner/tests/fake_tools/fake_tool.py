@@ -1,9 +1,18 @@
-"""Stand-ins for prefetch, fasterq-dump, fastq-dump, bm-graph and DIAMOND.
+"""Stand-ins for prefetch, fasterq-dump, fastq-dump, bm-graph, DIAMOND and euk_qc's
+scan-rrna / link-rrna.
 
 Behaviour switches (environment):
   FAKE_STATE   folder for call counters and the call log
   FAKE_FAIL    "tool:N,tool:N"  fail the first N calls of a tool
   FAKE_SLEEP   "tool:S"         sleep S seconds before doing anything (to test kills and timeouts)
+
+bm-graph memory behaviour (the runner's memory cap, ramcap.py), all optional:
+  FAKE_BM_SOLID        solid k=19 k-mers at 10 Gbp; logged scaled by (bases / 10 Gbp) ** 0.8
+  FAKE_BM_HOLD         seconds to wait after that line (the runner may stop it meanwhile)
+  FAKE_BM_K19_HOLD     the wait after the k=19 line alone, if not FAKE_BM_HOLD
+  FAKE_BM_OVER_ABOVE   Gbp: above this read cap, log a [mem] line at 61 GB, then wait FAKE_BM_HOLD
+  FAKE_BM_OOM_ABOVE    Gbp: above this read cap, fail as a failed allocation does
+  FAKE_BM_OVERSHOOT_BP bp loaded past --max-bases (the real bm-graph loads a few)
 """
 import json
 import os
@@ -96,12 +105,41 @@ elif tool == "bm-graph":
     for pair in opt("--pairs").split(";"):
         for f in pair.split(","):
             assert Path(f).is_file(), f"missing read file {f}"
+    gbp = int(opt("--max-bases", "10000000000")) / 1e9
+    hold = float(os.environ.get("FAKE_BM_HOLD", "0"))
+    loaded = int(gbp * 1e9) + int(os.environ.get("FAKE_BM_OVERSHOOT_BP", "0"))   # the real one overshoots a little
+    print(f"[bm-flowrasm] loaded {int(gbp * 6.6e6)} reads, {loaded} bp, median length 151 (1.0s)",
+          file=sys.stderr, flush=True)
+    if os.environ.get("FAKE_BM_SOLID"):
+        solid = int(float(os.environ["FAKE_BM_SOLID"]) * (gbp / 10) ** 0.8)
+        print(f"[table k=19] distinct {int(solid * 1.17)} solid {solid} (min_count 2) [sk_part=1.0s]",
+              file=sys.stderr, flush=True)
+        time.sleep(float(os.environ.get("FAKE_BM_K19_HOLD", hold)))
+    if gbp > float(os.environ.get("FAKE_BM_OOM_ABOVE", "1e9")):
+        print("memory allocation of 1073741824 bytes failed", file=sys.stderr, flush=True)
+        sys.exit(3)
+    if gbp > float(os.environ.get("FAKE_BM_OVER_ABOVE", "1e9")):
+        print("[mem] k=21 table+unitigs peak 53.59 GB | now rss 43.04 footprint 44.16 | max footprint 61.17 GB",
+              file=sys.stderr, flush=True)
+        time.sleep(hold)
     out.mkdir(parents=True, exist_ok=True)
     (out / "graph.gfa").write_text("S\t1\tACGT\n")
+    (out / "unitig_graph.gfa").write_text("S\t1\tACGT\n")
     (out / "unitig_prof.tsv").write_text("1\t10\n")
 elif tool == "diamond":
     q, out = Path(opt("-q")), Path(opt("-o"))
     names = [l[1:].split()[0] for l in q.read_text().splitlines() if l.startswith(">")]
     out.write_text("".join(f"{c}\tsubj\t90\t100\t1\t300\t1e-30\t200\t3055\n" for c in names))
+elif tool == "scan-rrna":
+    assert Path(opt("--bins")).is_dir()
+    out = Path(opt("--out"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rrna.tsv").write_text("contig\ttype\tcounted\n")
+elif tool == "link-rrna":
+    assert (Path(opt("--graph")) / "unitig_graph.gfa").is_file()
+    assert Path(opt("--paths")).is_file()
+    out = Path(opt("--out"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rrna_links.tsv").write_text("component\tbin\tstatus\n")
 else:
     sys.exit(f"unknown fake tool {tool}")

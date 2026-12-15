@@ -389,6 +389,13 @@ def _scan(args, out: Path, log, _bin_name, find_bins) -> int:
     if len({lin.name for lin in lineages}) != len(lineages):
         log("two lineage folders have the same name; give each a distinct folder name")
         return 2
+    kept = [lin.name for lin in lineages if lin.kept_list]
+    if kept and len(kept) < len(lineages):
+        # Each bin keeps the set with the highest score, so the scores must be alike: a set
+        # graded with all its markers is not filtered for markers that also fit bacteria.
+        log(f"warning: {', '.join(kept)} use a {KEPT_LIST} kept list but "
+            f"{', '.join(lin.name for lin in lineages if not lin.kept_list)} do not; their scores are "
+            "not filtered the same way. Give every set a kept list, or use --all-markers")
     exe = find_scanner(args.scanner)
     want_rescore = args.rescore != "off"
     if want_rescore and not pyhmmer_available():

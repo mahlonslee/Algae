@@ -62,7 +62,14 @@ def lca(lineages: Iterable[Lineage]) -> Lineage:
             ranks.append(None)
             continue
         names = {lin.ranks[i] for lin in lineages if lin.ranks[i]}
-        if len(names) > 1:
+        # A member with no name here but a name deeper sits in a lineage that has no such
+        # rank (NCBI gives Chrysophyceae no phylum). It cannot share a name that another
+        # member has here, so the LCA ends: an Evosea protein and a Chrysophyceae protein
+        # must not give p__Evosea;c__Chrysophyceae.
+        if names and any(not lin.ranks[i] and any(lin.ranks[i + 1:]) for lin in lineages):
+            stopped = True
+            ranks.append(None)
+        elif len(names) > 1:
             stopped = True
             ranks.append(None)
         else:
@@ -96,7 +103,7 @@ class Taxonomy:
                 if not line or line.startswith("#"):
                     continue
                 key, _, lin = line.partition("\t")
-                tax._lineages[key.strip()] = parse_lineage_string(lin)
+                tax._lineages[key.strip()] = apply_rank_overrides(parse_lineage_string(lin))
         return tax
 
     # ---- NCBI taxdump ------------------------------------------------------------
@@ -165,7 +172,7 @@ class Taxonomy:
             rank = _RANK_ALIASES.get(self._rank.get(node, ""), self._rank.get(node, ""))
             if rank in RANKS:
                 ranks[RANKS.index(rank)] = name
-        lin = Lineage(tuple(ranks), frozenset(clades))
+        lin = apply_rank_overrides(Lineage(tuple(ranks), frozenset(clades)))
         self._lineages[key] = lin
         return lin
 
@@ -190,3 +197,38 @@ def parse_lineage_string(text: str) -> Lineage:
         if name:
             clades.add(name)
     return Lineage(tuple(ranks), frozenset(clades))
+
+
+# Where NCBI's ranks disagree with the current classification of an algal group, and the
+# disagreement would put a wrong class on a bin. Keyed by a clade name on the lineage (any
+# rank, or none); the value names the rank to set and the name to give it, and the names it
+# may replace (None: the rank was empty). NCBI files the Cyanidiales and the Galdieriales
+# (taxonomy checked 2026-12-14: Cyanidioschyzon merolae and Galdieria sulphuraria both read
+# Rhodophyta; Bangiophyceae) under Bangiophyceae, the class of Porphyra and Bangia. Red algal
+# systematics has treated them as a class of their own, Cyanidiophyceae, the earliest-diverging
+# red algae, since Yoon et al. 2006 (J. Phycol. 42:482). Without the override a Galdieria or
+# Cyanidioschyzon bin is labelled c__Bangiophyceae.
+RANK_OVERRIDES = {
+    "Cyanidiales": ("class", "Cyanidiophyceae", (None, "Bangiophyceae")),
+    "Galdieriales": ("class", "Cyanidiophyceae", (None, "Bangiophyceae")),
+    "Cavernulicolales": ("class", "Cyanidiophyceae", (None, "Bangiophyceae")),
+    "Cyanidiophyceae": ("class", "Cyanidiophyceae", (None, "Bangiophyceae")),
+}
+
+
+def apply_rank_overrides(lin: Lineage) -> Lineage:
+    """The lineage with RANK_OVERRIDES applied (unchanged when none applies)."""
+    ranks = list(lin.ranks)
+    clades = set(lin.clades)
+    changed = False
+    for clade, (rank, name, replaces) in RANK_OVERRIDES.items():
+        if clade not in lin.clades:
+            continue
+        i = RANKS.index(rank)
+        if ranks[i] != name and ranks[i] in replaces:
+            if ranks[i]:
+                clades.discard(ranks[i])
+            ranks[i] = name
+            clades.add(name)
+            changed = True
+    return Lineage(tuple(ranks), frozenset(clades)) if changed else lin

@@ -99,6 +99,30 @@ When a step is redone, the old `results\<job>\` is first renamed to `results\<jo
 
 Job names must be unique, ignoring case: a duplicate shortlist row, or two co-assembly sets whose names become the same (`pond a` and `pond_a` both become `co_pond_a`), is refused. So is a co-assembly name ending in `.old` or `.partial` (the runner's own folder endings) or in a dot or space (Windows drops these).
 
+### A read cap for each job
+
+`[run] cap_gbp` is the ceiling for every job. A job can have a lower cap of its own (`readcap.py`), the first of these that applies:
+
+1. `[run.job_cap_gbp]` in pilot.toml, one line per job: `SRR29605924 = 1.5` (or `co_<set> = 6` for a co-assembly, shared between its runs).
+2. A positive `cap_gbp` column in the shortlist row.
+3. **The depth target.** With `[run] target_cov = 40`, a job reads only the Gbp expected to give 40x of its dominant alga, from the shortlist's own estimate (`est_cov_10gbp`, the coverage at `gbp_used` Gbp). Never fewer than `depth_min_gbp` (1), rounded up to a quarter Gbp. A hot-spring run estimated at 400x in 10 Gbp reads 1 Gbp. Rows with no estimate, co-assemblies and the slices in `depth_target_skip_slices` (the positive controls) read to `cap_gbp`. `target_cov = 0`, the default, switches it off.
+
+Nothing raises a job above `cap_gbp`. The cap is set when the job list is built, so the download follows it too: fewer reads are streamed, a run that would have been prefetched whole is streamed when its cap is well below its size (unless its `.sra` is already in the cache, which is then used, not downloaded again), and the scratch estimate shrinks. `python -m pilot_runner plan` lists each job's cap and where it came from. The assemble step's facts gain `job_cap_source` and `job_cap_note`, and `read_cap_gbp` in `pilot_summary.tsv` shows the cap used.
+
+The memory cap below starts from the job's own cap. It can lower it further, and `min_cap_gbp` never lifts a job above its own cap. To give a finished or thin job more reads, raise its cap and run `reset --from fetch` for it; the assemble step warns when the reads on disk were downloaded for a lower cap than the job has now.
+
+The depth target rests on STAT's estimate, which names the nearest reference and can be off in either direction, and it reads only what the dominant alga needs, so a second, rarer alga in the same sample gets less.
+
+### Assembler memory cap
+
+`bm-graph --max-ram-gb` is advisory: it sizes some buffers and switches k >= 31 to partitioned compaction, but nothing bounds the k=21 table and unitigs. On the batch 1 biocrust (SRR10948661, 10 Gbp) that step reached 61 GB against a 46 GB cap. So the `assemble` step keeps `[run] max_ram_gb` itself (`ramcap.py`), unless `ram_guard = false`:
+
+1. **Read cap from complexity.** bm-graph logs `[table k=19] distinct D solid S` 6 to 16 minutes into a 10 Gbp run, well before the k=21 peak. The runner predicts the peak as `max(2.75 x Gbp, 1.6 x Gbp + 30 x S/1e9)` GB (fitted on the five PC assemblies so far). Above `max_ram_gb x ram_target_fraction` (41.4 GB) it stops the run straight away and assembles again from the same reads at the largest read cap predicted to fit, never below `min_cap_gbp`. The count is kept in `D:\…\logs\<job>\ram_probe.json`, so a later attempt starts at that cap.
+2. **Watchdog.** bm-graph's `[mem]` lines and the job object's peak commit are checked every second. Above `max_ram_gb` the run is stopped and repeated lower (`ram_backoff` x cap when no k=19 count was seen; otherwise the model, scaled up by what this sample actually used).
+3. **Hard limit (Windows).** With `ram_hard_limit = true` the assembler's job object gets a commit limit of `max_ram_gb`. An allocation past it fails, bm-graph exits, and the runner treats it as step 2.
+
+At most `ram_retries` restarts per attempt; a job that does not fit even at `min_cap_gbp` fails with a message that says so. Other assembler failures are not retried at a lower cap. The cap used is in the step's facts (`read_cap_gbp`, and `ram_attempts` when it changed) and in `pilot_summary.tsv` (`read_cap_gbp`). `{ram_target_gb}` is available in `[commands] assemble` for passing the target to the assembler instead of `{max_ram_gb}`.
+
 ## The results report
 
 ```

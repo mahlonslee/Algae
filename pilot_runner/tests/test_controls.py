@@ -627,3 +627,27 @@ def test_atomic_write_removes_its_temporary_file_on_failure(tmp, monkeypatch, ex
         system.atomic_write_text(target, "new")
     assert target.read_text(encoding="utf-8") == "old"
     assert not list(target.parent.glob("*.tmp"))
+@pytest.mark.parametrize("mito_bp, result", [(45_495, "PASS"), (77_100, "PASS"), (25_000, "WARN")])
+def test_phaeodactylum_mitochondrion_with_its_repeat_collapsed(tmp, mito_bp, result):
+    # batch 0: the organelle track paired a 45.5 kb mitochondrion with the diatom bin. The
+    # published genome is 77.4 kb, 35.5 kb of it one repeat region that short reads collapse.
+    cfg, store = make_cfg(tmp)
+    good_phaeo(cfg, store)
+    root = cfg.results_dir / "SRR37784535"
+    write_job(root,
+              [qc("bin.1", "MQ", 95.4, 7.1, lineage="Bacillariophyceae", nuclear_bp=27_400_000,
+                  plastid_bp=117_300, mitochondrion_bp=0)],
+              [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": PHAEO,
+                "nuclear_novelty": "known_species", "nuclear_best_identity": 100.0}],
+              [placement("bin.1:18S_x:1", "18S", 100.0, PHAEO, "known_species")],
+              [locus("bin.1:18S_x:1", "bin.1", "18S")])
+    write_organelles(root,
+                     [{"file": "bin.15", "kind": "fragment", "category": "mitochondrion", "bp": mito_bp,
+                       "mitochondrion_bp": mito_bp, "circular": False, "paired_bin": "bin.1",
+                       "pair_basis": "only MQ bin of 3 in the sample, organelle 17x its depth"}],
+                     [{"bin": "bin.1", "tier": "MQ", "paired_mitochondrion_bp": mito_bp,
+                       "paired_mitochondrion_files": "bin.15"}])
+    out, cc, by = run(cfg, store)
+    m = checks(cc, "SRR37784535")["mitochondrion recovered"]
+    assert m["result"] == result, m
+    assert m["expected"] == "31-97 kb (reference 77.4, 41.9 with its repeats collapsed)"

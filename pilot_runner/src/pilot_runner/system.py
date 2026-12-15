@@ -302,7 +302,7 @@ class RunnerLock:
 class _WinJob:
     """A Windows Job Object that kills its processes when closed and reports peak memory."""
 
-    def __init__(self):
+    def __init__(self, memory_limit_bytes: int | None = None):
         import ctypes
         from ctypes import wintypes
         self.ctypes = ctypes
@@ -349,6 +349,11 @@ class _WinJob:
             raise OSError(ctypes.get_last_error(), "CreateJobObject failed")
         info = EXTENDED()
         info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if memory_limit_bytes:
+            # JOB_OBJECT_LIMIT_JOB_MEMORY: commit charge of all the job's processes together.
+            # An allocation past it fails, so the tool exits instead of pushing the PC into paging.
+            info.BasicLimitInformation.LimitFlags |= 0x0200
+            info.JobMemoryLimit = int(memory_limit_bytes)
         if not k32.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
             raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
 
@@ -384,6 +389,7 @@ class RunResult:
     peak_ram_gb: float | None
     timed_out: bool = False
     stopped: bool = False
+    killed_reason: str = ""          # set when a monitor stopped the tool (see run_tool)
 
 
 class Stopped(Exception):
@@ -392,11 +398,17 @@ class Stopped(Exception):
 
 def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Path | None = None,
              timeout_s: float | None = None, stop_event: threading.Event | None = None,
-             stdout_path: Path | None = None) -> RunResult:
+             stdout_path: Path | None = None, monitor=None,
+             memory_limit_gb: float | None = None) -> RunResult:
     """Run one external program, logging its output, with a timeout and a stop switch.
 
     stdout goes to `stdout_path` when given (for tools that write results to stdout),
     otherwise into the log together with stderr.
+
+    `monitor(pid, memory_gb)` is called about once a second while the tool runs; memory_gb is
+    the job object's peak commit on Windows, resident memory on Linux, or None. A non-empty
+    return value stops the tool and is reported as `killed_reason`. `memory_limit_gb` sets a
+    hard commit limit on the Windows job object (ignored elsewhere).
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     full_env = dict(os.environ)
@@ -418,7 +430,7 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
             job = None
             if IS_WINDOWS:
                 try:
-                    job = _WinJob()
+                    job = _WinJob(int(memory_limit_gb * 1e9) if memory_limit_gb else None)
                     if not job.assign(proc.pid):
                         job.close()
                         job = None
@@ -426,6 +438,7 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
                     job = None
             timed_out = stopped = False
             child_rss_kib = None
+            killed_reason = ""
             try:
                 while True:
                     if hasattr(os, "wait4"):
@@ -444,7 +457,9 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
                         timed_out = True
                     elif stop_event is not None and stop_event.is_set():
                         stopped = True
-                    if timed_out or stopped:
+                    elif monitor is not None:
+                        killed_reason = monitor(proc.pid, _tool_memory_gb(proc.pid, job)) or ""
+                    if timed_out or stopped or killed_reason:
                         _kill(proc, job)
                         break
             except BaseException:
@@ -466,7 +481,17 @@ def run_tool(cmd: list[str], log_path: Path, *, env: dict | None = None, cwd: Pa
         rc = proc.returncode if proc.returncode is not None else -1
         log.write(f"[exit {rc} after {seconds:.1f}s"
                   f"{', timed out' if timed_out else ''}{', stopped' if stopped else ''}]\n".encode())
-    return RunResult(rc, seconds, peak, timed_out, stopped)
+    return RunResult(rc, seconds, peak, timed_out, stopped, killed_reason)
+
+
+def _tool_memory_gb(pid: int, job) -> float | None:
+    if job is not None:
+        pb = job.peak_bytes()
+        return pb / 1e9 if pb else None
+    if IS_WINDOWS:  # pragma: no cover - no job object: nothing cheap to ask
+        return None
+    from .ramcap import process_memory_gb
+    return process_memory_gb(pid)
 
 
 def _wait4(proc: subprocess.Popen, timeout: float):

@@ -45,5 +45,9 @@ if extra:  # real marker sequences for an end-to-end placement check
 if os.environ.get("FAKE_MITO_BIN"):  # a linear organelle bin, too small for the eukaryote check
     (kb / "bin.mito.fa").write_text(">c6 depth=900\n" + "GATC" * 500 + "\n")
 (kb / "ns1circ0001.fa").write_text(">c5 circular=true\n" + "ATAT" * 400 + "\n")
+# contig <tab> unitig path (id{+|-}:length:depth:flag), as the solver writes it; S = short shared unitig
+(out / "contigs.paths.tsv").write_text("".join(f"{c}\t1+:{n}:{d}:*,2-:120:{d * 5}:S\n" for c, n, d in
+                                              (("c1", 4000, 40), ("c2", 4000, 41), ("c3", 3600, 12),
+                                               ("c5", 1600, 700), ("c6", 2000, 900))))
 (out / "unified_manifest.json").write_text("{}")
 (out / "unbinned_shards").mkdir(exist_ok=True)

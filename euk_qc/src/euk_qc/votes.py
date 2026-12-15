@@ -67,6 +67,20 @@ class ContigVote:
         pid = statistics.median(l.pident for l in inside) if inside else None
         return frac, pid
 
+    def domain_support(self) -> dict:
+        """Share of vote weight per domain kind: 'eukaryote' (the locus's top hits are all
+        eukaryotes), 'prokaryote' (all Bacteria or Archaea), 'mixed' (the top hits span
+        domains, so the locus LCA has no domain) and 'other' (viruses). A bacterial gene with
+        a eukaryote reference protein among its top hits (a bacterial contaminant in a
+        eukaryote reference set, or a gene transfer) is 'mixed'."""
+        out = {"eukaryote": 0.0, "prokaryote": 0.0, "mixed": 0.0, "other": 0.0}
+        total = self.weight
+        if total <= 0:
+            return out
+        for l in self.loci:
+            out[_domain_kind(l.lineage.at("domain"))] += l.weight
+        return {k: v / total for k, v in out.items()}
+
     def organelle_support(self) -> tuple[float, str | None]:
         total = self.weight
         if total <= 0:
@@ -79,6 +93,17 @@ class ContigVote:
             return 0.0, None
         kind = max(sorted(by_type), key=by_type.get)
         return sum(by_type.values()) / total, kind
+
+
+PROKARYOTE_DOMAINS = ("Bacteria", "Archaea")
+
+
+def _domain_kind(domain: str | None) -> str:
+    if domain == "Eukaryota":
+        return "eukaryote"
+    if domain in PROKARYOTE_DOMAINS:
+        return "prokaryote"
+    return "mixed" if domain is None else "other"
 
 
 def _protein_to_contig(qseqid: str, contigs: set[str]) -> str | None:
@@ -207,7 +232,10 @@ def consensus(loci: list[Locus], majority: float) -> Lineage:
         name = max(sorted(tally), key=tally.get)
         if tally[name] / total > majority:
             ranks.append(name)
-            active = [l for l in active if l.lineage.ranks[i] in (name, None)]
+            # keep the loci that name it and those named no deeper. A locus with no name
+            # here but one deeper is in a lineage without this rank: it must not go on to
+            # name the ranks below (p__Evosea;c__Chrysophyceae)
+            active = [l for l in active if l.lineage.ranks[i] == name or not any(l.lineage.ranks[i:])]
         else:
             ranks.extend([None] * (len(RANKS) - i))
             break

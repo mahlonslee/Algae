@@ -52,6 +52,9 @@ CONTROLS: dict[str, dict] = {
         "completeness": {"pass": 85, "warn": 60},
         "contamination": {"pass": 5, "warn": 10},
         "plastid_kb": 117.4, "mito_kb": 77.4,
+        # 35.5 kb of the 77.4 kb mitochondrion is one large repeat region (Oudot-Le Secq and
+        # Green 2011, PMID 21320580); short reads collapse it, leaving about 42 kb of unique sequence
+        "mito_kb_collapsed": 41.9,
         "note": "A diatom. The diploid diatom solver test (T7) reached 79.6% completeness, so the "
                 "completeness target is 85 here, not 90. Plastid 16S barely separates diatom ranks, "
                 "so its plastid naming is advisory only",
@@ -332,7 +335,8 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
         add("not a novelty candidate", "no", "no", PASS)
 
     _organelle(add, "plastid", exp.get("plastid_kb"), _f(b.get("plastid_kb")), PLASTID_TOL, rows, genus, b)
-    _organelle(add, "mitochondrion", exp.get("mito_kb"), _f(b.get("mito_kb")), MITO_TOL, rows, genus, b)
+    _organelle(add, "mitochondrion", exp.get("mito_kb"), _f(b.get("mito_kb")), MITO_TOL, rows, genus, b,
+               collapsed_kb=exp.get("mito_kb_collapsed"))
 
     others = [r for r in rows if r.get("novel_candidate") == "yes" and r is not b]
     if others:
@@ -342,14 +346,19 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
     return _summary(acc, organism, checks, b, sample), checks
 
 
-def _organelle(add, what, ref_kb, got_kb, tol, rows, genus, b=None):
+def _organelle(add, what, ref_kb, got_kb, tol, rows, genus, b=None, collapsed_kb=None):
     """In the bin, plus what the organelle track paired with the bin; else (plastid only)
-    a closed circle named as the genus by its plastid marker."""
+    a closed circle named as the genus by its plastid marker. collapsed_kb: the genome's
+    length with its large repeats counted once, as a short-read assembly gives it; it
+    lowers the bottom of the range."""
     if not ref_kb:
         return
     b = b or {}
     lo, hi = ref_kb * (1 - tol), ref_kb * (1 + tol)
     exp = f"{lo:.0f}-{hi:.0f} kb (reference {ref_kb:g})"
+    if collapsed_kb:
+        lo = min(lo, collapsed_kb * (1 - tol))
+        exp = f"{lo:.0f}-{hi:.0f} kb (reference {ref_kb:g}, {collapsed_kb:g} with its repeats collapsed)"
     paired_kb = _f(b.get("paired_plastid_kb" if what == "plastid" else "paired_mito_kb")) or 0.0
     total = (got_kb or 0.0) + paired_kb
     where = " + ".join(x for x in ((f"{got_kb:g} kb in the bin" if got_kb else ""),

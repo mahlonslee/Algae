@@ -26,7 +26,12 @@ DEFAULTS: dict = {
         "genome_ani_src": "",     # folder holding genome_ani (…/genome_ani/src), if not pip-installed
     },
     "run": {
-        "cap_gbp": 10.0,              # read cap per job (summed over runs in a co-assembly)
+        "cap_gbp": 10.0,              # read cap per job (summed over runs in a co-assembly); the ceiling for every job
+        # A read cap for each job (readcap.py); none of these ever raises a job above cap_gbp.
+        "target_cov": 0.0,            # stop reading at this estimated coverage of the dominant alga (40 is the forecast's choice); 0 = off
+        "depth_min_gbp": 1.0,         # the depth target never asks for fewer reads than this
+        "depth_target_skip_slices": ["E_positive_control"],  # slices always read to cap_gbp
+        "job_cap_gbp": {},            # job name (accession or co_<set>) -> Gbp, e.g. SRR29605924 = 1.5
         "threads": 24,
         "max_ram_gb": 46,
         "fetch_ahead": 1,             # jobs downloaded ahead of the one being assembled
@@ -46,6 +51,17 @@ DEFAULTS: dict = {
         "include_slices": [],         # empty = all
         "prevent_sleep": True,
         "ram_wait_minutes": 20,       # wait this long for free RAM before an assembly, then go ahead
+        # Assembler memory cap (ramcap.py). bm-graph's --max-ram-gb alone does not hold it.
+        "ram_guard": True,            # predict the peak from the k=19 count, watch, lower the read cap
+        "ram_target_fraction": 0.9,   # aim the predicted peak at max_ram_gb x this (46 -> 41.4 GB)
+        "ram_hard_limit": True,       # Windows: hard commit limit of max_ram_gb on the assembler's job object
+        "min_cap_gbp": 4.0,           # never lower a job's read cap below this
+        "ram_retries": 3,             # restarts at a lower read cap per assembly attempt
+        "ram_backoff": 0.7,           # cap x this after an overrun when no k=19 count was seen
+        "ram_gb_per_gbp": 1.6,        # model: peak = max(floor x Gbp, a x Gbp + b x solid k=19 k-mers [billions])
+        "ram_gb_per_billion_solid": 30.0,
+        "ram_floor_gb_per_gbp": 2.75,
+        "solid_kmer_exponent": 0.8,   # solid k-mers ~ bases ** this when the cap changes
         "disk_wait_hours": 6,         # wait this long for disk space to free up before failing a job
         "stop_file": "STOP",          # create <data>/STOP to stop cleanly after the current step
     },
@@ -87,7 +103,8 @@ DEFAULTS: dict = {
                     "qstart", "qend", "evalue", "bitscore", "staxids"],
         "tiara": [],                  # optional, e.g. ["C:\\envs\\tiara\\Scripts\\tiara.exe", "-i", "{query}", "-o", "{out}", "-m", "1000", "-t", "{threads}", "--probabilities"]
         "markers": [],                # optional, must write marker<TAB>contig<TAB>start<TAB>end to {out}
-        "rrna": [],                   # optional, GFF3 or contig<TAB>type to {out}
+        "rrna": [],                   # optional, GFF3, contig<TAB>type or a euk_qc scan-rrna folder to {out}
+        "rrna_links": [],             # optional, euk_qc link-rrna to {out}; also gets {graph} and {solver_dir}
     },
     "stage_env": {"bin": {}, "qc": {}, "place": {}, "assemble": {}, "fetch": {}},
     "qc": {
@@ -160,7 +177,8 @@ def _merge(base: dict, over: dict, where: str = "") -> dict:
     for k, v in over.items():
         if k not in base and where not in ("env", "stage_env", "stage_env.bin", "stage_env.qc",
                                              "stage_env.place", "stage_env.assemble", "stage_env.fetch",
-                                             "host.sketches", "host.by_habitat", "host.by_job"):
+                                             "host.sketches", "host.by_habitat", "host.by_job",
+                                             "run.job_cap_gbp"):
             raise ConfigError(f"unknown setting [{where}] {k}" if where else f"unknown section [{k}]")
         if isinstance(v, dict) and isinstance(base.get(k), dict):
             out[k] = _merge(base[k], v, f"{where}.{k}" if where else k)
@@ -286,6 +304,27 @@ def validate(cfg: Config) -> None:
     r = cfg.run
     if float(r["cap_gbp"]) <= 0:
         raise ConfigError("[run] cap_gbp must be positive")
+    for key in ("target_cov", "depth_min_gbp"):
+        v = r[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            raise ConfigError(f"[run] {key} must be a number, 0 or more")
+    if r["target_cov"] and float(r["depth_min_gbp"]) <= 0:
+        raise ConfigError("[run] depth_min_gbp must be positive when target_cov is set")
+    skip = r["depth_target_skip_slices"]
+    if not isinstance(skip, list) or not all(isinstance(x, str) for x in skip):
+        raise ConfigError("[run] depth_target_skip_slices must be a list of slice names")
+    if not isinstance(r["job_cap_gbp"], dict):
+        raise ConfigError("[run.job_cap_gbp] must be a table of job = Gbp")
+    for job, v in r["job_cap_gbp"].items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise ConfigError(f"[run.job_cap_gbp] {job} must be a positive number of Gbp")
+    if r["ram_guard"] and float(r["max_ram_gb"]) > 0:
+        if not 0.5 <= float(r["ram_target_fraction"]) <= 1.0:
+            raise ConfigError("[run] ram_target_fraction must be from 0.5 to 1")
+        if not 0 < float(r["ram_backoff"]) < 1:
+            raise ConfigError("[run] ram_backoff must be above 0 and below 1")
+        if float(r["min_cap_gbp"]) <= 0 or int(r["ram_retries"]) < 0:
+            raise ConfigError("[run] min_cap_gbp must be positive and ram_retries 0 or more")
     if int(r["fetch_ahead"]) < 0:
         raise ConfigError("[run] fetch_ahead must be 0 or more")
     for name, tmpl in cfg.raw["commands"].items():

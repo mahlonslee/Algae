@@ -24,6 +24,24 @@ DEFAULT_ALGAL_CLADES = [
     "Coleochaetophyceae", "Chromerida", "Ochrophyta",
 ]
 
+# Which BUSCO odb12 lineage sets fit a bin of each clade. A bin graded on a set that does not
+# fit its lineage reads low (batch 1: a whole Cyanidioschyzon genome read 48.6% on
+# stramenopiles_odb12.2 and about 95% on a red algal set), so euk_qc flags it. The first clade
+# (in this order) among the bin's dominant clades decides; eukaryota fits every bin. Clades
+# with no odb12 set of their own (Haptophyta, Cryptophyta) are not checked.
+DEFAULT_CLADE_MARKER_SETS = {
+    "Rhodophyta": ["rhodophyta"],
+    "Chlorophyceae": ["chlorophyceae", "chlorophyta", "viridiplantae"],
+    "Trebouxiophyceae": ["trebouxiophyceae", "chlorophyta", "viridiplantae"],
+    "Chlorophyta": ["chlorophyta", "chlorophyceae", "trebouxiophyceae", "viridiplantae"],
+    "Viridiplantae": ["viridiplantae", "chlorophyta", "embryophyta"],
+    "Bacillariophyta": ["bacillariophyta", "stramenopiles"],
+    "Stramenopiles": ["stramenopiles"],
+    "Alveolata": ["alveolata"],
+    "Euglenozoa": ["euglenozoa"],
+}
+UNIVERSAL_MARKER_SETS = ["eukaryota"]
+
 PLASTID_PROK_CLADES = ["Cyanobacteriota", "Cyanobacteria", "Cyanophyceae"]
 MITO_PROK_CLADES = ["Alphaproteobacteria"]
 
@@ -57,6 +75,15 @@ class Params:
     # --- marker completeness ----------------------------------------------------
     ploidy_aware: bool = True           # do not count haplotig-like duplicates as contamination
     haplotig_depth_max: float = 0.70    # copies all below this x nuclear depth look like haplotigs
+    # A duplicated marker whose copies are one and the same sequence (the assembler
+    # wrote the locus into two contigs) is one gene, not two. Copies are the same
+    # locus when the shorter one shares at least this share of its 21-mers with the
+    # longer one, on either strand: about 99% identity or more. Paralogs, and a
+    # second organism's copy, share almost none.
+    collapse_identical_copies: bool = True
+    identical_copy_kmer_share: float = 0.80
+    # flag a bin graded on a BUSCO set that does not fit its lineage (marker_set_mismatch)
+    clade_marker_sets: dict = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_CLADE_MARKER_SETS.items()})
 
     # --- chimera (GUNC-like) ------------------------------------------------------
     chimera_ranks: list = field(default_factory=lambda: ["domain", "kingdom", "phylum"])
@@ -69,6 +96,23 @@ class Params:
 
     # --- eukaryote confirmation ---------------------------------------------------
     min_eukaryote_fraction: float = 0.5  # labelled-eukaryote share of labelled nuclear bp
+    # Prokaryote screen (peer review 2026-12-14, M2). Bacterial genes from soil and culture
+    # bacteria often have a bacterial contaminant of a eukaryote reference set (EukProt
+    # transcriptomes such as Dinobryon) among their top hits, so the locus LCA loses its
+    # domain and the contig was kept as "unknown". Loci are counted as eukaryote (all top
+    # hits eukaryote), prokaryote (all Bacteria/Archaea) or mixed (both).
+    # A contig with this many loci or more whose eukaryote share is below
+    # contig_min_eukaryote_share, and whose prokaryote + mixed share is above half, is
+    # removed as prokaryote (unless Tiara calls it eukarya).
+    contig_min_eukaryote_share: float = 0.5
+    # A bin whose eukaryote share of all locus weight (contigs of min_contig_len or more,
+    # before cleaning) is below this is rejected as a prokaryote bin. Batch 0/1: every alga
+    # 0.98 or more, every bacterial bin 0.64 or less.
+    min_eukaryote_locus_share: float = 0.75
+    # With --tiara: a bin whose Tiara-classified bp (contigs of min_contig_len or more) is
+    # more than this share bacteria/archaea/prokarya is rejected as a prokaryote bin. Tiara
+    # calls about 9% of a real Cyanidioschyzon bin bacterial, so the line is at half.
+    max_tiara_prokaryote_fraction: float = 0.5
 
     # --- tiers ------------------------------------------------------------------
     mq_completeness: float = 50.0
@@ -76,6 +120,7 @@ class Params:
     hq_completeness: float = 90.0
     hq_duplication: float = 5.0
     hq_requires_rrna: bool = True       # as in Xu's bm-qc eukaryote HQ tier (18S or 28S)
+    hq_accepts_linked_rrna: bool = True  # an 18S/28S array link-rrna tied to the bin through the graph counts
     two_eukaryote_cross_taxon_dup: float = 2.0  # % duplicated markers on contigs of different taxa
 
     min_contig_len: int = 1000          # shorter pieces are dropped from outputs (Xu's post-hoc fix)

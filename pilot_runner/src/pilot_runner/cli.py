@@ -180,6 +180,17 @@ def _check_markers(cfg: Config, notes: list, problems: list) -> None:
         else:
             kept = " (bacteria_blind.txt kept list)" if (hmms.parent / "bacteria_blind.txt").is_file() else ""
             notes.append(f"marker set {hmms.parent.name}: {n} profiles{kept}")
+    names = [(Path(lin) if (Path(lin) / "hmms").is_dir() else Path(lin).parent).name.lower() for lin in lineages]
+    if lineages and not any(n.startswith(("rhodophyta", "eukaryota")) for n in names):
+        # batch 1: a whole Cyanidioschyzon genome read LQ (48.6%) on the stramenopiles set
+        notes.append("WARNING: [commands] markers has no rhodophyta_odb12.2 set, so red algal bins are graded "
+                     "on a green or diatom set and read far too low. Add D:\\Algae_Data\\busco\\x_rhodophyta\\"
+                     "rhodophyta_odb12.2 to --lineage (pc_runbook step busco-rhodophyta)")
+    roots = [Path(lin) if (Path(lin) / "hmms").is_dir() else Path(lin).parent for lin in lineages]
+    kept_sets = [r.name for r in roots if (r / "bacteria_blind.txt").is_file()]
+    if kept_sets and len(kept_sets) < len(lineages):
+        notes.append(f"WARNING: only {', '.join(kept_sets)} of the marker sets have a bacteria_blind.txt kept "
+                     "list; each bin keeps its best-scoring set, so the sets should be filtered alike")
     scanner = scanner or cfg.env_for("qc").get("BM_BM_SCG_M4") or os.environ.get("BM_BM_SCG_M4") or "bm-scg"
     hit = _which(scanner)
     (notes if hit else problems).append(f"marker scanner bm-scg: {hit or 'NOT FOUND: ' + scanner}")
@@ -197,22 +208,26 @@ def _check_markers(cfg: Config, notes: list, problems: list) -> None:
 
 def cmd_plan(cfg: Config, a) -> int:
     _all, sel = _jobs(cfg, a)
-    print(f"{len(sel)} jobs; reads capped at {cfg.run['cap_gbp']} Gbp per job\n")
-    print("rank\tjob\tslice\truns\tfetch\tfastq_gb_est")
+    own = sum(1 for j in sel if j.info.get("cap_source", "global") != "global")
+    print(f"{len(sel)} jobs; reads capped at {cfg.run['cap_gbp']} Gbp per job"
+          + (f"; {own} with a lower cap of their own (see the cap_gbp column)" if own else "") + "\n")
+    print("rank\tjob\tslice\truns\tfetch\tfastq_gb_est\tcap_gbp\tcap_from")
     for j in sel:
-        modes = ",".join(f"{r.acc}:{fetch_mode(cfg, r)}" for r in j.runs)
-        print(f"{j.rank}\t{j.name}\t{j.slice}\t{len(j.runs)}\t{modes}\t{fetch_estimate_gb(cfg, j):.0f}")
+        modes = ",".join(f"{r.acc}:{fetch_mode(cfg, r, alone=len(j.runs) == 1)}" for r in j.runs)
+        print(f"{j.rank}\t{j.name}\t{j.slice}\t{len(j.runs)}\t{modes}\t{fetch_estimate_gb(cfg, j):.0f}"
+              f"\t{j.cap_gbp:g}\t{j.info.get('cap_note') or 'global'}")
     if sel:
         j = sel[0]
         w = cfg.work / j.name
         r = j.runs[0]
         print(f"\nCommands for {j.name} (first run):")
         print("  fetch:   ", subprocess.list2cmdline(
-            cfg.command("prefetch", acc=r.acc, sra_dir=cfg.sra_cache)) if fetch_mode(cfg, r) == "prefetch"
+            cfg.command("prefetch", acc=r.acc, sra_dir=cfg.sra_cache)) if fetch_mode(cfg, r, alone=len(j.runs) == 1) == "prefetch"
             else subprocess.list2cmdline(cfg.command("stream", acc=r.acc, max_spots="<N>", out=w / "fetch")))
         print("  assemble:", subprocess.list2cmdline(cfg.command(
             "assemble", out=w / "assemble", threads=cfg.run["threads"], pairs=f"{w}/fetch/{r.acc}_1.fastq,{w}/fetch/{r.acc}_2.fastq",
-            singles="", reads_dir=w / "fetch", max_bases=int(j.cap_gbp * 1e9), max_ram_gb=cfg.run["max_ram_gb"])))
+            singles="", reads_dir=w / "fetch", max_bases=int(j.cap_gbp * 1e9), max_ram_gb=cfg.run["max_ram_gb"],
+            ram_target_gb=f'{float(cfg.run["max_ram_gb"]) * float(cfg.run["ram_target_fraction"]):.1f}')))
         print("  bin:     ", subprocess.list2cmdline(cfg.command("bin", graph=w / "assemble", out=w / "bin",
                                                                    threads=cfg.run["threads"])))
     return 0

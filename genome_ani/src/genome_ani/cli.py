@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .catalog import (API, DEFAULT_TAXA, FetchError, add_local, build_catalog, check_sketches, fetch,
-                      find_fasta)
+from .catalog import (API, CYANIDIALES_REPS, DEFAULT_TAXA, FetchError, add_local, build_catalog, check_sketches,
+                      extend_catalog, fetch, find_fasta)
 from .db import DEFAULT_INDEX_SCALED, Database, build_index, sketch_dir, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED
 from .search import (BIN_COLUMNS, DEFAULT_CANDIDATES, DEFAULT_MIN_AF, DEFAULT_MIN_ANI, DEFAULT_MIN_ASSESSED_PCT,
@@ -39,7 +39,29 @@ def _parser() -> argparse.ArgumentParser:
                    help="skip assemblies larger than this (default 10 Gb; 0 = no limit)")
     c.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"),
                    help="NCBI API key (or set NCBI_API_KEY): allows more requests a second")
+    c.add_argument("--extend", action="append", default=[], metavar="FILE",
+                   help="after building, add the assemblies listed in FILE as the extend command does; "
+                        "repeat, or give the word 'default' for the packaged Cyanidiales list")
     c.add_argument("--api", default=API, help=argparse.SUPPRESS)
+
+    e = sub.add_parser("extend", help="add listed assemblies to the catalog, on top of one per species name",
+                       description=(
+                           "Add listed assemblies to catalog.tsv. The default list holds one representative per 95% ANI "
+                           "group of the Cyanidiales (red algae), where one NCBI species name covers several species. "
+                           "An assembly already in the catalog (the same accession, another version, or its RefSeq or "
+                           "GenBank copy) is skipped and keeps the name it has, because its sketch already carries that "
+                           "name. Run fetch afterwards. Running catalog again writes a new catalog.tsv, so run extend "
+                           "again after it (or use catalog --extend)."))
+    e.add_argument("--db", required=True, type=Path, help="database folder with catalog.tsv")
+    e.add_argument("--accessions", action="append", default=[], type=Path, metavar="FILE",
+                   help="TSV with a column accession and, optionally, organism (the name to give the genome), "
+                        "ani_group and note; lines starting with # are skipped; repeat for more files. "
+                        f"Default: the packaged list {CYANIDIALES_REPS.name}")
+    e.add_argument("--group", default="Rhodophyta",
+                   help="group for assemblies that are not in catalog_all.tsv (default Rhodophyta)")
+    e.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"),
+                   help="NCBI API key (or set NCBI_API_KEY)")
+    e.add_argument("--api", default=API, help=argparse.SUPPRESS)
 
     f = sub.add_parser("fetch", help="download and sketch the catalog's genomes (resumable)")
     f.add_argument("--db", required=True, type=Path)
@@ -112,6 +134,20 @@ def _index_scale(db: Path) -> int:
         return DEFAULT_INDEX_SCALED
 
 
+def _extend(db: Path, lists: list[Path], group: str, api_key, api: str) -> None:
+    r = extend_catalog(db, lists or None, group=group, api_key=api_key, api=api)
+    for e, row in r["present"]:
+        _log(f"  {e['accession']}: already in the catalog as {row['id']} {row['organism']}")
+    for row in r["added"]:
+        _log(f"  added {row['id']} {row['organism']} ({row['chosen'][5:]}, {int(float(row['bp'] or 0)) / 1e6:.1f} Mb)")
+    for acc in r["unknown"]:
+        _log(f"  {acc}: not known to NCBI (check the accession)")
+    _log(f"extend: {r['listed']} listed, {len(r['present'])} already in the catalog, {len(r['added'])} added "
+         f"({r['added_gb']} Gb to fetch), {len(r['unknown'])} unknown")
+    if r["added"]:
+        _log(f"run: python -m genome_ani fetch --db {db}")
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -136,6 +172,14 @@ def _run(args) -> int:
         if s["taxa_not_found"]:
             _log("not found in NCBI (check the name): " + ", ".join(s["taxa_not_found"]))
         _log(f"wrote {args.db / 'catalog.tsv'} (chosen) and catalog_all.tsv (everything, with the reason when not chosen)")
+        if args.extend:
+            _extend(args.db, [CYANIDIALES_REPS if x == "default" else Path(x) for x in args.extend],
+                    "Rhodophyta", args.api_key, args.api)
+        return 0
+    if args.cmd == "extend":
+        if not (args.db / "catalog.tsv").exists():
+            raise ValueError(f"no catalog.tsv in {args.db}: run the catalog command first")
+        _extend(args.db, args.accessions, args.group, args.api_key, args.api)
         return 0
     if args.cmd == "fetch":
         if not (args.db / "catalog.tsv").exists():

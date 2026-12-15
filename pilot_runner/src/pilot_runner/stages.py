@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import ramcap
 from .config import Config
 from .sightings import write_job as write_sightings
 from .jobs import Job, Run, host_names
@@ -63,12 +64,14 @@ class Context:
         return int(self.cfg.run["threads"])
 
     def run(self, stage: str, cmd: list[str], *, stdout_path: Path | None = None,
-            cwd: Path | None = None, timeout_s: float | None = None) -> RunResult:
+            cwd: Path | None = None, timeout_s: float | None = None, monitor=None,
+            memory_limit_gb: float | None = None) -> RunResult:
         if self.stop_now.is_set():
             raise Stopped()
         res = run_tool(cmd, self.log_path(stage), env=self.cfg.env_for(stage), cwd=cwd,
                        timeout_s=timeout_s if timeout_s is not None else self.cfg.timeout_s(stage),
-                       stop_event=self.stop_now, stdout_path=stdout_path)
+                       stop_event=self.stop_now, stdout_path=stdout_path, monitor=monitor,
+                       memory_limit_gb=memory_limit_gb)
         if res.stopped:
             raise Stopped()
         return res
@@ -190,8 +193,14 @@ def _same_disk(a: Path, b: Path) -> bool:
         return False
 
 
-def fetch_mode(cfg: Config, run: Run) -> str:
+def fetch_mode(cfg: Config, run: Run, *, alone: bool = False) -> str:
+    """How a run's reads are fetched. `alone`: the run is its job's only run."""
     if run.gbp_total is not None and run.gbp_total <= run.cap_gbp * float(cfg.run["stream_above_cap_factor"]):
+        return "prefetch"
+    if alone and run.gbp_total is not None and _find_sra(cfg, run.acc) is not None:
+        # Already downloaded whole (an earlier attempt at a higher cap): convert the cached
+        # file again, do not fetch the run a second time. --max-bases still holds the cap.
+        # Not in a co-assembly, where each run must be cut to its share of the cap.
         return "prefetch"
     return "stream"
 
@@ -200,7 +209,7 @@ def fetch_estimate_gb(cfg: Config, job: Job) -> float:
     """Scratch space the FASTQ of this job will take."""
     gb = 0.0
     for r in job.runs:
-        if r.gbp_total is not None and fetch_mode(cfg, r) == "prefetch":
+        if r.gbp_total is not None and fetch_mode(cfg, r, alone=len(job.runs) == 1) == "prefetch":
             gbp = r.gbp_total           # fasterq-dump converts the whole run (up to 1.15 x cap)
         else:
             gbp = r.cap_gbp
@@ -266,7 +275,7 @@ def stage_fetch(ctx: Context, out: Path, *, ahead_of_other_job: bool = False) ->
     tmp = ctx.job_dir / "tmp"
     runs_out = []
     for run in ctx.job.runs:
-        mode = fetch_mode(cfg, run)
+        mode = fetch_mode(cfg, run, alone=len(ctx.job.runs) == 1)
         info = {"acc": run.acc, "mode": mode, "cap_gbp": run.cap_gbp, "gbp_total": run.gbp_total}
         if mode == "prefetch":
             sra = _find_sra(cfg, run.acc)
@@ -338,20 +347,131 @@ def stage_assemble(ctx: Context, out: Path) -> dict:
     runs = read_fetch(ctx)
     pairs = ";".join(f"{fetch / x['r1']},{fetch / x['r2']}" for x in runs if "r1" in x)
     singles = ";".join(str(fetch / x["single"]) for x in runs if "single" in x)
-    values = dict(out=out, threads=ctx.threads, pairs=pairs, singles=singles, reads_dir=fetch,
-                  max_bases=int(ctx.job.cap_gbp * 1e9), max_ram_gb=cfg.run["max_ram_gb"])
-    if singles:
-        if pairs or not cfg.has_command("assemble_single"):
-            raise StageError("single-end reads need commands.assemble_single (and cannot be mixed with paired runs)")
-        cmd = cfg.command("assemble_single", **values)
-    else:
-        cmd = cfg.command("assemble", **values)
+    if singles and (pairs or not cfg.has_command("assemble_single")):
+        raise StageError("single-end reads need commands.assemble_single (and cannot be mixed with paired runs)")
+    max_ram = float(cfg.run["max_ram_gb"])
+    target = max_ram * float(cfg.run["ram_target_fraction"])
+
+    def command(cap_gbp: float) -> list[str]:
+        values = dict(out=out, threads=ctx.threads, pairs=pairs, singles=singles, reads_dir=fetch,
+                      max_bases=int(round(cap_gbp * 1e9)), max_ram_gb=cfg.run["max_ram_gb"],
+                      ram_target_gb=f"{target:.1f}")
+        return cfg.command("assemble_single" if singles else "assemble", **values)
+
+    own = _job_cap_facts(ctx, runs)
     wait_for_ram(ctx)
-    res = ctx.run("assemble", cmd)
-    ctx.check("assemble", res, "assembly")
+    if not cfg.run["ram_guard"] or max_ram <= 0:
+        res = ctx.run("assemble", command(ctx.job.cap_gbp))
+        ctx.check("assemble", res, "assembly")
+        if not any(out.iterdir()):
+            raise StageError("the assembler finished but wrote nothing")
+        facts = {"seconds": round(res.seconds), "peak_ram_gb": _r(res.peak_ram_gb)}
+        if own:     # no memory guard to report the cap: report the job's own
+            facts.update(read_cap_gbp=round(ctx.job.cap_gbp, 2), **own)
+        return facts
+    return {**_assemble_capped(ctx, out, command, max_ram, target), **own}
+
+
+def _job_cap_facts(ctx: Context, runs: list[dict]) -> dict:
+    """Facts about a job whose read cap is its own (readcap.py), and a warning when the reads
+    on disk were downloaded for a lower cap than the job has now."""
+    job = ctx.job
+    source = job.info.get("cap_source") or "global"
+    fetched = sum(float(x.get("cap_gbp") or 0) for x in runs)
+    if 0 < fetched < job.cap_gbp - 1e-6 and any(x.get("mode") == "stream" for x in runs):
+        log.warning("%s: the reads on disk were downloaded for a cap of %.2f Gbp and the job's cap is now "
+                    "%.2f; to read more, run `reset --from fetch` for this job",
+                    job.name, fetched, job.cap_gbp)
+    if source == "global":
+        return {}
+    log.info("%s: read cap %.2f Gbp of %s (%s)", job.name, job.cap_gbp, ctx.cfg.run["cap_gbp"],
+             job.info.get("cap_note") or source)
+    return {"job_cap_source": source, "job_cap_note": job.info.get("cap_note") or ""}
+
+
+def _assemble_capped(ctx: Context, out: Path, command, max_ram: float, target: float) -> dict:
+    """Run bm-graph under the memory cap, lowering the read cap until it fits (see ramcap.py)."""
+    cfg, r = ctx.cfg, ctx.cfg.run
+    model = ramcap.model_from(r)
+    min_cap = float(r["min_cap_gbp"])
+    full_cap = ctx.job.cap_gbp
+    cap, scale, why = full_cap, 1.0, ""
+    probe_file = ramcap.probe_path(cfg.logs_dir, ctx.job.name)
+    probe = ramcap.load_probe(probe_file)
+    if probe:
+        # The complexity is already known from an earlier attempt: start at the cap that fits.
+        scale = max(1.0, float(probe.get("scale", 1.0)))
+        # The count may come from another read cap than the job has now (readcap.py), so the
+        # model looks for the largest cap up to the job's own, not up to the depth it was taken at.
+        fit = model.cap_for(target, probe["solid_k19"], probe["at_gbp"], scale=scale, max_gbp=full_cap)
+        if fit < cap:
+            cap, why = max(fit, min(min_cap, full_cap)), "complexity known from an earlier attempt"
+            log.info("%s: read cap %.2f Gbp (of %.2f), %s", ctx.job.name, cap, full_cap, why)
+    attempts: list[dict] = []
+    seconds = 0.0
+    peak = None
+    for i in range(int(r["ram_retries"]) + 1):
+        for child in list(out.iterdir()):
+            remove_tree(child) if child.is_dir() else child.unlink()
+        log_path = ctx.log_path("assemble")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        offset = log_path.stat().st_size if log_path.exists() else 0
+        watch = ramcap.AssemblyWatch(log_path, offset, model, target, max_ram, cap, min(min_cap, cap), scale=scale)
+        res = ctx.run("assemble", command(cap), monitor=watch,
+                      memory_limit_gb=max_ram if r["ram_hard_limit"] else None)
+        watch.finish()
+        seconds += res.seconds
+        if res.peak_ram_gb is not None:
+            peak = max(peak or 0.0, res.peak_ram_gb)
+        observed = max(watch.observed_gb, res.peak_ram_gb or 0.0)
+        over = res.killed_reason == "over" or (
+            res.returncode != 0 and not res.timed_out and
+            (watch.oom_seen or observed >= 0.97 * max_ram))
+        attempt = {"cap_gbp": round(cap, 2), "seconds": round(res.seconds), "peak_ram_gb": _r(res.peak_ram_gb),
+                   "solid_k19": watch.solid, "predicted_gb": watch.predicted_gb,
+                   "outcome": "ok" if res.returncode == 0 and not res.killed_reason else
+                   ("complexity" if res.killed_reason == "complexity" else "over" if over else "failed")}
+        attempts.append(attempt)
+        if watch.solid:
+            ramcap.save_probe(probe_file, {"solid_k19": watch.solid, "distinct_k19": watch.distinct,
+                                           "at_gbp": round(watch.loaded_gbp or cap, 3), "scale": scale,
+                                           "predicted_gb": watch.predicted_gb})
+        if attempt["outcome"] in ("ok", "failed"):
+            break
+        # Too big: choose a lower read cap and assemble again from the same reads.
+        if attempt["outcome"] == "over" and watch.solid and watch.predicted_gb:
+            # Bigger than the model said: scale the model for this sample by what was seen.
+            scale = max(scale * 1.1, scale * max(observed, max_ram) / watch.predicted_gb)
+            ramcap.save_probe(probe_file, {"solid_k19": watch.solid, "distinct_k19": watch.distinct,
+                                           "at_gbp": round(watch.loaded_gbp or cap, 3), "scale": round(scale, 3),
+                                           "predicted_gb": watch.predicted_gb})
+        if watch.solid:
+            new = model.cap_for(target, watch.solid, watch.loaded_gbp or cap, scale=scale)
+        else:
+            new = cap * float(r["ram_backoff"])
+        new = min(new, cap * 0.95)                  # always a real step down
+        floor = min(min_cap, full_cap)
+        if cap <= floor + 1e-9:
+            raise StageError(f"the assembly needs more than {max_ram:.0f} GB even at the minimum read cap "
+                             f"({cap:.2f} Gbp): {watch.detail or 'it ran out of memory'}")
+        new = max(new, floor)
+        log.warning("%s: assembly stopped (%s); assembling again at %.2f Gbp instead of %.2f",
+                    ctx.job.name, watch.detail or f"over the {max_ram:.0f} GB cap", new, cap)
+        cap, why = new, watch.detail or "over the memory cap"
+    else:
+        raise StageError(f"the assembly did not fit in {max_ram:.0f} GB after {len(attempts)} tries "
+                         f"(last read cap {cap:.2f} Gbp)")
+    last = attempts[-1]
+    if last["outcome"] == "failed":
+        ctx.check("assemble", res, "assembly")
     if not any(out.iterdir()):
         raise StageError("the assembler finished but wrote nothing")
-    return {"seconds": round(res.seconds), "peak_ram_gb": _r(res.peak_ram_gb)}
+    facts = {"seconds": round(seconds), "peak_ram_gb": _r(peak), "read_cap_gbp": round(cap, 2),
+             "full_cap_gbp": round(full_cap, 2), "solid_k19": last["solid_k19"],
+             "predicted_peak_gb": last["predicted_gb"]}
+    if len(attempts) > 1 or cap < full_cap:
+        facts.update(ram_attempts=attempts, cap_reason=why)
+    return facts
 
 
 def _r(x):
@@ -375,6 +495,42 @@ def stage_bin(ctx: Context, out: Path) -> dict:
 
 def _is_circular(cfg: Config, p: Path) -> bool:
     return fnmatch.fnmatch(p.name, cfg.raw["place"]["circular_glob"])
+
+
+def contig_depths(paths_tsv: Path, dst: Path) -> int:
+    """contig <tab> depth from the solver's contigs.paths.tsv, for euk_qc --depth.
+
+    Each row is `contig <tab> unitig{+|-}:length:depth:flag,...`. The contig's depth is
+    the length-weighted mean depth of its unitigs, leaving out those flagged `S` (short
+    shared unitigs, whose depth mixes the copies that share them) unless the contig has
+    nothing else. The solver's contig names carry no depth, so without this table euk_qc
+    has none: no nuclear_depth per bin, no 'deep' organelle rule, and the organelle track
+    cannot compare an organelle with its nucleus. Returns the number of contigs written."""
+    if not paths_tsv.is_file():
+        return 0
+    n = 0
+    with open(paths_tsv, encoding="utf-8", newline="") as src, \
+            open(dst, "w", encoding="utf-8", newline="\n") as out:
+        out.write("contig\tdepth\n")
+        for line in src:
+            contig, _, path = line.rstrip("\r\n").partition("\t")
+            sums = {True: [0.0, 0], False: [0.0, 0]}     # key: unitig flagged S
+            for u in path.split(","):
+                parts = u.split(":")
+                if len(parts) < 4:
+                    continue
+                try:
+                    length, depth = int(parts[1]), float(parts[2])
+                except ValueError:
+                    continue
+                s = sums[parts[3] == "S"]
+                s[0] += length * depth
+                s[1] += length
+            tot, bp = sums[False] if sums[False][1] else sums[True]
+            if contig and bp:
+                out.write(f"{contig}\t{tot / bp:.2f}\n")
+                n += 1
+    return n
 
 
 def stage_qc(ctx: Context, out: Path) -> dict:
@@ -463,15 +619,28 @@ def stage_qc(ctx: Context, out: Path) -> dict:
         if q[key]:
             evidence += [flag, str(q[key])]
     evidence += args
+    depth_tsv = out / "contig_depth.tsv"
+    if contig_depths(ctx.stage_dir("bin") / "contigs.paths.tsv", depth_tsv):
+        evidence += ["--depth", str(depth_tsv)]     # both euk_qc runs: nuclear and organelle depth
+    else:
+        log.warning("%s: no contig depths from the solver (contigs.paths.tsv); organelles can only be "
+                    "paired by lineage", ctx.job.name)
 
     qc_out = out / "euk_qc"
     if candidates:
         args = list(evidence)
-        for name, flag in (("markers", "--markers"), ("rrna", "--rrna")):
+        graph = ctx.stage_dir("assemble")
+        for name, flag in (("markers", "--markers"), ("rrna", "--rrna"), ("rrna_links", "--rrna-links")):
             if cfg.has_command(name):
+                if name == "rrna_links" and not (graph / "unitig_graph.gfa").is_file():
+                    # a job redone from the archive has no graph (keep_graph = false)
+                    log.warning("%s: no assembly graph in scratch; rRNA arrays outside the bins "
+                                "are not looked for", ctx.job.name)
+                    continue
                 dst = out / f"{name}.out"
                 res = ctx.run("qc", cfg.command(name, query=query, out=dst, threads=ctx.threads,
-                                                bins_dir=bins_dir, out_dir=out))
+                                                bins_dir=bins_dir, out_dir=out, graph=graph,
+                                                solver_dir=ctx.stage_dir("bin")))
                 ctx.check("qc", res, name)
                 if not dst.exists():
                     raise StageError(f"commands.{name} must write its result to {{out}} ({dst})")

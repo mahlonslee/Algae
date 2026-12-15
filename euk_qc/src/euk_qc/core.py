@@ -7,7 +7,7 @@ import re
 
 from dataclasses import dataclass, field
 
-from .params import MITO_PROK_CLADES, PLASTID_PROK_CLADES, Params
+from .params import MITO_PROK_CLADES, PLASTID_PROK_CLADES, UNIVERSAL_MARKER_SETS, Params
 from .readers import Contig, HostKmerHit, MarkerTable, TiaraCall
 from .taxonomy import RANKS
 from .votes import ContigVote
@@ -99,6 +99,70 @@ def _votes_algal(v, params: Params) -> bool:
     return frac >= params.contig_majority
 
 
+def _prokaryote_lean(v, params: Params) -> str | None:
+    """Why a contig whose votes name no domain is still prokaryotic, or None.
+
+    The CAT rule needs one domain to hold over half the vote weight. A bacterial contig whose
+    genes hit bacteria on some loci and a bacterial contaminant of a eukaryote reference set
+    on others (EukProt's Dinobryon pediforme, for one) has no such domain, and was kept as
+    "unknown" with the alga. Here such a contig goes when its eukaryote-only loci are the
+    minority and bacterial or mixed loci the majority."""
+    if v is None or v.n_loci < params.min_loci_for_call:
+        return None
+    if v.lineage.at("domain") == "Eukaryota":
+        return None
+    share = v.domain_support()
+    rest = share["prokaryote"] + share["mixed"]
+    if share["eukaryote"] < params.contig_min_eukaryote_share and rest > 0.5:
+        return (f"votes lean prokaryote: {share['prokaryote']:.0%} of locus weight bacterial, "
+                f"{share['mixed']:.0%} mixed, {share['eukaryote']:.0%} eukaryote")
+    return None
+
+
+def domain_screen(calls, params: Params) -> dict:
+    """Is the bin as a whole prokaryotic? Two independent counts over the input contigs
+    of min_contig_len or more, before cleaning: the domain kinds of every DIAMOND locus
+    (weighted by bitscore), and Tiara's calls (weighted by bp) when Tiara was given."""
+    w = {"eukaryote": 0.0, "prokaryote": 0.0, "mixed": 0.0, "other": 0.0}
+    prok_domains: dict[str, float] = {}
+    tiara_bp = {"prokaryote": 0, "classified": 0}
+    for k in calls:
+        if k.contig.length < params.min_contig_len:
+            continue
+        if k.vote is not None:
+            for l in k.vote.loci:
+                d = l.lineage.at("domain")
+                kind = ("eukaryote" if d == "Eukaryota" else "prokaryote" if d in ("Bacteria", "Archaea")
+                        else "mixed" if d is None else "other")
+                w[kind] += l.weight
+                if kind == "prokaryote":
+                    prok_domains[d] = prok_domains.get(d, 0.0) + l.weight
+        if k.tiara is not None and k.tiara.first not in ("", "unknown"):
+            tiara_bp["classified"] += k.contig.length
+            if k.tiara.first in ("bacteria", "archaea", "prokarya"):
+                tiara_bp["prokaryote"] += k.contig.length
+    domain_w = w["eukaryote"] + w["prokaryote"] + w["mixed"]
+    out = {
+        "eukaryote_locus_share": round(w["eukaryote"] / domain_w, 4) if domain_w else None,
+        "prokaryote_locus_share": round(w["prokaryote"] / domain_w, 4) if domain_w else None,
+        "mixed_locus_share": round(w["mixed"] / domain_w, 4) if domain_w else None,
+        "tiara_prokaryote_fraction": (round(tiara_bp["prokaryote"] / tiara_bp["classified"], 4)
+                                      if tiara_bp["classified"] else None),
+        "prokaryote_domain": max(sorted(prok_domains), key=prok_domains.get) if prok_domains else "Bacteria",
+        "reasons": [],
+    }
+    e = out["eukaryote_locus_share"]
+    if e is not None and e < params.min_eukaryote_locus_share:
+        out["reasons"].append(
+            f"prokaryote bin by DIAMOND votes: {e:.0%} of locus weight is eukaryote-only "
+            f"({out['prokaryote_locus_share']:.0%} bacterial/archaeal, {out['mixed_locus_share']:.0%} mixed), "
+            f"under {params.min_eukaryote_locus_share:.0%}")
+    t = out["tiara_prokaryote_fraction"]
+    if t is not None and t > params.max_tiara_prokaryote_fraction:
+        out["reasons"].append(f"prokaryote bin by Tiara: {t:.0%} of classified bp is prokaryotic")
+    return out
+
+
 def _classify_one(call: ContigCall, nuclear_depth, params: Params) -> tuple[str, str]:
     c, t, v = call.contig, call.tiara, call.vote
     if c.length < params.min_contig_len:
@@ -155,6 +219,9 @@ def _classify_one(call: ContigCall, nuclear_depth, params: Params) -> tuple[str,
         return "prokaryote", f"votes: {v.lineage.deepest()}"
     if t1 in ("bacteria", "archaea", "prokarya") and domain != "Eukaryota":
         return "prokaryote", f"Tiara {t1}"
+    lean = _prokaryote_lean(v, params)
+    if lean and t1 != "eukarya":
+        return "prokaryote", lean
 
     if domain == "Eukaryota" or t1 == "eukarya":
         src = "votes" if domain == "Eukaryota" else "Tiara"
@@ -201,8 +268,11 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
             fragmented.add(h.marker)
     single = sum(1 for s in complete.values() if len(s) == 1)
     dup_markers = [m for m, s in complete.items() if len(s) > 1]
-    haplotig = cross = 0
+    haplotig = cross = redundant = 0
     for m in dup_markers:
+        if params.collapse_identical_copies and _one_locus(complete[m], by_id, params):
+            redundant += 1
+            continue
         contigs = {cid for cid, _, _ in complete[m]}
         depths = [by_id[cid].depth for cid in contigs]
         if (nuclear_depth and all(d is not None for d in depths)
@@ -214,7 +284,7 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
             cross += 1
     dup = len(dup_markers)
     frag = len(fragmented - set(complete))
-    eff_dup = dup - haplotig if params.ploidy_aware else dup
+    eff_dup = dup - redundant - (haplotig if params.ploidy_aware else 0)
     pct = lambda x: round(100.0 * x / n, 2) if n else 0.0
     comp = pct(single + dup)
     return {
@@ -225,6 +295,7 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
         "missing": n - single - dup - frag,
         "completeness": comp,
         "duplication": pct(dup),
+        "duplication_identical_copies": pct(redundant),
         "duplication_haplotig_like": pct(haplotig),
         "duplication_cross_taxon": pct(cross),
         "duplication_effective": pct(eff_dup),
@@ -232,7 +303,55 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
         "strict_score": round(comp - 5 * pct(eff_dup), 2),
         "hits_total": len(table.hits),
         "hits_on_bin": on_bin,
+        "lineage_set": table.lineage,
     }
+
+
+_KMER = 21
+_MIN_COPY_BP = 100
+_COMPLEMENT = str.maketrans("ACGTacgt", "TGCAtgca")
+
+
+def _copy_seq(contig: Contig, start, end) -> str:
+    lo, hi = sorted((int(start), int(end)))
+    return contig.seq[max(lo - 1, 0):hi].upper()
+
+
+def _kmers(seq: str) -> set:
+    return {seq[i:i + _KMER] for i in range(len(seq) - _KMER + 1)}
+
+
+def _same_sequence(a: str, b: str, share: float) -> bool:
+    if len(a) > len(b):
+        a, b = b, a
+    ka = _kmers(a)
+    if not ka:
+        return False
+    kb = _kmers(b) | _kmers(b.translate(_COMPLEMENT)[::-1])
+    return len(ka & kb) >= share * len(ka)
+
+
+def _one_locus(copies, by_id, params: Params) -> bool:
+    """True when every copy of a duplicated marker is the same stretch of DNA.
+
+    The assembler can write one locus into two contigs: a short contig
+    contained in a longer one, or two contigs whose ends overlap through a
+    shared unitig. BUSCO-style scans then call the gene Duplicated, though the
+    genome holds it once. purge_dups removes such copies by self-alignment;
+    here only the count is corrected. Copies from a paralog or from another
+    organism differ, so they are left as duplicates. Needs the contig
+    sequences; without them nothing is collapsed."""
+    seqs = []
+    for cid, start, end in copies:
+        call = by_id.get(cid)
+        if call is None or start is None or end is None:
+            return False
+        s = _copy_seq(call.contig, start, end)
+        if len(s) < _MIN_COPY_BP:
+            return False
+        seqs.append(s)
+    first = seqs[0]
+    return all(_same_sequence(first, s, params.identical_copy_kmer_share) for s in seqs[1:])
 
 
 # --------------------------------------------------------------------------- chimera
@@ -306,7 +425,9 @@ def purge_foreign(calls, chim: dict, params: Params) -> int:
 
 def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular_ids=None,
                  markers: MarkerTable | None = None, marker_subset=None, rrna=None,
-                 host_screen=None, params: Params | None = None) -> BinResult:
+                 host_screen=None, rrna_linked=None, params: Params | None = None) -> BinResult:
+    """rrna: contig -> rRNA types found on it (barrnap or scan-rrna). rrna_linked: the
+    rDNA components link-rrna tied to this bin from outside it (rows of rrna_links.tsv)."""
     params = params or Params()
     tiara, votes, depths = tiara or {}, votes or {}, depths or {}
     circular_ids, rrna = circular_ids or set(), rrna or {}
@@ -364,6 +485,9 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     if comp.get("hits_total") and not comp.get("hits_on_bin"):
         flags.append("marker_table_mismatch: the marker table has hits but none on this bin's "
                      "contigs; it probably belongs to another bin")
+    set_check = marker_set_fit(comp.get("lineage_set", ""), _dominant_clades(calls, params), params)
+    if set_check:
+        flags.append(set_check)
     if chim["status"] == "warn":
         flags.append("chimera warning: " + "; ".join(chim["reasons"]))
 
@@ -371,6 +495,12 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     lineage_algal = _lineage_is_algal(calls, params)
     nuclear_ids = {k.contig.id for k in calls if k.category in NUCLEAR_KEEP}
     rrna_nuclear = sorted({t for cid in nuclear_ids for t in rrna.get(cid, ()) if t in ("18S", "28S", "5.8S")})
+    rrna_linked = list(rrna_linked or [])
+    linked_types = sorted({t for row in rrna_linked for t in str(row.get("rrna_types", "")).split(",")
+                           if t in ("18S", "28S", "5.8S")})
+    # HQ needs a nuclear 18S or 28S (as in Xu's bm-qc); a 5.8S alone is listed but not enough
+    hq_rrna = any(t in ("18S", "28S") for t in rrna_nuclear) or (
+        params.hq_accepts_linked_rrna and any(t in ("18S", "28S") for t in linked_types))
 
     if plastid_bp >= params.min_organelle_bp and lineage_algal:
         alga = "alga"
@@ -383,6 +513,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     else:
         alga = "undetermined"
 
+    screen = domain_screen(calls, params)
     reasons = []
     if veto:
         reasons.append("host veto: " + veto)
@@ -390,6 +521,13 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         reasons.append("no eukaryote or prokaryote labels: eukaryote status unconfirmed")
     elif euk_fraction < params.min_eukaryote_fraction:
         reasons.append(f"only {euk_fraction:.0%} of labelled bp is eukaryotic: not a eukaryote bin")
+    reasons.extend(screen["reasons"])
+    # a bin that is not a eukaryote carries no eukaryote lineage: its few eukaryote-voting
+    # contigs named classes such as Chrysophyceae on bacterial bins
+    prokaryote_bin = bool(screen["reasons"]) or (
+        (euk_bp + prok_bp) > 0 and euk_fraction < params.min_eukaryote_fraction)
+    if prokaryote_bin:
+        alga = "not_algal"      # the value pilot_runner reads; the reasons say why
     if chim["status"] == "fail":
         reasons.append("chimera: " + "; ".join(chim["reasons"]))
 
@@ -400,12 +538,13 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     elif c is None:
         tier = "unscored"
         reasons.append("no marker table")
-    elif c >= params.hq_completeness and d < params.hq_duplication and (rrna_nuclear or not params.hq_requires_rrna):
+    elif c >= params.hq_completeness and d < params.hq_duplication and (hq_rrna or not params.hq_requires_rrna):
         tier = "HQ"
     elif c >= params.mq_completeness and d <= params.mq_duplication:
         tier = "MQ"
         if c >= params.hq_completeness and d < params.hq_duplication:
-            reasons.append("HQ markers, but no nuclear 18S/28S found")
+            reasons.append("HQ markers, but no nuclear 18S/28S found in the bin"
+                           + (" or linked to it" if params.hq_accepts_linked_rrna else ""))
     else:
         tier = "LQ"
         reasons.append(f"completeness {c}% / duplication {d}% below MQ")
@@ -434,14 +573,47 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         "mitochondrion_contigs": sum(1 for k in calls if k.category == "mitochondrion"),
         "mitochondrion_circular": any(k.contig.circular for k in calls if k.category == "mitochondrion"),
         "nuclear_rrna": rrna_nuclear,
+        "nuclear_rrna_linked": linked_types,
+        "rrna_links": rrna_linked,
         "host_veto": veto,
         "flags": flags,
         "chimera": chim,
         "markers": comp,
         "markers_before_cleaning": comp_before,
-        "lineage": bin_lineage(calls, params),
+        "lineage": (f"d__{screen['prokaryote_domain']}" if prokaryote_bin else bin_lineage(calls, params)),
+        "eukaryote_locus_share": screen["eukaryote_locus_share"],
+        "prokaryote_locus_share": screen["prokaryote_locus_share"],
+        "mixed_locus_share": screen["mixed_locus_share"],
+        "tiara_prokaryote_fraction": screen["tiara_prokaryote_fraction"],
+        "marker_set": comp.get("lineage_set", ""),
     }
     return result
+
+
+def set_stem(name: str) -> str:
+    """rhodophyta_odb12.2, rhodophyta_odb12 or rhodophyta -> rhodophyta."""
+    return re.split(r"_odb\d", name.strip().lower(), maxsplit=1)[0]
+
+
+def marker_set_fit(lineage_set: str, clades, params: Params) -> str | None:
+    """A flag when the BUSCO set a bin was graded on does not fit the bin's lineage, else None.
+
+    The first clade of params.clade_marker_sets (in its order) among the bin's dominant clades
+    decides which sets fit. Nothing is said when the table does not name its set, when no
+    clade with a set of its own dominates, or when the set is eukaryota (it fits every bin)."""
+    if not lineage_set:
+        return None
+    used = set_stem(lineage_set)
+    if used in UNIVERSAL_MARKER_SETS:
+        return None
+    clade = next((c for c in params.clade_marker_sets if c in clades), None)
+    if clade is None:
+        return None
+    fits = [set_stem(s) for s in params.clade_marker_sets[clade]]
+    if used in fits:
+        return None
+    return (f"marker_set_mismatch: the bin is {clade} but was graded on {lineage_set}, so completeness "
+            f"reads low; grade it with {fits[0]}_odb12 (add that set to euk_qc scan-markers --lineage)")
 
 
 def _dominant_clades(calls, params) -> set:
@@ -508,7 +680,11 @@ def bin_lineage(calls, params: Params) -> str:
         dominant = max(sorted(tally), key=tally.get) if tally else None
         if dominant is not None and tally[dominant] * 2 > voting:
             parts.append(f"{rank[0]}__{dominant}")
-            active = [k for k in active if k.vote.lineage.ranks[i] in (None, dominant)]
+            # keep the contigs that name it and the neutral ones. A contig named deeper but
+            # not here belongs to a lineage without this rank, so it drops out too: it must
+            # not go on to name the ranks below (k__Viridiplantae;p__Bacillariophyta)
+            active = [k for k in active if k.vote.lineage.ranks[i] == dominant
+                      or not any(k.vote.lineage.ranks[i:n])]
         elif skip_bp * 2 > voting:
             active = [k for k in active if not k.vote.lineage.ranks[i]]
         else:

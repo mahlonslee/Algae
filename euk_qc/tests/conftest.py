@@ -41,10 +41,16 @@ class Scenario:
         self.tiara = {}
         self.marker_rows = []      # (marker, status, contig, start, end)
         self.used_markers = set()
+        self.copies = {}           # cid -> (source cid, share of bases changed)
 
     def contig(self, cid, length, depth=30.0, *, taxon=None, loci=4, pident=60.0, tiara=None,
-               markers=0, marker_ids=None, circular=False, extra_taxa=None, contig_hits=True):
+               markers=0, marker_ids=None, circular=False, extra_taxa=None, contig_hits=True,
+               copy_of=None, divergence=0.0):
+        """copy_of: start this contig with the sequence of an earlier contig (the
+        assembler writing one locus twice), with this share of bases changed."""
         self.contigs.append((cid, length, depth, circular))
+        if copy_of:
+            self.copies[cid] = (copy_of, divergence)
         if tiara:
             self.tiara[cid] = tiara
         if taxon and contig_hits:
@@ -66,11 +72,19 @@ class Scenario:
         root.mkdir(parents=True, exist_ok=True)
         bins = root / "bins"
         bins.mkdir(exist_ok=True)
+        seqs = {}
         with open(bins / f"{self.name}.fa", "w") as fh:
             for cid, length, depth, circ in self.contigs:
                 tag = " circular=true" if circ else ""
                 fh.write(f">{cid} depth={depth}{tag}\n")
                 seq = "".join(self.rng.choices("ACGT", k=length))
+                if cid in self.copies:
+                    src, div = self.copies[cid]
+                    head = list(seqs[src][:length])
+                    for i in self.rng.sample(range(len(head)), int(div * len(head))):
+                        head[i] = "ACGT"[("ACGT".index(head[i]) + 1) % 4]
+                    seq = "".join(head) + seq[len(head):]
+                seqs[cid] = seq
                 for i in range(0, length, 80):
                     fh.write(seq[i:i + 80] + "\n")
         with open(root / "tiara.txt", "w") as fh:

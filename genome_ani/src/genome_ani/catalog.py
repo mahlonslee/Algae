@@ -10,6 +10,9 @@ getting them into the database.
   sketches it and deletes the download, several at a time. It can be stopped and
   started again: genomes already sketched are skipped, and a failed download is
   tried again next time.
+* `extend` adds listed assemblies to the catalog on top of the one per species name:
+  the packaged list holds one representative per 95% ANI group of the Cyanidiales,
+  where one NCBI species name covers several species.
 * `add` sketches local FASTA files: genomes that are not in NCBI, such as JGI
   PhycoCosm assemblies or the Tara Oceans eukaryotic MAGs.
 
@@ -255,6 +258,166 @@ def build_catalog(db: Path, taxa: list[str], *, api_key: str | None = None, api:
                                                  "created": time.strftime("%Y-%m-%d %H:%M:%S")}, indent=1),
                                      encoding="utf-8")
     return summary
+
+
+# --------------------------------------------------------------------------- extend
+
+CYANIDIALES_REPS = Path(__file__).parent / "data" / "cyanidiales_95ani_reps.tsv"
+_ASSEMBLY = re.compile(r"^GC[AF]_(\d+)(?:\.\d+)?$")
+
+
+def read_accession_list(path: Path) -> list[dict]:
+    """A list of assemblies to add: TSV with a column `accession` and, optionally,
+    `organism` (the name to file the genome under), `ani_group` and `note`.
+    Lines starting with # are comments."""
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        lines = [ln for ln in fh.read().splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    if not lines or "accession" not in [c.strip() for c in lines[0].split("\t")]:
+        raise ValueError(f"{path}: no 'accession' column (tab-separated, with a header line)")
+    cols = [c.strip() for c in lines[0].split("\t")]
+    out = []
+    for ln in lines[1:]:
+        r = dict(zip(cols, (v.strip() for v in ln.split("\t"))))
+        if r.get("accession"):
+            out.append(r)
+    return out
+
+
+def _same_assembly(acc: str) -> str:
+    """What is the same for one assembly's versions and its GenBank and RefSeq copies:
+    GCA_000091205.1, GCA_000091205.2 and GCF_000091205.1 all give 000091205."""
+    m = _ASSEMBLY.match(acc.strip())
+    return m.group(1) if m else acc.strip()
+
+
+def _accession_reports(accessions: list[str], api_key: str | None, api: str) -> list[dict]:
+    """The assembly reports of a list of accessions, in one request (more only if NCBI pages the answer)."""
+    out, token = [], ""
+    while True:
+        q = {"page_size": "1000"}
+        if token:
+            q["page_token"] = token
+        url = (f"{api}/genome/accession/{urllib.parse.quote(','.join(accessions), safe='')}/dataset_report?"
+               + urllib.parse.urlencode(q))
+        data = snake(_get_json(url, api_key))
+        reps = data.get("reports") or []
+        out.extend(reps)
+        token = data.get("next_page_token") or ""
+        if not token or not reps:
+            return out
+        time.sleep(0.25 if api_key else 0.4)
+
+
+def _bp(r: dict) -> int:
+    return int(float(r.get("bp") or 0))
+
+
+def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "Rhodophyta",
+                   api_key: str | None = None, api: str = API) -> dict:
+    """Add listed assemblies to catalog.tsv, on top of the one per species name.
+
+    An assembly already in the catalog (the same accession, another version of it, or its
+    RefSeq or GenBank copy) is left as it is, name included: its sketch already carries that
+    name. Others are taken from catalog_all.tsv; NCBI is asked, once, only for accessions
+    that are in neither file. Running it again adds nothing."""
+    db = Path(db)
+    if not (db / "catalog.tsv").exists():
+        raise ValueError(f"no catalog.tsv in {db}: run the catalog command first")
+    listed, seen = [], set()
+    for f in (lists or [CYANIDIALES_REPS]):
+        for e in read_accession_list(Path(f)):
+            if e["accession"] not in seen:
+                seen.add(e["accession"])
+                listed.append(e)
+    catalog = read_tsv(db / "catalog.tsv")
+    has_all = (db / "catalog_all.tsv").exists()
+    everything = read_tsv(db / "catalog_all.tsv") if has_all else []
+    in_catalog: dict[str, dict] = {}
+    for r in catalog:
+        in_catalog.setdefault(_same_assembly(r["id"]), r)
+    in_all: dict[str, list[dict]] = {}
+    for r in everything:
+        in_all.setdefault(_same_assembly(r["id"]), []).append(r)
+
+    def pick(rows: list[dict], acc: str) -> dict:
+        # the listed accession itself, else another version of it, else its RefSeq or GenBank copy
+        return max(rows, key=lambda r: (r["id"] == acc, r["id"][:4] == acc[:4], r["id"]))
+
+    def reason(e: dict) -> str:
+        return "yes: extend" + (f" (95% ANI group {e['ani_group']})" if e.get("ani_group") else "")
+
+    present, added, pending, unknown = [], [], [], []
+
+    def add(e: dict, row: dict) -> None:
+        row = dict(row)
+        row["organism"] = e.get("organism") or row.get("organism", "")
+        row["group"] = row.get("group") or group
+        row["chosen"] = reason(e)
+        catalog.append(row)
+        in_catalog[_same_assembly(row["id"])] = row
+        added.append(row)
+
+    for e in listed:
+        key = _same_assembly(e["accession"])
+        if key in in_catalog:
+            present.append((e, in_catalog[key]))
+        elif key in in_all:
+            add(e, pick(in_all[key], e["accession"]))
+        else:
+            pending.append(e)
+    asked = [e["accession"] for e in pending if _same_assembly(e["accession"]) not in in_catalog]
+    if asked:
+        found: dict[str, list[dict]] = {}
+        for rep in _accession_reports(asked, api_key, api):
+            r = report_row(rep, group)
+            if r["id"]:
+                found.setdefault(_same_assembly(r["id"]), []).append(r)
+        for e in pending:
+            key = _same_assembly(e["accession"])
+            if key in in_catalog:          # listed twice (two versions, or both copies)
+                present.append((e, in_catalog[key]))
+            elif key in found:
+                add(e, pick(found[key], e["accession"]))
+            else:
+                unknown.append(e["accession"])
+    if added:
+        by_id = {r["id"]: r for r in everything}
+        for r in added:
+            if r["id"] in by_id:
+                by_id[r["id"]].update(organism=r["organism"], chosen=r["chosen"])
+            else:
+                everything.append(r)
+        order = lambda r: (r["group"], r["organism"], r["id"])   # noqa: E731
+        catalog.sort(key=order)
+        if has_all:
+            everything.sort(key=order)
+            write_tsv(db / "catalog_all.tsv", CATALOG_COLUMNS, everything)
+        write_tsv(db / "catalog.tsv", CATALOG_COLUMNS, catalog)
+        _update_summary(db, catalog, len(everything) if has_all else None, [r["id"] for r in added])
+    return {"listed": len(listed), "present": present, "added": added, "unknown": unknown,
+            "added_gb": round(sum(_bp(r) for r in added) / 1e9, 3), "asked_ncbi": asked}
+
+
+def _update_summary(db: Path, catalog: list[dict], n_all: int | None, added_ids: list[str]) -> None:
+    path = db / "catalog.json"
+    try:
+        summary = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        summary = {}
+    groups: dict[str, list] = {}
+    for r in catalog:
+        g = groups.setdefault(r["group"], [0, 0])
+        g[0] += 1
+        g[1] += _bp(r)
+    summary["chosen"] = len(catalog)
+    summary["chosen_gb"] = round(sum(_bp(r) for r in catalog) / 1e9, 2)
+    summary["groups"] = {g: {"genomes": v[0], "gb": round(v[1] / 1e9, 2)} for g, v in sorted(groups.items())}
+    if n_all is not None:
+        summary["assemblies"] = n_all
+    summary["extended"] = sorted(set(summary.get("extended") or []) | set(added_ids))
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    tmp.replace(path)
 
 
 # --------------------------------------------------------------------------- fetch
