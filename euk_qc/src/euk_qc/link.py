@@ -27,6 +27,9 @@ Output rrna_links.tsv, one row per component and bin contacted; `euk_qc run
 (component depth over the bin's median unitig depth) is reported but not
 used: a sanity check for a person, since a real array is many times deeper
 than the nuclear genome.
+
+Output linked_18s.fa: the unitigs carrying the 18S of each linked component
+(>bin|component|unitig), so that the marker step can name them.
 """
 
 from __future__ import annotations
@@ -223,6 +226,7 @@ def link(graph_dir: Path, paths_files, out_dir: Path, *, bins_dir: Path | None =
             by_unitig[_uid(loc.contig)].append(loc)
 
     rows = []
+    linked_18s = []
     for i, comp in enumerate(components(set(by_unitig), adj, bins_of, p.max_hops), 1):
         r_units = sorted(u for u in comp if u in by_unitig)
         types = sorted({l.type for u in r_units for l in by_unitig[u]}, key=rr.NUCLEAR_TYPES.index)
@@ -252,8 +256,17 @@ def link(graph_dir: Path, paths_files, out_dir: Path, *, bins_dir: Path | None =
                      "bin_median_depth": round(bd, 1) if bd else "",
                      "copies_estimate": round(cdepth / bd, 1) if (cdepth and bd) else "",
                      "other_bins": ";".join(f"{b}:{v[0]:.0f}" for b, v in ranked[1:6])})
+        if status == "linked":
+            linked_18s += [(f"{top_bin}|rdna{i}|u{u}", seqs[u]) for u in r_units
+                           if any(l.type == "18S" for l in by_unitig[u])]
     write_links(rows, out_dir / "rrna_links.tsv")
+    with open(out_dir / LINKED_18S, "w", encoding="ascii", newline="\n") as fh:
+        for name, s in linked_18s:
+            fh.write(f">{name}\n{s}\n")
     return rows
+
+
+LINKED_18S = "linked_18s.fa"
 
 
 def write_links(rows, path: Path) -> None:

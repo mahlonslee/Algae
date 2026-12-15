@@ -859,3 +859,13 @@ def test_promote_dir_moves_a_locked_stale_aside_out_of_the_way(tmp, monkeypatch)
     with pytest.raises(OSError):
         system.promote_dir(partial, final)
     assert partial.is_dir() and old.is_dir() and (final / "f.txt").read_text(encoding="utf-8") == "new"
+def test_linked_18s_becomes_its_own_placement_input(tmp_path):
+    links = tmp_path / "qc" / "rrna_links.out"
+    links.mkdir(parents=True)
+    inp = tmp_path / "input"
+    inp.mkdir()
+    assert stages._linked_18s_inputs(tmp_path / "qc", {"b1"}, inp) == 0     # an older job without the file
+    (links / "linked_18s.fa").write_text(">b1|rdna3|u8\nACGT\n>b9|rdna4|u9\nGGGG\n>b1|rdna5|u7\nTTTT\n")
+    assert stages._linked_18s_inputs(tmp_path / "qc", {"b1"}, inp) == 1     # b9 was rejected: left out
+    assert [f.name for f in inp.iterdir()] == ["b1__linked_18S.fa"]
+    assert (inp / "b1__linked_18S.fa").read_text() == ">b1_rdna3_u8\nACGT\n>b1_rdna5_u7\nTTTT\n"

@@ -217,6 +217,8 @@ def test_link_rrna_ties_the_array_to_its_bin(tmp_path):
     assert by["u70"]["status"] == "ambiguous"                # one edge into A, one into B
     links = lk.read_links(tmp_path / "out" / "rrna_links.tsv")
     assert list(links) == ["binA"] and links["binA"][0]["rrna_types"] == "18S,5.8S,28S"
+    fa = (tmp_path / "out" / lk.LINKED_18S).read_text().splitlines()
+    assert fa[0] == ">binA|rdna1|u50" and len(fa[1]) == 6500 and len(fa) == 2   # only the linked 18S
 
 
 def test_link_rrna_read_pairs_can_outvote_a_stray_edge(tmp_path):

@@ -350,6 +350,7 @@ def _primary(placements: list[dict], marker_set, identity: float | None) -> dict
     return None
 
 
+LINKED_18S_SUFFIX = "__linked_18S"     # algae_markers name of a bin's 18S found outside it
 REVIEW_FLAGS = ("nuclear_plastid_disagree", "multiple_18S_lineages", "marker_novelty_disagree",
                 "tree_disagrees_with_best_hit", "weak_tree_support", "best_hit_unnamed", "partial_query",
                 "may_hold_two_eukaryotes", "chimera warning", "dominated by", "marker_set_mismatch")
@@ -404,12 +405,14 @@ FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
 
 def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[dict],
             rules: NoveltyRules, circular: bool, count_tiers, org: dict | None = None,
-            paired: dict | None = None, ani: dict | None = None, nuclear_18s: int | None = None) -> dict:
+            paired: dict | None = None, ani: dict | None = None, nuclear_18s: int | None = None,
+            linked: dict | None = None) -> dict:
     qc = qc or {}
     summ = summ or {}
     org = org or {}
     paired = paired or {}
     ani = ani or {}
+    linked = linked or {}
     tier = qc.get("tier", "")
     qc_reasons = qc.get("reasons", "")
     if held_back_only_by_rrna(qc) and (nuclear_18s or 0) >= 1:
@@ -555,6 +558,8 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "nuclear_novelty": nuc_call, "nuclear_novelty_recorded": summ.get("nuclear_novelty", ""),
         "nuclear_tree": _short((pn or {}).get("tree_lineage", "")),
         "nuclear_tree_support": (pn or {}).get("tree_support", ""),
+        "linked_18S_taxon": _short(linked.get("nuclear_lineage", "")),
+        "linked_18S_identity": linked.get("nuclear_best_identity", ""),
         "plastid_marker": (pp or {}).get("marker", ""),
         "plastid_taxon": _short(summ.get("plastid_lineage", "")),
         "plastid_identity": summ.get("plastid_best_identity", ""),
@@ -593,6 +598,9 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
     out = find_outputs(cfg, job.name, archived=st["stages"]["archive"]["status"] == "done")
     qc_by = {r.get("bin", ""): r for r in out.qc if r.get("bin")}
     bins_by = {r.get("bin", ""): r for r in out.bins if r.get("bin")}
+    # an 18S outside the bins that link-rrna tied to one: shown on that bin's row, not as a bin
+    linked_by = {b[:-len(LINKED_18S_SUFFIX)]: bins_by.pop(b) for b in list(bins_by)
+                 if b.endswith(LINKED_18S_SUFFIX)}
     locus_bin = {r.get("locus_id", ""): r.get("bin", "") for r in out.loci}
     pls_by: dict[str, list[dict]] = {}
     for p in out.placements:
@@ -609,7 +617,8 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
                             bool(glob) and fnmatch.fnmatch(name, glob), count_tiers,
                             org_by.get(name), paired_by.get(name), ani_by.get(name),
                             nuclear_18s_loci(out.qc_dir, name, out.loci)
-                            if held_back_only_by_rrna(qc_by.get(name)) else None))
+                            if held_back_only_by_rrna(qc_by.get(name)) else None,
+                            linked=linked_by.get(name)))
     rows.sort(key=_tier_key)
 
     s = st["stages"]
@@ -662,6 +671,7 @@ BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind
                "paired_organelles", "qc_lineage", "n_18S", "n_rbcL", "n_16S_plastid",
                "nuclear_taxon", "nuclear_identity", "nuclear_best_ref", "nuclear_novelty",
                "nuclear_novelty_recorded", "nuclear_tree", "nuclear_tree_support",
+               "linked_18S_taxon", "linked_18S_identity",
                "plastid_marker", "plastid_taxon", "plastid_identity", "plastid_novelty",
                "plastid_novelty_recorded", "plastid_tree", "plastid_tree_support",
                "ani_call", "ani", "ani_af", "ani_ref", "ani_organism", "ani_group", "first_genome",

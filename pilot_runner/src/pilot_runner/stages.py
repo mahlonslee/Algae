@@ -23,6 +23,7 @@ from . import ramcap
 from .config import Config
 from .sightings import write_job as write_sightings
 from .jobs import Job, Run, host_names
+from .results import LINKED_18S_SUFFIX
 from .system import (RunResult, Stopped, available_ram_gb, free_gb, network_up, remove_tree,
                      run_tool)
 
@@ -725,6 +726,24 @@ def stage_place(ctx: Context, out: Path) -> dict:
     return result
 
 
+def _linked_18s_inputs(qc_dir: Path, bins: set[str], inp: Path) -> int:
+    """One FASTA per bin with the 18S that `euk_qc link-rrna` tied to it from outside the bins,
+    so algae_markers names it. Kept apart from the bin itself: the report shows it separately."""
+    src = qc_dir / "rrna_links.out" / "linked_18s.fa"
+    if not src.is_file():
+        return 0
+    by_bin: dict[str, list[str]] = {}
+    name = ""
+    for line in src.read_text(encoding="ascii").splitlines():
+        if line.startswith(">"):
+            name = line[1:].split("|", 1)[0]
+        if name in bins:
+            by_bin.setdefault(name, []).append(line.replace("|", "_"))
+    for b, lines in by_bin.items():
+        (inp / f"{b}{LINKED_18S_SUFFIX}.fa").write_text("\n".join(lines) + "\n", encoding="ascii")
+    return len(by_bin)
+
+
 def _place_markers(ctx: Context, out: Path) -> dict:
     cfg = ctx.cfg
     p = cfg.raw["place"]
@@ -738,6 +757,7 @@ def _place_markers(ctx: Context, out: Path) -> dict:
     except OSError:
         pass
     want = {b for b, row in qc_state.items() if row.get("tier") in cfg.raw["qc"]["place_tiers"]}
+    nuclear = set(want)
     want |= organelle_files(qc_dir)     # linear organelle bins too, so their rbcL / plastid 16S are named
     inp = out / "input"
     inp.mkdir()
@@ -750,6 +770,7 @@ def _place_markers(ctx: Context, out: Path) -> dict:
             n += 1
     if n == 0:
         return {"placed_bins": 0}
+    _linked_18s_inputs(qc_dir, nuclear, inp)
     cmd = [cfg.tool("python"), "-m", "algae_markers"]
     if p["tool_dir"]:
         cmd += ["--tool-dir", str(p["tool_dir"])]
@@ -757,7 +778,8 @@ def _place_markers(ctx: Context, out: Path) -> dict:
             "--threads", str(ctx.threads), "--tree", p["tree"]] + [str(a) for a in p["extra_args"]]
     res = ctx.run("place", cmd)
     ctx.check("place", res, "algae_markers")
-    rows = read_tsv(out / "markers" / "bins.tsv")
+    rows = [r for r in read_tsv(out / "markers" / "bins.tsv")
+            if not r.get("bin", "").endswith(LINKED_18S_SUFFIX)]
     return {"placed_bins": n, "bins_with_markers": sum(1 for r in rows if r.get("n_18S") not in ("", "0")
                                                        or r.get("n_rbcL") not in ("", "0")
                                                        or r.get("n_16S_plastid") not in ("", "0"))}
