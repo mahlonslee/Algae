@@ -142,6 +142,14 @@ def species_key(organism: str, strain: str = "") -> str:
     return " ".join(organism.split() + ([strain] if strain and strain not in organism else []))
 
 
+def no_species_name(key: str) -> bool:
+    """True for a name that says no more than the genus or a higher group ("Trebouxia sp.",
+    "uncultured Bathycoccus", "Trebouxiophyceae sp.") and carries no strain or isolate. Such
+    assemblies can be different species, so the one-per-species rule must not merge them."""
+    words = [w for w in key.split() if w.lower() not in UNNAMED]
+    return len(words) <= 1
+
+
 def report_row(rep: dict, group: str) -> dict:
     rep = snake(rep)
     info = rep.get("assembly_info") or {}
@@ -232,11 +240,16 @@ def choose(rows: list[dict], *, per_species: bool = True, max_gb: float = 0.0) -
     best: dict[str, dict] = {}
     for r in uniq:
         k = r["species_key"].lower()
+        if no_species_name(r["species_key"]):
+            k = f"{k}\t{r['id']}"     # kept one by one; group them by 95% ANI after fetching
         if k not in best or _rank(r) > _rank(best[k]):
             best[k] = r
     keep = {id(r) for r in best.values()}
     for r in uniq:
-        r["chosen"] = "yes" if id(r) in keep else f"no: another assembly of {r['species_key']}"
+        if id(r) in keep:
+            r["chosen"] = "yes: no species name" if no_species_name(r["species_key"]) else "yes"
+        else:
+            r["chosen"] = f"no: another assembly of {r['species_key']}"
     return [r for r in uniq if id(r) in keep]
 
 
