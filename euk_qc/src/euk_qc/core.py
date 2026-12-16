@@ -270,22 +270,35 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
     single = sum(1 for s in complete.values() if len(s) == 1)
     dup_markers = [m for m, s in complete.items() if len(s) > 1]
     haplotig = cross = redundant = 0
+    surplus: dict = {}          # duplicated markers still counted after the two rules above
+    cross_markers: set = set()
     for m in dup_markers:
         if params.collapse_identical_copies and _one_locus(complete[m], by_id, params):
             redundant += 1
             continue
         contigs = {cid for cid, _, _ in complete[m]}
         depths = [by_id[cid].depth for cid in contigs]
-        if (nuclear_depth and all(d is not None for d in depths)
-                and all(d <= params.haplotig_depth_max * nuclear_depth for d in depths)):
+        is_haplotig = bool(nuclear_depth and all(d is not None for d in depths)
+                           and all(d <= params.haplotig_depth_max * nuclear_depth for d in depths))
+        if is_haplotig:
             haplotig += 1
         names = {by_id[cid].vote.lineage.at(chimera_rank) for cid in contigs
                  if by_id[cid].vote is not None and by_id[cid].vote.lineage.at(chimera_rank)}
         if len(names) > 1:
             cross += 1
+            cross_markers.add(m)
+        if not (is_haplotig and params.ploidy_aware):
+            surplus[m] = complete[m]
     dup = len(dup_markers)
     frag = len(fragmented - set(complete))
     eff_dup = dup - redundant - (haplotig if params.ploidy_aware else 0)
+    # label only: a close pair of species (94% ANI on the mock) passes this check as
+    # readily as real ploidy, so it never changes effective duplication or the tier
+    ploidy = ploidy_check(surplus, by_id, cross_markers, params)
+    ploidy_like = 0
+    if ploidy["status"] == "pass":
+        # markers whose copies sit on contigs of different taxa are not ploidy-like
+        ploidy_like = sum(1 for m in surplus if m not in cross_markers)
     pct = lambda x: round(100.0 * x / n, 2) if n else 0.0
     comp = pct(single + dup)
     return {
@@ -300,6 +313,8 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
         "duplication_haplotig_like": pct(haplotig),
         "duplication_cross_taxon": pct(cross),
         "duplication_effective": pct(eff_dup),
+        "duplication_ploidy_like": pct(ploidy_like),
+        "ploidy_check": ploidy,
         "fragmented_pct": pct(frag),
         "strict_score": round(comp - 5 * pct(eff_dup), 2),
         "hits_total": len(table.hits),
@@ -330,6 +345,100 @@ def _same_sequence(a: str, b: str, share: float) -> bool:
         return False
     kb = _kmers(b) | _kmers(b.translate(_COMPLEMENT)[::-1])
     return len(ka & kb) >= share * len(ka)
+
+
+def _kmer_share(a: str, b: str) -> float:
+    """Share of the shorter sequence's 21-mers found in the longer one, either strand."""
+    if len(a) > len(b):
+        a, b = b, a
+    ka = _kmers(a)
+    if not ka:
+        return 0.0
+    kb = _kmers(b) | _kmers(b.translate(_COMPLEMENT)[::-1])
+    return len(ka & kb) / len(ka)
+
+
+def _gc(seq: str) -> float | None:
+    s = seq.upper()
+    gc = s.count("G") + s.count("C")
+    at = s.count("A") + s.count("T")
+    return 100.0 * gc / (gc + at) if gc + at else None
+
+
+def ploidy_check(surplus, by_id, cross_markers, params: Params) -> dict:
+    """Judge whether a bin's remaining duplicated markers look like ploidy.
+
+    surplus: marker -> copies {(contig, start, end)} still counted as duplicated.
+    Passes when, over the markers as a group, the copies are allele-like (median
+    21-mer share), sit at the same depth, on contigs of the same GC, and Tiara
+    calls those contigs eukaryote. A second organism fails on sequence (another
+    species shares almost no 21-mers), and usually on depth or GC as well."""
+    out = {"status": "not_run", "markers": len(surplus), "reasons": []}
+    if not params.ploidy_check:
+        out["reasons"].append("off")
+        return out
+    if len(surplus) < params.ploidy_min_markers:
+        out["reasons"].append(f"{len(surplus)} duplicated markers, fewer than {params.ploidy_min_markers}")
+        return out
+    shares, gaps, ratios = [], [], []
+    tiara_n = tiara_euk = 0
+    seen_tiara = set()
+    for m, copies in surplus.items():
+        seqs, cids = [], []
+        for cid, start, end in copies:
+            call = by_id.get(cid)
+            if call is None:
+                continue
+            cids.append(cid)
+            if start is not None and end is not None:
+                s = _copy_seq(call.contig, start, end)
+                if len(s) >= _MIN_COPY_BP:
+                    seqs.append(s)
+        if len(seqs) >= 2:
+            shares.append(min(_kmer_share(seqs[0], s) for s in seqs[1:]))
+        ucids = sorted(set(cids))
+        gcs = [g for g in (_gc(by_id[c].contig.seq) for c in ucids if by_id[c].contig.seq) if g is not None]
+        if len(gcs) >= 2:
+            gaps.append(max(gcs) - min(gcs))
+        elif len(ucids) == 1:
+            gaps.append(0.0)
+        ds = [by_id[c].depth for c in ucids]
+        if ds and all(d is not None and d > 0 for d in ds):
+            ratios.append(max(ds) / min(ds))
+        for c in ucids:
+            t = by_id[c].tiara
+            if t is not None and c not in seen_tiara:
+                seen_tiara.add(c)
+                tiara_n += 1
+                tiara_euk += t.first == "eukarya"
+    med = lambda v: round(sorted(v)[len(v) // 2], 3) if v else None
+    out.update({"median_kmer_share": med(shares), "markers_with_sequence": len(shares),
+                "median_gc_gap": med(gaps), "markers_with_depth": len(ratios),
+                "depth_consistent": round(sum(r <= params.ploidy_max_depth_ratio for r in ratios) / len(ratios), 3)
+                if ratios else None,
+                "tiara_contigs": tiara_n,
+                "tiara_eukarya": round(tiara_euk / tiara_n, 3) if tiara_n else None,
+                "cross_taxon_markers": len(cross_markers)})
+    fail = out["reasons"]
+    if len(shares) < params.ploidy_min_markers:
+        fail.append("copy sequences unavailable")
+    elif out["median_kmer_share"] < params.ploidy_min_median_kmer_share:
+        fail.append(f"copies differ like two species (median 21-mer share {out['median_kmer_share']})")
+    if out["median_gc_gap"] is None or out["median_gc_gap"] > params.ploidy_max_median_gc_gap:
+        fail.append(f"copy contigs differ in GC (median gap {out['median_gc_gap']} points)")
+    if not ratios:
+        if params.ploidy_requires_depth:
+            fail.append("no contig depths")
+    elif out["depth_consistent"] < params.ploidy_min_depth_consistent:
+        fail.append(f"copies at different depths (only {out['depth_consistent']:.0%} within "
+                    f"{params.ploidy_max_depth_ratio}x)")
+    if tiara_n:
+        if out["tiara_eukarya"] < params.ploidy_min_tiara_eukarya:
+            fail.append(f"Tiara calls only {out['tiara_eukarya']:.0%} of copy contigs eukaryote")
+    elif params.ploidy_requires_tiara:
+        fail.append("no Tiara calls")
+    out["status"] = "fail" if fail else "pass"
+    return out
 
 
 def _one_locus(copies, by_id, params: Params) -> bool:
@@ -494,6 +603,16 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         flags.append("chimera warning: " + "; ".join(chim["reasons"]))
     if rel.get("flag"):
         flags.append(rel["flag"])
+    pc = comp.get("ploidy_check") or {}
+    if comp.get("duplication_ploidy_like"):
+        flags.append(f"possible_ploidy: {comp['duplication_ploidy_like']}% of markers duplicated with "
+                     f"allele-like copies (median 21-mer share {pc.get('median_kmer_share')}, "
+                     f"GC gap {pc.get('median_gc_gap')}, {pc.get('depth_consistent')} at equal depth"
+                     + (f", Tiara eukaryote {pc.get('tiara_eukarya')}" if pc.get('tiara_contigs') else ", no Tiara calls")
+                     + f"). Label only, grade unchanged: a merge of two close species looks the "
+                     f"same, so review before trusting this bin as one genome")
+    elif pc.get("status") == "fail" and (comp.get("duplication_effective") or 0) > params.mq_duplication:
+        flags.append("ploidy_check_failed: " + "; ".join(pc.get("reasons", [])))
 
     plastid_bp, mito_bp = bp(("plastid",)), bp(("mitochondrion",))
     lineage_algal = _lineage_is_algal(calls, params)

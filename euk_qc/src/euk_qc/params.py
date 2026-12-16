@@ -82,6 +82,25 @@ class Params:
     # second organism's copy, share almost none.
     collapse_identical_copies: bool = True
     identical_copy_kmer_share: float = 0.80
+    # Ploidy check. Diploid, hybrid and haplotype-split genomes carry two copies of
+    # most single-copy genes; finished references reach 10 to 65% "duplication"
+    # (Fistulifera 65%, Fragilariopsis 45%, Emiliania 27%, Galdieria partita 23%).
+    # A bin's remaining duplicated markers are tested as a group: copies alike in
+    # sequence, depth, contig GC and Tiara class. When all agree the bin is flagged
+    # possible_ploidy for review. LABEL ONLY: duplication and tier are unchanged,
+    # because a merge of two close species (Bathycoccus pair at 94% ANI on the mock,
+    # median share 0.43) passes as readily as real ploidy. Real genomes: median 21-mer
+    # share of copies 0.21 to 1.00; merged congeneric pairs below 90% ANI: 0.00 to
+    # 0.12 (research/papers/ceiling/duplication-rule/).
+    ploidy_check: bool = True
+    ploidy_min_markers: int = 10            # surplus duplicated markers needed to judge
+    ploidy_min_median_kmer_share: float = 0.18   # median 21-mer share between copies
+    ploidy_max_median_gc_gap: float = 1.5   # median GC gap (points) between copy contigs
+    ploidy_max_depth_ratio: float = 1.5     # max/min depth of a marker's copy contigs
+    ploidy_min_depth_consistent: float = 0.80    # share of markers within that ratio
+    ploidy_requires_depth: bool = True      # no contig depths: no ploidy call
+    ploidy_min_tiara_eukarya: float = 0.95  # of copy contigs Tiara labelled; none labelled: not judged
+    ploidy_requires_tiara: bool = False     # True: no Tiara calls means no ploidy call
     # flag a bin graded on a BUSCO set that does not fit its lineage (marker_set_mismatch)
     clade_marker_sets: dict = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_CLADE_MARKER_SETS.items()})
 

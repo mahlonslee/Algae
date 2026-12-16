@@ -39,6 +39,8 @@ SUMMARY_COLUMNS = [
     # relative completeness (added after the above): completeness on the bin's lineage kept list,
     # the list, its number of reference genomes, and whether the tier was set on it or on raw
     "relative_completeness", "relative_list", "relative_refs", "tier_basis",
+    # ploidy check (added after the above): duplicated markers labelled possible ploidy (label only)
+    "duplication_ploidy_like",
 ]
 
 
@@ -377,7 +379,7 @@ def write_summary(path: Path, rows) -> None:
                 **{k: s.get(k) for k in SUMMARY_COLUMNS},
                 **{k: m.get(k) for k in ("completeness", "duplication", "duplication_effective",
                                          "duplication_haplotig_like", "duplication_cross_taxon",
-                                         "duplication_identical_copies",
+                                         "duplication_identical_copies", "duplication_ploidy_like",
                                          "fragmented_pct", "strict_score", "markers_total")},
                 "completeness_before": mb.get("completeness"),
                 "duplication_before": mb.get("duplication"),

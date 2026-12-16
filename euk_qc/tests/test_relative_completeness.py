@@ -65,7 +65,8 @@ def test_calibrated_list_sets_the_tier(tmp_root, reds):
     assert row["completeness"] == "80.0"                  # the raw score stays in its column
     assert (row["relative_completeness"], row["relative_refs"], row["tier_basis"]) == ("100.0", "6", "relative")
     cols = list(row)
-    assert cols[-4:] == ["relative_completeness", "relative_list", "relative_refs", "tier_basis"]
+    i = cols.index("relative_completeness")
+    assert cols[i:i + 4] == ["relative_completeness", "relative_list", "relative_refs", "tier_basis"]
 
 
 def test_list_ids_match_a_table_without_the_taxid_suffix(tmp_root, reds):
