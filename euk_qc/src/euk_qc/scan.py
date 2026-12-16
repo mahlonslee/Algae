@@ -224,6 +224,9 @@ def read_emitted(path: Path) -> dict[int, str]:
 _AMINO = set("ACDEFGHIKLMNPQRSTVWYBJZOUX")
 
 
+HMMER_TARGET_LIMIT = 100_000    # pyhmmer: "sequence length over comparison pipeline limit"
+
+
 def _clean_protein(seq: str) -> str:
     seq = seq.upper().rstrip("*")
     return "".join(ch if ch in _AMINO else "X" for ch in seq)
@@ -242,7 +245,9 @@ def rescore(rows: list[dict], proteins: dict[int, str], lin: Lineage, threads: i
     kept, stats = [], {"confirmed": 0, "rejected": 0, "unchecked": 0, "unreadable": []}
     for marker, mrows in sorted(by_marker.items()):
         prof = lin.profiles.get(marker)
-        todo = [r for r in mrows if proteins.get(r["row"])]
+        # HMMER refuses targets over 100,000 residues; such a hit (a scanner region run long) keeps the
+        # scanner's call, like a hit with no emitted protein
+        todo = [r for r in mrows if proteins.get(r["row"]) and len(proteins[r["row"]]) < HMMER_TARGET_LIMIT]
         if prof is None or prof.cutoff is None or not todo:
             kept.extend(mrows)
             stats["unchecked"] += len(mrows)
@@ -253,7 +258,8 @@ def rescore(rows: list[dict], proteins: dict[int, str], lin: Lineage, threads: i
             stats["unchecked"] += len(mrows)
             stats["unreadable"].append(marker)
             continue
-        kept.extend(r for r in mrows if not proteins.get(r["row"]))
+        checked = {id(r) for r in todo}
+        kept.extend(r for r in mrows if id(r) not in checked)
         stats["unchecked"] += len(mrows) - len(todo)
         seqs = [_text_sequence(pyhmmer, str(r["row"]), _clean_protein(proteins[r["row"]])).digitize(alphabet)
                 for r in todo]

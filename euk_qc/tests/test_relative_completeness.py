@@ -151,10 +151,9 @@ def test_green_alga_is_unchanged(tmp_root):
 
 
 def test_packaged_lists():
-    lists = {(k.clade, k.grader): k for k in load_kept_lists()}
+    lists = {(k.clade, k.grader): k for k in load_kept_lists() if k.marker_set == "rhodophyta_odb12.2"}
     assert set(lists) == {(c, g) for c in ("Cyanidiophyceae", "Galdieriales", "Cyanidiales", "Bangiales")
                           for g in ("bm-scg-m4", "compleasm")}
-    assert all(k.marker_set == "rhodophyta_odb12.2" for k in lists.values())
     assert {c: len(k.refs) for (c, g), k in lists.items() if g == "compleasm"} == {
         "Cyanidiophyceae": 6, "Galdieriales": 4, "Cyanidiales": 2, "Bangiales": 3}
     assert {(c, g): len(k.markers) for (c, g), k in lists.items()} == {
@@ -175,6 +174,36 @@ def test_packaged_lists():
     assert (k.clade, k.grader, cal) == ("Bangiales", "bm-scg-m4", True)
     assert pick_kept_list(load_kept_lists(), "rhodophyta_odb12", {"Bangiales"}, 3, "compleasm") == (None, False)
     assert pick_kept_list(load_kept_lists(), "rhodophyta_odb12.2", {"Bangiales"}, 3, "") == (None, False)
+
+
+# Scanner lists for other groups (patch 0004): clade, set, references, genes
+OTHER_LISTS = {
+    ("Mamiellophyceae", "chlorophyta_odb12.2"): (6, 820),
+    ("Trebouxiophyceae", "chlorophyta_odb12.2"): (6, 750),
+    ("Trebouxiophyceae", "trebouxiophyceae_odb12.2"): (6, 1679),
+    ("Chlorellales", "trebouxiophyceae_odb12.2"): (3, 2044),
+    ("Bacillariophyta", "stramenopiles_odb12.2"): (6, 451),
+    ("Eustigmatophyceae", "stramenopiles_odb12.2"): (2, 601),
+    ("Pelagophyceae", "stramenopiles_odb12.2"): (2, 510),
+}
+
+
+def test_packaged_lists_for_other_groups():
+    other = {(k.clade, k.marker_set): k for k in load_kept_lists() if k.marker_set != "rhodophyta_odb12.2"}
+    assert {key: (len(k.refs), len(k.markers)) for key, k in other.items()} == OTHER_LISTS
+    assert all(k.grader == "bm-scg-m4" for k in other.values())     # compleasm reaches 95% here unaided
+    assert all(m.isdigit() for k in other.values() for m in k.markers)
+    p = Params()
+    k, cal = pick_kept_list(load_kept_lists(), "chlorophyta_odb12.2",
+                            {"Chlorophyta", "Mamiellophyceae"}, p.relative_min_refs, "bm-scg-m4")
+    assert (k.clade, cal) == ("Mamiellophyceae", True)
+    k, cal = pick_kept_list(load_kept_lists(), "trebouxiophyceae_odb12.2",
+                            {"Chlorophyta", "Trebouxiophyceae", "Chlorellales"}, p.relative_min_refs, "bm-scg-m4")
+    assert (k.clade, cal) == ("Chlorellales", True)                    # the deeper calibrated list
+    k, cal = pick_kept_list(load_kept_lists(), "stramenopiles_odb12.2",
+                            {"Stramenopiles", "Pelagophyceae"}, p.relative_min_refs, "bm-scg-m4")
+    assert (k.clade, cal) == ("Pelagophyceae", False)                  # two references: shown, not tiered
+    assert pick_kept_list(load_kept_lists(), "chlorophyta_odb12.2", {"Mamiellophyceae"}, 3, "compleasm") == (None, False)
 
 
 @pytest.mark.parametrize("first,grader", [

@@ -204,6 +204,23 @@ def test_rescoring_drops_hits_hmmer_does_not_confirm(env):
     assert "confirmed 10, rejected 1" in (out / "scan_markers.log").read_text()
 
 
+def test_rescoring_keeps_a_hit_too_long_for_hmmer(env):
+    """HMMER refuses targets over 100,000 residues. bm-scg can join exons across hundreds of kb
+    (seen on a Trebouxia genome: one 115,186-residue hit), which crashed the whole scan."""
+    names = [f"m{i}" for i in range(10)]
+    texts, cons = _real_hmms(names)
+    lin = make_lineage(env / "busco", "chlorophyta_odb12", names, cutoffs={m: 60.0 for m in names},
+                       hmm_text=texts)
+    plan = {MOTIFS[m]: {"marker": m, "protein": cons[m] + "*", "bits": 100} for m in names}
+    plan[MOTIFS["m4"]]["protein"] = "A" * 100_001
+    (env / "plan.json").write_text(json.dumps(plan))
+    out = env / "markers"
+    assert main(["scan-markers", "--bins", str(env / "bins"), "--out", str(out), "--lineage", str(lin),
+                 "--rescore", "on"]) == 0
+    assert "m4" in {h.marker for h in read_busco_table(out / "bin1.tsv").hits}   # the scanner's call stands
+    assert "left unchecked" in (out / "scan_markers.log").read_text()
+
+
 def test_scanner_without_emit_aa(env, monkeypatch):
     pytest.importorskip("pyhmmer")
     monkeypatch.setenv("FAKE_SCG_NO_EMIT", "1")
