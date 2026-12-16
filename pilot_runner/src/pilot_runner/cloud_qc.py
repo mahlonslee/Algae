@@ -1,0 +1,213 @@
+"""Cloud side of [qc] remote: run one QC request package and write the result package.
+
+Standard library only, so it runs from a bare checkout in a Claude cloud session:
+
+    python -m pilot_runner.cloud_qc --request <job>.qcreq.tar.gz --inbox <dir> --work <dir> \\
+        --diamond diamond --diamond-db algae_ref.dmnd --taxdump taxdump/ \\
+        --organelle-subjects organelle_subjects.tsv --busco-dir busco/ --tool-dir <bin> --threads 4
+
+It runs the steps the PC's stage_qc runs, in the same order and with the same arguments
+(DIAMOND with the PC's own flags from the request, euk_qc scan-markers on the same lineage
+sets, scan-rrna, euk_qc run, euk_qc organelles), using the host screen, contig depths and
+rRNA links the PC made. It refuses to run if a database copy differs in size from the PC's,
+unless --ignore-fingerprints. Writes <job>.qcres.tar.gz, then <job>.qcres.json last.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+RESULT_MEMBERS = ("diamond.tsv", "markers.out", "rrna.out", "euk_qc", "organelles", "cloud_qc.log",
+                  "host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out")
+REQUEST_MEMBERS = ("bins", "organelle_candidates", "host_screen.tsv", "host_screen.bins.tsv",
+                   "contig_depth.tsv", "rrna_links.out", "extra", "job.json")
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _fingerprint(path: Path) -> dict:
+    if path.is_dir():
+        return {f.name: f.stat().st_size for f in sorted(path.iterdir()) if f.is_file()}
+    if path.is_file():
+        return {path.name: path.stat().st_size}
+    return {}
+
+
+def _extract(request: Path, work: Path) -> dict:
+    with tarfile.open(request, "r:gz") as tar:
+        members = [m for m in tar.getmembers()
+                   if m.name.split("/", 1)[0] in REQUEST_MEMBERS and not m.name.startswith("/")
+                   and ".." not in Path(m.name).parts and (m.isfile() or m.isdir())]
+        tar.extractall(work, members=members, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    return json.loads((work / "job.json").read_text(encoding="utf-8"))
+
+
+class Failed(Exception):
+    pass
+
+
+def run(args) -> dict:
+    work = Path(args.work)
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    logf = open(work / "cloud_qc.log", "w", encoding="utf-8")
+
+    def call(cmd: list[str], what: str) -> None:
+        logf.write("$ " + " ".join(cmd) + "\n")
+        logf.flush()
+        t0 = time.monotonic()
+        res = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=work)
+        logf.write(f"[exit {res.returncode} after {time.monotonic() - t0:.1f}s]\n\n")
+        logf.flush()
+        if res.returncode != 0:
+            raise Failed(f"{what} exited with code {res.returncode}")
+
+    spec = _extract(Path(args.request), work)
+    if spec.get("package_version") != 1:
+        raise Failed(f"unknown request package version {spec.get('package_version')}")
+    local = {"diamond_db": Path(args.diamond_db), "taxdump": Path(args.taxdump or ""),
+             "organelle_subjects": Path(args.organelle_subjects or ""), "lineages": Path(args.lineages or "")}
+    for key, want in spec["fingerprints"].items():
+        have = _fingerprint(local[key]) if str(local[key]) not in ("", ".") else {}
+        # names may differ between the PC and here; sizes may not
+        if sorted(want.values()) != sorted(have.values()) and not args.ignore_fingerprints:
+            raise Failed(f"{key}: this copy ({have}) is not the PC's ({want})")
+    py = args.python or sys.executable
+    bins_dir, org_dir = work / "bins", work / "organelle_candidates"
+    candidates, organelle_files = spec["candidates"], spec["organelle_files"]
+
+    query = work / "candidates.fa"
+    with open(query, "wb") as dst:
+        for folder, names in ((bins_dir, candidates), (org_dir, organelle_files)):
+            for name in names:
+                opener = gzip.open if name.endswith(".gz") else open
+                with opener(folder / name, "rb") as fh:
+                    shutil.copyfileobj(fh, dst)
+                dst.write(b"\n")
+
+    dtsv = work / "diamond.tsv"
+    vals = {"query": str(query), "diamond_db": str(local["diamond_db"]), "out": str(dtsv),
+            "threads": str(args.threads)}
+    call([args.diamond] + [a.format(**vals) for a in spec["diamond_args"]] + list(args.diamond_extra),
+         "DIAMOND")
+    evidence = ["--diamond", str(dtsv)]
+    extra = work / "extra"
+    for key, flag in (("taxdump", "--taxdump"), ("lineages", "--lineages"),
+                      ("organelle_subjects", "--organelle-subjects")):
+        if key in spec["evidence"]:
+            evidence += [flag, str(local[key])]
+    if "euk_qc_config" in spec["extra_files"]:
+        evidence += ["--config", str(extra / spec["extra_files"]["euk_qc_config"])]
+    if spec["hosts"]:
+        evidence += ["--host-screen", str(work / "host_screen.tsv"),
+                     "--host-kmer-min-containment", str(spec["host_min_containment"]),
+                     "--host-kmer-min-hits", str(spec["host_min_hits"])]
+    if spec["has_depth"]:
+        evidence += ["--depth", str(work / "contig_depth.tsv")]
+
+    qc_out = work / "euk_qc"
+    if candidates:
+        qargs = list(evidence)
+        if spec["markers_lineages"]:
+            dst = work / "markers.out"
+            call([py, "-m", "euk_qc", "scan-markers", "--bins", str(bins_dir), "--out", str(dst),
+                  "--threads", str(args.threads), "--lineage"]
+                 + [str(Path(args.busco_dir) / n) for n in spec["markers_lineages"]], "markers")
+            qargs += ["--markers", str(dst)]
+        if spec["rrna"]:
+            dst = work / "rrna.out"
+            call([py, "-m", "euk_qc", "scan-rrna", "--bins", str(bins_dir), "--out", str(dst),
+                  "--threads", str(args.threads), "--tool-dir", args.tool_dir], "rrna")
+            qargs += ["--rrna", str(dst)]
+        if spec["has_rrna_links"]:
+            qargs += ["--rrna-links", str(work / "rrna_links.out")]
+        if spec["markers_lineages"]:
+            fmt = spec["markers_format"]
+            if fmt == "generic" and (work / "markers.out" / "lineages.tsv").is_file():
+                fmt = "busco"
+            qargs += ["--markers-format", fmt]
+            if "marker_list" in spec["extra_files"]:
+                qargs += ["--marker-list", str(extra / spec["extra_files"]["marker_list"])]
+        qargs += spec["extra_args"]
+        call([py, "-m", "euk_qc", "run", "--bins", str(bins_dir), "--out", str(qc_out)] + qargs, "euk_qc")
+    if organelle_files:
+        cmd = [py, "-m", "euk_qc", "organelles", "--seqs", str(org_dir), "--out", str(work / "organelles"),
+               "--circular-glob", spec["circular_glob"]] + evidence
+        if (qc_out / "summary.tsv").is_file():
+            cmd += ["--bins-summary", str(qc_out / "summary.tsv")]
+        call(cmd, "euk_qc organelles")
+    shutil.rmtree(work / "markers.out" / "work", ignore_errors=True)
+    logf.close()
+    return spec
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--request", required=True)
+    ap.add_argument("--inbox", required=True, help="where to write <job>.qcres.tar.gz and .json")
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--diamond", default="diamond")
+    ap.add_argument("--diamond-db", required=True)
+    ap.add_argument("--diamond-extra", nargs="*", default=[], help="added DIAMOND flags, e.g. -b 1")
+    ap.add_argument("--taxdump", default="")
+    ap.add_argument("--organelle-subjects", default="")
+    ap.add_argument("--lineages", default="")
+    ap.add_argument("--busco-dir", default="")
+    ap.add_argument("--tool-dir", default="")
+    ap.add_argument("--python", default="")
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--ignore-fingerprints", action="store_true")
+    args = ap.parse_args(argv)
+    req = Path(args.request)
+    job = req.name.split(".qcreq")[0]
+    inbox = Path(args.inbox)
+    inbox.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    info = {"job": job, "machine": f"{platform.node()} {os.cpu_count()} cpu", "threads": args.threads,
+            "diamond_extra": args.diamond_extra, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    try:
+        spec = run(args)
+        info.update(status="ok", request_id=spec["request_id"])
+    except (Failed, OSError, ValueError, KeyError, tarfile.TarError) as exc:
+        info.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+        try:
+            info["request_id"] = json.loads((Path(args.work) / "job.json").read_text())["request_id"]
+        except (OSError, ValueError, KeyError):
+            pass
+    info["seconds"] = round(time.monotonic() - t0)
+    work = Path(args.work)
+    tmp = inbox / f"{job}.qcres.tar.gz.tmp"
+    with tarfile.open(tmp, "w:gz") as tar:
+        for name in RESULT_MEMBERS:
+            if (work / name).exists():
+                tar.add(work / name, arcname=name)
+    os.replace(tmp, inbox / f"{job}.qcres.tar.gz")
+    info["sha256"] = _sha256(inbox / f"{job}.qcres.tar.gz")
+    out = inbox / f"{job}.qcres.json"
+    out.with_name(out.name + ".tmp").write_text(json.dumps(info, indent=1), encoding="utf-8")
+    os.replace(out.with_name(out.name + ".tmp"), out)
+    print(json.dumps(info))
+    return 0 if info["status"] == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

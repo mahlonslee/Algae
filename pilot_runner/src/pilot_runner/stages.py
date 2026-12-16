@@ -534,10 +534,8 @@ def contig_depths(paths_tsv: Path, dst: Path) -> int:
     return n
 
 
-def stage_qc(ctx: Context, out: Path) -> dict:
-    """The eukaryote check of the nuclear-sized bins (euk_qc run), then the organelle track
-    (euk_qc organelles): closed circles and the bins too small for the check are typed as
-    plastid or mitochondrion and paired with a nuclear bin."""
+def _qc_candidates(ctx: Context, out: Path) -> tuple[Path, list[str], Path, list[str]]:
+    """Copy the nuclear-sized bins to out/bins and the organelle candidates to out/organelle_candidates."""
     cfg = ctx.cfg
     q = cfg.raw["qc"]
     kept = ctx.stage_dir("bin") / "kept_bins"
@@ -557,14 +555,67 @@ def stage_qc(ctx: Context, out: Path) -> dict:
             org_dir.mkdir(exist_ok=True)
             shutil.copy2(p, org_dir / p.name)
             organelle_files.append(p.name)
-    result = {"candidates": len(candidates), "tiers": {}, "pass": []}
-    if organelle_files:
-        result["organelle_candidates"] = len(organelle_files)
-    if not candidates:
-        log.info("%s: no bins of %.1f Mb or more; nothing for the eukaryote check", ctx.job.name, q["min_bin_mb"])
-        if not organelle_files:
-            return result
+    return bins_dir, candidates, org_dir, organelle_files
 
+
+def _qc_host_screen(ctx: Context, out: Path, bins_dir: Path, candidates: list[str],
+                    org_dir: Path, organelle_files: list[str], result: dict) -> list[str]:
+    """host_filter screen of the candidates; returns the euk_qc arguments that pass it on."""
+    cfg = ctx.cfg
+    hosts = host_names(cfg, ctx.job)
+    if not hosts:
+        return []
+    h = cfg.raw["host"]
+    screen = out / "host_screen.tsv"
+    dirs = [str(d) for d, names in ((bins_dir, candidates), (org_dir, organelle_files)) if names]
+    cmd = ([cfg.tool("python"), "-m", "host_filter", "screen", "--contigs"] + dirs +
+           ["--sketch"] + [str(h["sketches"][n]) for n in hosts]
+           + ["--out", str(screen), "--threads", str(ctx.threads),
+              "--min-containment", str(h["min_containment"]), "--min-hits", str(h["min_hits"])])
+    res = ctx.run("qc", cmd)
+    ctx.check("qc", res, "host_filter")
+    _host_facts(screen, organelle_files, hosts, result)
+    return _host_args(cfg, screen)
+
+
+def _host_args(cfg: Config, screen: Path) -> list[str]:
+    h = cfg.raw["host"]
+    return ["--host-screen", str(screen), "--host-kmer-min-containment", str(h["min_containment"]),
+            "--host-kmer-min-hits", str(h["min_hits"])]
+
+
+def _host_facts(screen: Path, organelle_files: list[str], hosts: list[str], result: dict) -> None:
+    result["host_genomes"] = hosts
+    org_names = {bin_name(Path(n)) for n in organelle_files}
+    host_rows = [r for r in read_tsv(screen) if r.get("call") == "host"
+                 and r.get("bin") not in org_names]
+    result["host_contigs"] = len(host_rows)
+    result["host_mb"] = round(sum(int(r.get("length") or 0) for r in host_rows) / 1e6, 2)
+
+
+def _qc_rrna_links(ctx: Context, out: Path, query: Path, bins_dir: Path) -> Path | None:
+    """euk_qc link-rrna, which needs the assembly graph in scratch. The folder, or None."""
+    cfg = ctx.cfg
+    if not cfg.has_command("rrna_links"):
+        return None
+    graph = ctx.stage_dir("assemble")
+    if not (graph / "unitig_graph.gfa").is_file():
+        # a job redone from the archive has no graph (keep_graph = false)
+        log.warning("%s: no assembly graph in scratch; rRNA arrays outside the bins "
+                    "are not looked for", ctx.job.name)
+        return None
+    dst = out / "rrna_links.out"
+    res = ctx.run("qc", cfg.command("rrna_links", query=query, out=dst, threads=ctx.threads,
+                                    bins_dir=bins_dir, out_dir=out, graph=graph,
+                                    solver_dir=ctx.stage_dir("bin")))
+    ctx.check("qc", res, "rrna_links")
+    if not dst.exists():
+        raise StageError(f"commands.rrna_links must write its result to {{out}} ({dst})")
+    return dst
+
+
+def _write_query(out: Path, bins_dir: Path, candidates: list[str], org_dir: Path,
+                 organelle_files: list[str]) -> Path:
     # One query for DIAMOND and Tiara: the nuclear candidates and the organelle candidates.
     # euk_qc reads only the hits of the contigs it is given, so each run sees its own.
     query = out / "candidates.fa"
@@ -576,28 +627,45 @@ def stage_qc(ctx: Context, out: Path) -> dict:
                 with opener(src, "rb") as fh:
                     shutil.copyfileobj(fh, dst)
                 dst.write(b"\n")
+    return query
 
-    args = []
-    hosts = host_names(cfg, ctx.job)
-    if hosts:
-        h = cfg.raw["host"]
-        screen = out / "host_screen.tsv"
-        dirs = [str(d) for d, names in ((bins_dir, candidates), (org_dir, organelle_files)) if names]
-        cmd = ([cfg.tool("python"), "-m", "host_filter", "screen", "--contigs"] + dirs +
-               ["--sketch"] + [str(h["sketches"][n]) for n in hosts]
-               + ["--out", str(screen), "--threads", str(ctx.threads),
-                  "--min-containment", str(h["min_containment"]), "--min-hits", str(h["min_hits"])])
-        res = ctx.run("qc", cmd)
-        ctx.check("qc", res, "host_filter")
-        args += ["--host-screen", str(screen),
-                 "--host-kmer-min-containment", str(h["min_containment"]),
-                 "--host-kmer-min-hits", str(h["min_hits"])]
-        result["host_genomes"] = hosts
-        org_names = {bin_name(Path(n)) for n in organelle_files}
-        host_rows = [r for r in read_tsv(screen) if r.get("call") == "host"
-                     and r.get("bin") not in org_names]
-        result["host_contigs"] = len(host_rows)
-        result["host_mb"] = round(sum(int(r.get("length") or 0) for r in host_rows) / 1e6, 2)
+
+def _markers_format(ctx: Context, out: Path) -> str:
+    fmt = ctx.cfg.raw["qc"]["markers_format"]
+    if fmt == "generic" and (out / "markers.out" / "lineages.tsv").is_file():
+        # euk_qc scan-markers writes BUSCO-style tables; read as generic they would
+        # silently score nothing (an older pilot.toml may still say generic).
+        log.warning("%s: [qc] markers_format is 'generic' but the markers command is euk_qc "
+                    "scan-markers; reading its tables as 'busco'", ctx.job.name)
+        fmt = "busco"
+    return fmt
+
+
+def stage_qc(ctx: Context, out: Path) -> dict:
+    """The eukaryote check of the nuclear-sized bins (euk_qc run), then the organelle track
+    (euk_qc organelles): closed circles and the bins too small for the check are typed as
+    plastid or mitochondrion and paired with a nuclear bin.
+
+    With [qc] remote = true the PC does only the cheap steps that need its own files (host
+    screen, rRNA links through the assembly graph, contig depths), writes a request package to
+    [qc] remote_outbox and raises RemoteWait; a cloud session runs DIAMOND, the markers, the
+    rRNA scan and both euk_qc runs, and its result package in [qc] remote_inbox is taken in
+    the next time this step runs (remote_qc.py)."""
+    cfg = ctx.cfg
+    q = cfg.raw["qc"]
+    bins_dir, candidates, org_dir, organelle_files = _qc_candidates(ctx, out)
+    result = {"candidates": len(candidates), "tiers": {}, "pass": []}
+    if organelle_files:
+        result["organelle_candidates"] = len(organelle_files)
+    if not candidates:
+        log.info("%s: no bins of %.1f Mb or more; nothing for the eukaryote check", ctx.job.name, q["min_bin_mb"])
+        if not organelle_files:
+            return result
+    if q["remote"]:
+        return _stage_qc_remote(ctx, out, bins_dir, candidates, org_dir, organelle_files, result)
+
+    query = _write_query(out, bins_dir, candidates, org_dir, organelle_files)
+    args = _qc_host_screen(ctx, out, bins_dir, candidates, org_dir, organelle_files, result)
     evidence = []                       # what both euk_qc runs read
     if q["diamond_db"]:
         dtsv = out / "diamond.tsv"
@@ -632,12 +700,13 @@ def stage_qc(ctx: Context, out: Path) -> dict:
         args = list(evidence)
         graph = ctx.stage_dir("assemble")
         for name, flag in (("markers", "--markers"), ("rrna", "--rrna"), ("rrna_links", "--rrna-links")):
-            if cfg.has_command(name):
-                if name == "rrna_links" and not (graph / "unitig_graph.gfa").is_file():
-                    # a job redone from the archive has no graph (keep_graph = false)
-                    log.warning("%s: no assembly graph in scratch; rRNA arrays outside the bins "
-                                "are not looked for", ctx.job.name)
+            if not cfg.has_command(name):
+                continue
+            if name == "rrna_links":
+                dst = _qc_rrna_links(ctx, out, query, bins_dir)
+                if dst is None:
                     continue
+            else:
                 dst = out / f"{name}.out"
                 res = ctx.run("qc", cfg.command(name, query=query, out=dst, threads=ctx.threads,
                                                 bins_dir=bins_dir, out_dir=out, graph=graph,
@@ -645,28 +714,15 @@ def stage_qc(ctx: Context, out: Path) -> dict:
                 ctx.check("qc", res, name)
                 if not dst.exists():
                     raise StageError(f"commands.{name} must write its result to {{out}} ({dst})")
-                args += [flag, str(dst)]
+            args += [flag, str(dst)]
         if cfg.has_command("markers"):
-            fmt = q["markers_format"]
-            if fmt == "generic" and (out / "markers.out" / "lineages.tsv").is_file():
-                # euk_qc scan-markers writes BUSCO-style tables; read as generic they would
-                # silently score nothing (an older pilot.toml may still say generic).
-                log.warning("%s: [qc] markers_format is 'generic' but the markers command is euk_qc "
-                            "scan-markers; reading its tables as 'busco'", ctx.job.name)
-                fmt = "busco"
-            args += ["--markers-format", fmt]
+            args += ["--markers-format", _markers_format(ctx, out)]
             if q["marker_list"]:
                 args += ["--marker-list", q["marker_list"]]
         args += [str(a) for a in q["extra_args"]]
         cmd = [cfg.tool("python"), "-m", "euk_qc", "run", "--bins", str(bins_dir), "--out", str(qc_out)] + args
         res = ctx.run("qc", cmd)
         ctx.check("qc", res, "euk_qc")
-        rows = read_tsv(qc_out / "summary.tsv")
-        tiers: dict[str, int] = {}
-        for row in rows:
-            tiers[row.get("tier", "?")] = tiers.get(row.get("tier", "?"), 0) + 1
-        passing = [row["bin"] for row in rows if row.get("tier") in q["place_tiers"]]
-        result.update(tiers=tiers, **{"pass": passing})
 
     if organelle_files:
         org_out = out / "organelles"
@@ -676,15 +732,59 @@ def stage_qc(ctx: Context, out: Path) -> dict:
             cmd += ["--bins-summary", str(qc_out / "summary.tsv")]
         res = ctx.run("qc", cmd)
         ctx.check("qc", res, "euk_qc organelles")
-        org_rows = read_tsv(org_out / "organelles.tsv")
+    query.unlink()  # a copy of the bins; no need to keep it
+    return _qc_tally(cfg, out, candidates, organelle_files, result)
+
+
+def _qc_tally(cfg: Config, out: Path, candidates: list[str], organelle_files: list[str], result: dict) -> dict:
+    """The step's facts from euk_qc's summary.tsv and organelles.tsv."""
+    q = cfg.raw["qc"]
+    if candidates:
+        rows = read_tsv(out / "euk_qc" / "summary.tsv")
+        tiers: dict[str, int] = {}
+        for row in rows:
+            tiers[row.get("tier", "?")] = tiers.get(row.get("tier", "?"), 0) + 1
+        passing = [row["bin"] for row in rows if row.get("tier") in q["place_tiers"]]
+        result.update(tiers=tiers, **{"pass": passing})
+    if organelle_files:
+        org_rows = read_tsv(out / "organelles" / "organelles.tsv")
         counts: dict[str, int] = {}
         for r in org_rows:
             if r.get("category") in ORGANELLE_TYPES:
                 counts[r["category"]] = counts.get(r["category"], 0) + 1
         result["organelles"] = counts
         result["organelles_paired"] = sum(1 for r in org_rows if r.get("paired_bin"))
-    query.unlink()  # a copy of the bins; no need to keep it
     return result
+
+
+def _stage_qc_remote(ctx: Context, out: Path, bins_dir: Path, candidates: list[str], org_dir: Path,
+                     organelle_files: list[str], result: dict) -> dict:
+    from . import remote_qc
+    cfg = ctx.cfg
+    hosts = host_names(cfg, ctx.job)
+    got = remote_qc.take_result(cfg, ctx.job.name, out)
+    if got is not None:
+        if hosts:
+            _host_facts(out / "host_screen.tsv", organelle_files, hosts, result)
+        result["remote"] = got
+        log.info("%s: cloud QC result %s taken in", ctx.job.name, got["request_id"])
+        return _qc_tally(cfg, out, candidates, organelle_files, result)
+    if remote_qc.request_pending(cfg, ctx.job.name):
+        raise remote_qc.RemoteWait(f"waiting for the cloud QC result of request "
+                                   f"{remote_qc.request_pending(cfg, ctx.job.name)}")
+    # The PC's part: the steps that need its own files.
+    query = _write_query(out, bins_dir, candidates, org_dir, organelle_files)
+    _qc_host_screen(ctx, out, bins_dir, candidates, org_dir, organelle_files, result)
+    has_depth = bool(contig_depths(ctx.stage_dir("bin") / "contigs.paths.tsv", out / "contig_depth.tsv"))
+    if not has_depth:
+        log.warning("%s: no contig depths from the solver (contigs.paths.tsv); organelles can only be "
+                    "paired by lineage", ctx.job.name)
+    links = _qc_rrna_links(ctx, out, query, bins_dir) if candidates else None
+    query.unlink()
+    rid = remote_qc.write_request(cfg, ctx.job.name, out, candidates=candidates,
+                                  organelle_files=organelle_files, hosts=hosts,
+                                  has_depth=has_depth, has_rrna_links=links is not None)
+    raise remote_qc.RemoteWait(f"cloud QC request {rid} written to {cfg.raw['qc']['remote_outbox']}")
 
 
 ORGANELLE_TYPES = ("plastid", "mitochondrion", "organelle_untyped")

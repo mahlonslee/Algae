@@ -1,0 +1,229 @@
+"""The eukaryote check run by a Claude cloud session instead of on this PC ([qc] remote = true).
+
+The PC's QC step does the cheap parts that need its own files (host screen, rRNA links through
+the assembly graph, contig depths) and writes a request package:
+
+    <remote_outbox>/<job>.qcreq.tar.gz   bins/, organelle_candidates/, host_screen*.tsv,
+                                          contig_depth.tsv, rrna_links.out/, extra/, job.json
+    <remote_outbox>/<job>.qcreq.json     job.json again, written last: the request is complete
+
+A cloud session runs DIAMOND, the marker scan, the rRNA scan and both euk_qc runs with the
+same commands (research/cloud-qc/kit/cloud_qc.py) and returns
+
+    <remote_inbox>/<job>.qcres.tar.gz    diamond.tsv, markers.out/, rrna.out/, euk_qc/,
+                                          organelles/, cloud_qc.log, plus the PC's own files
+    <remote_inbox>/<job>.qcres.json      request_id, sha256 of the tar, tool versions; last
+
+The next time the QC step runs it checks the result against the current request (same id,
+same sha256), unpacks it and finishes the step as if it had run here. Taken packages move
+to <remote_outbox>/taken/. Delete a job's request to make the step ask again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import tarfile
+import time
+from pathlib import Path
+
+from .config import Config
+from .stages import StageError, log
+
+PACKAGE_VERSION = 1
+# what the cloud returns; anything else in a result package is ignored
+RESULT_MEMBERS = ("diamond.tsv", "markers.out", "rrna.out", "euk_qc", "organelles", "cloud_qc.log",
+                  "host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out")
+# the PC's own files that the cloud needs and hands back unchanged
+REQUEST_FILES = ("host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out")
+
+
+class RemoteWait(Exception):
+    """The QC step is waiting for a cloud result. Not a failure: the job resumes when it arrives."""
+
+
+def _dirs(cfg: Config) -> tuple[Path, Path]:
+    q = cfg.raw["qc"]
+    return Path(q["remote_outbox"]), Path(q["remote_inbox"])
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _fingerprint(path: str) -> dict:
+    """Size of a database file, or of each file in a database folder: the cloud's copy must match."""
+    if not path:
+        return {}
+    p = Path(path)
+    if p.is_dir():
+        return {f.name: f.stat().st_size for f in sorted(p.iterdir()) if f.is_file()}
+    if p.is_file():
+        return {p.name: p.stat().st_size}
+    return {}
+
+
+def _lineage_names(cmd: list[str]) -> list[str]:
+    """Folder names of the --lineage sets in a euk_qc scan-markers command."""
+    names, on = [], False
+    for a in cmd:
+        if a == "--lineage":
+            on = True
+            continue
+        if on and a.startswith("--"):
+            on = False
+        if on:
+            names.append(Path(a.replace("\\", "/")).name)
+    return names
+
+
+def check_supported(cfg: Config) -> None:
+    """The commands a remote run can reproduce in the cloud; raises StageError otherwise."""
+    c = cfg.raw["commands"]
+    if c.get("tiara"):
+        raise StageError("[qc] remote: commands.tiara is set, and the cloud kit has no Tiara; "
+                         "turn one of them off")
+    if c.get("markers") and "scan-markers" not in c["markers"]:
+        raise StageError("[qc] remote: commands.markers must be euk_qc scan-markers")
+    if c.get("rrna") and "scan-rrna" not in c["rrna"]:
+        raise StageError("[qc] remote: commands.rrna must be euk_qc scan-rrna")
+    if not cfg.raw["qc"]["diamond_db"]:
+        raise StageError("[qc] remote: [qc] diamond_db must be set (the cloud keeps a copy of it)")
+
+
+def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str], organelle_files: list[str],
+                  hosts: list[str], has_depth: bool, has_rrna_links: bool) -> str:
+    """Pack the request for one job; returns its id. Written atomically: json last."""
+    check_supported(cfg)
+    q, c = cfg.raw["qc"], cfg.raw["commands"]
+    outbox, _ = _dirs(cfg)
+    outbox.mkdir(parents=True, exist_ok=True)
+    extra = {}
+    for key in ("euk_qc_config", "marker_list"):
+        if q[key]:
+            if not Path(q[key]).is_file():
+                raise StageError(f"[qc] {key} {q[key]} is not a file")
+            extra[key] = Path(q[key]).name
+    spec = {
+        "package_version": PACKAGE_VERSION,
+        "job": job,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "nonce": time.time_ns(),              # two requests for one job never share an id
+        "candidates": candidates,
+        "organelle_files": organelle_files,
+        "hosts": hosts,
+        "host_min_containment": cfg.raw["host"]["min_containment"],
+        "host_min_hits": cfg.raw["host"]["min_hits"],
+        "has_depth": has_depth,
+        "has_rrna_links": has_rrna_links,
+        "diamond_args": c["diamond"][1:],     # the cloud supplies its own DIAMOND program
+        "markers_lineages": _lineage_names(c["markers"]) if c.get("markers") else [],
+        "rrna": bool(c.get("rrna")),
+        "markers_format": q["markers_format"],
+        "extra_args": [str(a) for a in q["extra_args"]],
+        "extra_files": extra,
+        "evidence": [k for k in ("taxdump", "lineages", "organelle_subjects") if q[k]],
+        "circular_glob": cfg.raw["place"]["circular_glob"],
+        "fingerprints": {k: _fingerprint(q[k]) for k in ("diamond_db", "taxdump", "lineages",
+                                                          "organelle_subjects") if q[k]},
+    }
+    body = json.dumps(spec, sort_keys=True)
+    spec["request_id"] = f"{job}-{hashlib.sha256(body.encode()).hexdigest()[:12]}"
+    tmp = outbox / f"{job}.qcreq.tar.gz.tmp"
+    with tarfile.open(tmp, "w:gz") as tar:
+        tar.add(qc_dir / "bins", arcname="bins")
+        if organelle_files:
+            tar.add(qc_dir / "organelle_candidates", arcname="organelle_candidates")
+        for name in REQUEST_FILES:
+            if (qc_dir / name).exists():
+                tar.add(qc_dir / name, arcname=name)
+        for key, name in extra.items():
+            tar.add(q[key], arcname=f"extra/{name}")
+        data = json.dumps(spec, indent=1).encode()
+        info = tarfile.TarInfo("job.json")
+        info.size, info.mtime = len(data), int(time.time())
+        tar.addfile(info, io.BytesIO(data))
+    os.replace(tmp, outbox / f"{job}.qcreq.tar.gz")
+    spec["sha256"] = _sha256(outbox / f"{job}.qcreq.tar.gz")
+    _write_json(outbox / f"{job}.qcreq.json", spec)
+    log.info("%s: cloud QC request %s written (%.1f MB)", job, spec["request_id"],
+             (outbox / f"{job}.qcreq.tar.gz").stat().st_size / 1e6)
+    return spec["request_id"]
+
+
+def _write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def request_pending(cfg: Config, job: str) -> str:
+    """The id of this job's open request, or '' if there is none."""
+    outbox, _ = _dirs(cfg)
+    req = _read_json(outbox / f"{job}.qcreq.json")
+    return req.get("request_id", "") if req else ""
+
+
+def result_ready(cfg: Config, job: str) -> bool:
+    """True if a complete result for the job's open request is in the inbox (cheap: no hashing)."""
+    outbox, inbox = _dirs(cfg)
+    req, res = _read_json(outbox / f"{job}.qcreq.json"), _read_json(inbox / f"{job}.qcres.json")
+    return bool(req and res and res.get("request_id") == req.get("request_id")
+                and (inbox / f"{job}.qcres.tar.gz").is_file())
+
+
+def take_result(cfg: Config, job: str, qc_dir: Path) -> dict | None:
+    """Unpack a matching result into qc_dir and file both packages under outbox/taken.
+
+    None if there is no result for the open request. Raises StageError for a damaged one."""
+    if not result_ready(cfg, job):
+        return None
+    outbox, inbox = _dirs(cfg)
+    req = _read_json(outbox / f"{job}.qcreq.json")
+    res = _read_json(inbox / f"{job}.qcres.json")
+    tar_path = inbox / f"{job}.qcres.tar.gz"
+    if res.get("sha256") != _sha256(tar_path):
+        raise StageError(f"cloud QC result for {job} does not match its sha256; copy it again")
+    if res.get("status", "ok") != "ok":
+        _file_taken(outbox, inbox, job, req["request_id"])   # a retry sends a new request
+        raise StageError(f"cloud QC failed for {job}: {res.get('error', 'no reason given')}")
+    with tarfile.open(tar_path, "r:gz") as tar:
+        members = []
+        for m in tar.getmembers():
+            top = m.name.split("/", 1)[0]
+            if top not in RESULT_MEMBERS or m.name.startswith("/") or ".." in Path(m.name).parts \
+                    or not (m.isfile() or m.isdir()):
+                continue
+            members.append(m)
+        tar.extractall(qc_dir, members=members, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    for need in (["euk_qc/summary.tsv"] if req["candidates"] else []) + \
+                (["organelles/organelles.tsv"] if req["organelle_files"] else []):
+        if not (qc_dir / need).is_file():
+            raise StageError(f"cloud QC result for {job} has no {need}")
+    rid = req["request_id"]
+    _file_taken(outbox, inbox, job, rid)
+    return {"request_id": rid, "cloud_seconds": res.get("seconds"), "cloud": res.get("machine", "")}
+
+
+def _file_taken(outbox: Path, inbox: Path, job: str, rid: str) -> None:
+    """Move a job's request and result packages to outbox/taken/<request id>.*"""
+    taken = outbox / "taken"
+    taken.mkdir(exist_ok=True)
+    for src in (outbox / f"{job}.qcreq.tar.gz", outbox / f"{job}.qcreq.json",
+                inbox / f"{job}.qcres.json", inbox / f"{job}.qcres.tar.gz"):
+        if src.exists():
+            shutil.move(str(src), str(taken / f"{rid}.{src.name.split('.', 1)[1]}"))

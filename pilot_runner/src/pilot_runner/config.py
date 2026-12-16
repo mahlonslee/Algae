@@ -121,6 +121,15 @@ DEFAULTS: dict = {
         "euk_qc_config": "",
         "extra_args": [],
         "place_tiers": ["HQ", "MQ", "LQ", "unscored"],
+        # Cloud QC (remote_qc.py): the PC writes a request package to remote_outbox and moves on
+        # to the next job; a Claude cloud session runs DIAMOND, the markers and euk_qc and puts
+        # the result in remote_inbox; the job then finishes. remote_wait_minutes: after the last
+        # job, how long to keep checking the inbox for results still out (0 = exit; a later run
+        # takes them in).
+        "remote": False,
+        "remote_outbox": "",
+        "remote_inbox": "",
+        "remote_wait_minutes": 0,
     },
     "host": {
         # Host reference genomes, sketched with `python -m host_filter build`. Bins are screened
@@ -334,6 +343,13 @@ def validate(cfg: Config) -> None:
     for name in ("prefetch", "fasterq_dump", "probe", "stream", "assemble", "bin"):
         if not cfg.raw["commands"].get(name):
             raise ConfigError(f"commands.{name} must not be empty")
+    q = cfg.raw["qc"]
+    if q["remote"]:
+        if not q["remote_outbox"] or not q["remote_inbox"]:
+            raise ConfigError("[qc] remote = true needs remote_outbox and remote_inbox")
+        if isinstance(q["remote_wait_minutes"], bool) or not isinstance(q["remote_wait_minutes"], (int, float)) \
+                or q["remote_wait_minutes"] < 0:
+            raise ConfigError("[qc] remote_wait_minutes must be a number, 0 or more")
     h = cfg.raw["host"]
     if not isinstance(h["sketches"], dict) or not all(isinstance(v, str) and v for v in h["sketches"].values()):
         raise ConfigError("[host.sketches] must map each host name to a sketch file path")
