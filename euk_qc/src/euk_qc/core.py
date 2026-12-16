@@ -603,6 +603,11 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         flags.append("chimera warning: " + "; ".join(chim["reasons"]))
     if rel.get("flag"):
         flags.append(rel["flag"])
+    red = comp.get("duplication_identical_copies") or 0.0
+    if params.redundant_copies_flag and red >= params.redundant_copies_flag:
+        flags.append(f"redundant_copies: {red}% of markers have identical copies on two contigs, so much of "
+                     f"the genome was written twice and bp and contig count are inflated. Grade unchanged; "
+                     f"remove the redundant contigs before release (dedup_bin.py)")
     pc = comp.get("ploidy_check") or {}
     if comp.get("duplication_ploidy_like"):
         flags.append(f"possible_ploidy: {comp['duplication_ploidy_like']}% of markers duplicated with "

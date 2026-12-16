@@ -82,6 +82,10 @@ class Params:
     # second organism's copy, share almost none.
     collapse_identical_copies: bool = True
     identical_copy_kmer_share: float = 0.80
+    # Flag (label only) a bin whose identical copies reach this share of its markers
+    # (percent): much of the genome was written twice, so its size and contig count are
+    # inflated until the redundant contigs are removed before release. 0 = never.
+    redundant_copies_flag: float = 10.0
     # Ploidy check. Diploid, hybrid and haplotype-split genomes carry two copies of
     # most single-copy genes; finished references reach 10 to 65% "duplication"
     # (Fistulifera 65%, Fragilariopsis 45%, Emiliania 27%, Galdieria partita 23%).

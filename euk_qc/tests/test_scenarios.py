@@ -416,3 +416,13 @@ def test_rerun_into_the_same_folder_removes_stale_fasta(tmp_root):
     assert (out / "my_notes.fa").exists()
     s.run(tmp_root, "--no-fasta")
     assert not (out / "bin1.nuclear.fa").exists()
+
+
+def test_redundant_copies_are_flagged_not_regraded(tmp_root):
+    r = _redundant_scenario(0.0).run(tmp_root, "--rrna", str(_rrna(tmp_root, "c_0")))
+    assert not any(f.startswith("redundant_copies") for f in r["flags"])   # 8% < 10% default
+    cfg = tmp_root / "flag.json"
+    cfg.write_text('{"redundant_copies_flag": 5}')
+    r = _redundant_scenario(0.0).run(tmp_root / "b", "--rrna", str(_rrna(tmp_root, "c_0")), "--config", str(cfg))
+    assert any(f.startswith("redundant_copies: 8.0%") for f in r["flags"])
+    assert r["tier"] == "HQ"
