@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .catalog import (API, CYANIDIALES_REPS, DEFAULT_TAXA, FetchError, add_local, build_catalog, check_sketches,
-                      extend_catalog, fetch, find_fasta)
+                      extend_catalog, fetch, find_fasta, ncbi_flags)
 from .db import DEFAULT_INDEX_SCALED, Database, build_index, sketch_dir, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED
 from .search import (BIN_COLUMNS, DEFAULT_CANDIDATES, DEFAULT_MIN_AF, DEFAULT_MIN_ANI, DEFAULT_MIN_ASSESSED_PCT,
@@ -229,7 +229,7 @@ def _run(args) -> int:
                          candidates=args.candidates, min_screen_hits=args.min_screen_hits,
                          min_window_hits=args.min_window_hits, min_ani=args.min_ani, min_af=args.min_af,
                          min_assessed_pct=args.min_assessed_pct, progress=lambda name: _log(f"  {name}"))
-        bins, hits = result_rows(results)
+        bins, hits = result_rows(results, ncbi_flags(args.db))
         with Database(args.db) as db:
             meta = dict(db.meta)
         args.out.mkdir(parents=True, exist_ok=True)

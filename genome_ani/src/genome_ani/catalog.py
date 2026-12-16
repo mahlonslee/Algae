@@ -54,7 +54,8 @@ DEFAULT_TAXA = [
 ]
 
 CATALOG_COLUMNS = ["id", "organism", "taxid", "group", "level", "refseq_category", "bp", "contig_n50",
-                   "release_date", "assembly_name", "atypical", "source", "species_key", "chosen"]
+                   "release_date", "assembly_name", "atypical", "source", "species_key", "chosen",
+                   "atypical_reasons"]       # appended: NCBI's atypical warnings, e.g. "contaminated"
 LEVELS = {"Complete Genome": 4, "Chromosome": 3, "Scaffold": 2, "Contig": 1}
 REFSEQ_CATEGORY = {"reference genome": 2, "representative genome": 1}
 _CAMEL = re.compile(r"(?<!^)(?=[A-Z])")
@@ -151,6 +152,7 @@ def report_row(rep: dict, group: str) -> dict:
     name = org.get("organism_name") or ""
     acc = rep.get("current_accession") or rep.get("accession") or ""
     atyp = (info.get("atypical") or {}).get("is_atypical")
+    warn = (info.get("atypical") or {}).get("warnings") or []
     return {
         "id": acc, "organism": name, "taxid": org.get("tax_id", ""), "group": group,
         "level": info.get("assembly_level", ""), "refseq_category": info.get("refseq_category", ""),
@@ -158,10 +160,26 @@ def report_row(rep: dict, group: str) -> dict:
         "contig_n50": int(float(stats.get("contig_n50") or 0)),
         "release_date": info.get("release_date", ""), "assembly_name": info.get("assembly_name", ""),
         "atypical": "yes" if atyp else "",
+        "atypical_reasons": "; ".join(str(w) for w in warn) if atyp else "",
         "source": "NCBI " + ("RefSeq" if acc.startswith("GCF_") else "GenBank"),
         "species_key": species_key(name, strain),
         "_paired": ((info.get("paired_assembly") or {}).get("accession") or ""),
     }
+
+
+def ncbi_flags(db: Path) -> dict:
+    """Accession -> NCBI's flag for assemblies NCBI marks atypical (its warnings, such as
+    "contaminated", when the catalog recorded them; else "atypical"). Read from the db's
+    catalog_all.tsv, or catalog.tsv; empty when the db has no catalog (local genomes)."""
+    for name in ("catalog_all.tsv", "catalog.tsv"):
+        p = Path(db) / name
+        if p.exists():
+            out = {}
+            for r in read_tsv(p):
+                if (r.get("atypical") or "").strip().lower() == "yes":
+                    out[r.get("id", "")] = (r.get("atypical_reasons") or "").strip() or "atypical"
+            return out
+    return {}
 
 
 def query_taxon(taxon: str, api_key: str | None = None, api: str = API, exclude_atypical: bool = False,

@@ -130,3 +130,15 @@ def test_add_local(tmp_path, genomes):
         assert g["Tara_SMAG_7"].group == "Tara SMAG" and g["Tara_SMAG_7"].source == "Tara"
     # again: nothing to do
     assert main(["add", "--db", str(db), "--fasta", str(src)]) == 0
+
+
+def test_report_row_keeps_ncbi_atypical_reasons():
+    from genome_ani.catalog import report_row
+    r = report("GCA_20.1", "Tetraselmis sundarbana")
+    r["assembly_info"]["atypical"] = {"is_atypical": True, "warnings": ["contaminated", "fragmented assembly"]}
+    row = report_row(r, "Chlorophyta")
+    assert row["atypical"] == "yes" and row["atypical_reasons"] == "contaminated; fragmented assembly"
+    camel = report("GCA_21.1", "Chlorella sp.", camel=True)
+    camel["assemblyInfo"]["atypical"] = {"isAtypical": True, "warnings": ["low contig N50"]}
+    assert report_row(camel, "Chlorophyta")["atypical_reasons"] == "low contig N50"
+    assert report_row(report("GCA_22.1", "Chlorella vulgaris"), "Chlorophyta")["atypical_reasons"] == ""

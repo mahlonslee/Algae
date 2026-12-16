@@ -62,10 +62,12 @@ DEFAULT_MIN_ASSESSED_PCT = 50.0   # bins with less of their bp in assessed windo
 
 CALLS = ("known_species", "new_species", "no_close_genome", "not_assessed")
 HIT_COLUMNS = ["bin", "rank", "ref", "organism", "group", "ani", "af_query", "af_ref",
-               "aligned_windows", "assessed_windows", "shared_kmers", "screen_hits", "ref_bp"]
+               "aligned_windows", "assessed_windows", "shared_kmers", "screen_hits", "ref_bp",
+               "ncbi_flag"]              # appended: NCBI marks this reference atypical (why)
 BIN_COLUMNS = ["bin", "bp", "windows", "assessed_windows", "assessed_bp", "assessed_pct", "sampled_kmers",
                "call", "ani", "af_query", "af_ref", "best_ref", "best_organism", "best_group",
-               "second_ref", "second_ani", "second_af_query", "references_hit", "flags"]
+               "second_ref", "second_ani", "second_af_query", "references_hit", "flags",
+               "best_ref_ncbi_flag"]     # appended: NCBI marks the best reference atypical (why)
 
 
 @dataclass
@@ -259,7 +261,10 @@ def _fmt(x: float | None, nd: int = 2) -> str:
     return "" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
 
 
-def result_rows(results: list[BinResult]) -> tuple[list[dict], list[dict]]:
+def result_rows(results: list[BinResult], ncbi_flags: dict | None = None) -> tuple[list[dict], list[dict]]:
+    """ncbi_flags: accession -> NCBI's atypical flag (catalog.ncbi_flags), shown beside the
+    reference, so a known_species call against a contaminated or atypical assembly is visible."""
+    nf = ncbi_flags or {}
     bins, hits = [], []
     for r in results:
         b = r.best
@@ -277,11 +282,13 @@ def result_rows(results: list[BinResult]) -> tuple[list[dict], list[dict]]:
             "second_ani": _fmt(second.ani) if second else "",
             "second_af_query": _fmt(second.af_query, 1) if second else "",
             "references_hit": len(r.hits), "flags": ",".join(r.flags),
+            "best_ref_ncbi_flag": nf.get(g.id, "") if g else "",
         })
         for i, h in enumerate(r.hits, 1):
             gg = h.ref
             hits.append({"bin": r.name, "rank": i, "ref": gg.id, "organism": gg.organism, "group": gg.group,
                          "ani": _fmt(h.ani), "af_query": _fmt(h.af_query, 1), "af_ref": _fmt(h.af_ref, 1),
                          "aligned_windows": h.aligned, "assessed_windows": h.assessed,
-                         "shared_kmers": h.shared, "screen_hits": h.screen_hits, "ref_bp": gg.bp})
+                         "shared_kmers": h.shared, "screen_hits": h.screen_hits, "ref_bp": gg.bp,
+                         "ncbi_flag": nf.get(gg.id, "")})
     return bins, hits

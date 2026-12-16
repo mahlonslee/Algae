@@ -245,3 +245,29 @@ def test_fragmented_identical_bin_not_assessed(db, genomes, tmp_path):
     assert res.best is not None and res.best.af_query > 90
     assert 15 < res.assessed_pct < 30
     assert low.call == "known_species" and "low_assessed_fraction" not in low.flags
+def test_cli_search_shows_ncbi_flag(db, genomes, tmp_path):
+    """A reference NCBI marks atypical (e.g. contaminated) is named in ani.tsv and ani_hits.tsv."""
+    import shutil
+    d = tmp_path / "db"
+    shutil.copytree(db, d)
+    (d / "catalog_all.tsv").write_text(
+        "id\tatypical\tatypical_reasons\n"
+        "refA\tyes\tcontaminated; genome length too large\n"
+        "refB\t\t\n", encoding="utf-8")
+    out = tmp_path / "out"
+    assert main(["search", "--db", str(d), "--bins", str(genomes["bins"]), "--out", str(out)]) == 0
+    rows = {r["bin"]: r for r in read_tsv(out / "ani.tsv")}
+    assert rows["div1"]["best_ref"] == "refA"
+    assert rows["div1"]["best_ref_ncbi_flag"] == "contaminated; genome length too large"
+    assert rows["unrelated"]["best_ref_ncbi_flag"] == ""
+    assert list(rows["div1"])[-1] == "best_ref_ncbi_flag"
+    hits = read_tsv(out / "ani_hits.tsv")
+    assert hits and all(h["ncbi_flag"] == ("contaminated; genome length too large" if h["ref"] == "refA" else "")
+                        for h in hits)
+
+
+def test_ncbi_flag_without_reasons_and_without_catalog(db, tmp_path):
+    from genome_ani.catalog import ncbi_flags
+    assert ncbi_flags(db) == {}                              # local genomes: no catalog
+    (tmp_path / "catalog.tsv").write_text("id\tatypical\nGCA_1\tyes\nGCA_2\t\n", encoding="utf-8")
+    assert ncbi_flags(tmp_path) == {"GCA_1": "atypical"}     # older catalogs: no reasons column

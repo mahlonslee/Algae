@@ -89,7 +89,7 @@ python -m genome_ani search  --db D:\Algae_Data\db\genome_ani --bins bins\ --out
 
 | File | Contents |
 |---|---|
-| `ani.tsv` | One row per bin: `call`, best genome's `ani`, `af_query` (% of the bin's assessed bp), `assessed_pct` (% of the bin's bp in assessable windows), `af_ref` (% of the reference), `best_ref`, `best_organism`, `best_group`, the second-best genome, how many genomes were hit, `flags` |
+| `ani.tsv` | One row per bin: `call`, best genome's `ani`, `af_query` (% of the bin's assessed bp), `assessed_pct` (% of the bin's bp in assessable windows), `af_ref` (% of the reference), `best_ref`, `best_organism`, `best_group`, the second-best genome, how many genomes were hit, `flags`, and `best_ref_ncbi_flag`: NCBI's atypical warnings for the best genome (such as `contaminated`), or `atypical` when the catalog was built before the reasons were recorded. A `known_species` call against a flagged genome deserves a second look. `ani_hits.tsv` has the same as `ncbi_flag` |
 | `ani_hits.tsv` | Every genome compared in detail, per bin, with ANI, AF, windows and shared words |
 | `params.json` | Cut-offs, window, database size and date |
 
