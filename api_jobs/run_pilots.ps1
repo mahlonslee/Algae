@@ -11,9 +11,10 @@ C:\LLM Projects\Algae_ID\api-jobs):
 
 What it does, per pilot: gather the inputs (NCBI text for tiers 5 and habitat; the
 code-review inputs are already in the repo), build one request per input with the
-api-credit-offload skill's batch_run.py, then run `batch_run.py pilot`, which sends
-those few requests in real time (full price, a few cents in total) and writes the
-answers. It never submits a full batch: that waits for Dan's go-ahead.
+api-credit-offload skill's batch_run.py, and send only the pilot items: by default as
+a small Message Batch at 50% off (submit, then wait and collect), or with
+-Lane realtime through `batch_run.py pilot` at full price. It never sends a full run:
+that waits for Dan's go-ahead.
 
 It never reads, prints or asks for the API key. The skill's scripts read the key that
 `offload_setup.py --save-key` stored, and they refuse to run until preflight passes
@@ -25,7 +26,13 @@ param(
     # Where offload_setup.py --install-scripts put the skill's scripts
     [string]$Scripts = '',
     [string]$Py = 'py',
-    [string]$Tag = (Get-Date -Format 'yyyyMMdd')
+    # batch (default): the pilot items go through the Message Batches API at 50% off;
+    # most small batches finish within minutes, the limit is 24 hours.
+    # realtime: full price, answers at once (batch_run.py pilot).
+    [ValidateSet('batch', 'realtime')]
+    [string]$Lane = 'batch',
+    # A submitted batch job name can't be reused, so the tag includes the time.
+    [string]$Tag = (Get-Date -Format 'yyyyMMdd-HHmm')
 )
 $ErrorActionPreference = 'Stop'
 
@@ -76,52 +83,59 @@ $BatchRun = J $Scripts 'batch_run.py'
 Write-Host "`n== Preflight ==" -ForegroundColor Cyan
 Invoke-Py (J $Scripts 'preflight.py')
 
+# The three pilots. Each entry: job name, heading, gather step (or none), build arguments, item count, extension.
+$pilots = @()
 if ($Only -in 'all', 'code-review') {
-    $job = "cr-pilot-$Tag"
-    Write-Host "`n== Workflow 6: code review, 3 items, Sonnet ==" -ForegroundColor Cyan
-    Invoke-Py $BatchRun build --job $job --force `
-        --input-dir (J $Here 'code_review' 'inputs') --glob '*.md' `
-        --instructions (J $Here 'code_review' 'instructions.md') `
-        --model sonnet --max-tokens 6000
-    Clear-Pilot $job
-    Invoke-Py $BatchRun pilot --job $job -n 3 --ext .md
-    Copy-PilotOutputs $job
+    $pilots += @{ Job = "cr-pilot-$Tag"; Title = 'Workflow 6: code review, 3 items, Sonnet'; Ext = '.md'; N = 3
+        Gather = $null
+        Inputs = (J $Here 'code_review' 'inputs')
+        Instructions = (J $Here 'code_review' 'instructions.md'); Model = 'sonnet'; MaxTokens = '6000' }
 }
-
 if ($Only -in 'all', 'tier5') {
-    $job = "t5-pilot-$Tag"
-    $inputs = J $Work 'tier5-pilot'
-    Write-Host "`n== Workflow 3: tier-5 run sorting, 5 items, Haiku ==" -ForegroundColor Cyan
-    Invoke-Py (J $Here 'ncbi_text.py') `
-        --table (J $Here 'tier5_triage' 'tier5_runs.csv') `
-        --runs (J $Here 'tier5_triage' 'pilot_runs.txt') --out $inputs
-    Invoke-Py $BatchRun build --job $job --force `
-        --input-dir $inputs --glob '*.md' `
-        --instructions (J $Here 'tier5_triage' 'instructions.md') `
-        --model haiku --max-tokens 500
-    Clear-Pilot $job
-    Invoke-Py $BatchRun pilot --job $job -n 5 --ext .json
-    Copy-PilotOutputs $job
+    $in = J $Work 'tier5-pilot'
+    $pilots += @{ Job = "t5-pilot-$Tag"; Title = 'Workflow 3: tier-5 run sorting, 5 items, Haiku'; Ext = '.json'; N = 5
+        Gather = @((J $Here 'ncbi_text.py'), '--table', (J $Here 'tier5_triage' 'tier5_runs.csv'),
+            '--runs', (J $Here 'tier5_triage' 'pilot_runs.txt'), '--out', $in)
+        Inputs = $in
+        Instructions = (J $Here 'tier5_triage' 'instructions.md'); Model = 'haiku'; MaxTokens = '500' }
+}
+if ($Only -in 'all', 'habitat') {
+    $in = J $Work 'habitat-pilot'
+    $pilots += @{ Job = "hab-pilot-$Tag"; Title = 'Workflow 2: habitat metadata, 4 items, Haiku'; Ext = '.json'; N = 4
+        Gather = @((J $Here 'ncbi_text.py'),
+            '--table', (J $Here '..' 'research' 'pilot-shortlist' 'algae_pilot_shortlist.csv'),
+            '--columns', 'acc,bioproject,biosample,organism,habitat,source,lat_lon,country',
+            '--runs', (J $Here 'habitat_metadata' 'pilot_runs.txt'), '--out', $in)
+        Inputs = $in
+        Instructions = (J $Here 'habitat_metadata' 'instructions.md'); Model = 'haiku'; MaxTokens = '1500' }
 }
 
-if ($Only -in 'all', 'habitat') {
-    $job = "hab-pilot-$Tag"
-    $inputs = J $Work 'habitat-pilot'
-    Write-Host "`n== Workflow 2: habitat metadata, 4 items, Haiku ==" -ForegroundColor Cyan
-    Invoke-Py (J $Here 'ncbi_text.py') `
-        --table (J $Here '..' 'research' 'pilot-shortlist' 'algae_pilot_shortlist.csv') `
-        --columns 'acc,bioproject,biosample,organism,habitat,source,lat_lon,country' `
-        --runs (J $Here 'habitat_metadata' 'pilot_runs.txt') --out $inputs
-    Invoke-Py $BatchRun build --job $job --force `
-        --input-dir $inputs --glob '*.md' `
-        --instructions (J $Here 'habitat_metadata' 'instructions.md') `
-        --model haiku --max-tokens 1500
-    Clear-Pilot $job
-    Invoke-Py $BatchRun pilot --job $job -n 4 --ext .json
-    Copy-PilotOutputs $job
+# Phase 1: gather, build and send each pilot. In the batch lane all three are submitted
+# before any waiting, so they process side by side.
+foreach ($p in $pilots) {
+    Write-Host "`n== $($p.Title) ($Lane lane) ==" -ForegroundColor Cyan
+    if ($p.Gather) { $g = $p.Gather; Invoke-Py @g }
+    Invoke-Py $BatchRun build --job $p.Job --force --input-dir $p.Inputs --glob '*.md' `
+        --instructions $p.Instructions --model $p.Model --max-tokens $p.MaxTokens --limit $p.N
+    if ($Lane -eq 'realtime') {
+        Clear-Pilot $p.Job
+        Invoke-Py $BatchRun pilot --job $p.Job -n $p.N --ext $p.Ext
+        Copy-PilotOutputs $p.Job
+    } else {
+        # --no-pilot only silences the reminder that no real-time pilot was run: this batch is the pilot.
+        Invoke-Py $BatchRun submit --job $p.Job --no-pilot
+    }
+}
+
+# Phase 2 (batch lane): wait for each batch and collect its answers.
+if ($Lane -eq 'batch') {
+    foreach ($p in $pilots) {
+        Write-Host "`n== Waiting for $($p.Job) ==" -ForegroundColor Cyan
+        Invoke-Py $BatchRun wait --job $p.Job --out (J $Work 'results' $p.Job) --ext $p.Ext --interval 60
+    }
 }
 
 Write-Host "`n== Done ==" -ForegroundColor Cyan
 Invoke-Py (J $Scripts 'ledger.py') status
-Write-Host "Next: send the folders under $(J $Work 'results') back in the project thread for review."
-Write-Host "No full batch has been submitted."
+Write-Host "Answers are in $(J $Work 'results'). Say 'pilots done' in the project thread for review."
+Write-Host "Only the pilot items were sent; no full run has been submitted."
