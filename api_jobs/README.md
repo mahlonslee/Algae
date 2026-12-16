@@ -19,7 +19,7 @@ Against [batch processing](https://platform.claude.com/docs/en/build-with-claude
 - **Discount:** 50% off input and output for Message Batches requests only. Nothing here uses `claude -p`, the Agent SDK or Managed Agents.
 - **Unsupported features:** none used. No `stream`, `speed` (fast mode), `fallbacks` or async tools, and every `max_tokens` is 500 to 6,000.
 - **Limits:** the largest job, all 738 tier-5 runs, is about 6 MB, far under 100,000 requests and 256 MB. Each `custom_id` is at most 59 characters of letters, digits, `_` and `-`, and is unique. Results are matched by `custom_id`, not by order.
-- **Caching:** every request carries the shared instructions as a system block with `cache_control` `{"type": "ephemeral", "ttl": "1h"}`, the TTL the docs recommend for batches. Each prompt is above the 512-token minimum. Hits are best effort (30% to 98%). On 3 to 5 items caching saves nothing, but the pilots keep it so they match the full runs.
+- **Caching:** `build` adds `cache_control` `{"type": "ephemeral", "ttl": "1h"}` to the shared system prompt when a job has 2 or more items and the prompt reaches the 512-token minimum for a cached prefix. All three jobs qualify, at about 1,000 to 2,300 tokens of instructions. The 1-hour TTL is the one the docs recommend for batches. Hits are best effort (30% to 98%). On 3 to 5 items caching saves nothing, but the pilots keep it so they match the full runs.
 - **Expiry and retention:** unfinished requests expire after 24 hours and are not billed. `wait` stops after 25 hours, and results are collected straight away, well inside the 29 days they are kept.
 - **Prices:** the skill's price table (verified 2026-12-13) matches the pricing page. Batch rates: Haiku 5.5 $0.05 / $0.25, Sonnet 5.5 $1 / $5, Opus 5.5 $2 / $10 per million input / output tokens. Haiku prompts over 100,000 tokens cost 5 times as much, and no item here comes near that. Web search, used later by workflow 4, is $10 per 1,000 searches and is not discounted; the plan's estimate already counts it at full price.
 
@@ -80,7 +80,7 @@ cd "C:\LLM Projects\Algae_ID\api-jobs"
 powershell -ExecutionPolicy Bypass -File api_jobs\run_pilots.ps1
 ```
 
-It prints the estimate before each pilot, submits the three batches, then waits for each and collects its answers, printing progress every minute. It stops at the first problem. To rerun one pilot, add `-Only code-review`, `-Only tier5` or `-Only habitat`. If NCBI has no BioSample for one of the tier-5 pilot runs, the gather step names it. Swap in a run from `spare_runs.txt` and rerun with `-Only tier5`.
+It prints the estimate before each pilot, submits the three batches, then waits for each and collects its answers, printing progress every minute. It stops at the first problem. To rerun one pilot, add `-Only code-review`, `-Only tier5` or `-Only habitat`. If NCBI has no BioSample for one of the tier-5 pilot runs, the gather step names it. Swap in a run from `spare_runs.txt` and rerun with `-Only tier5`. Batches already submitted are still waited on and collected before the script stops. If waiting ever times out, the script prints the `collect` command to run later.
 
 **4. Hand the answers back.**
 The answers are written to `api_jobs\work\results\`. Say "pilots done" in the project chat. Claude reads that folder on the PC (it's in the approved folder) and checks every answer in the app:

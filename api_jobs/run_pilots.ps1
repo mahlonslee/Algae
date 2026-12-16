@@ -111,31 +111,53 @@ if ($Only -in 'all', 'habitat') {
 }
 
 # Phase 1: gather, build and send each pilot. In the batch lane all three are submitted
-# before any waiting, so they process side by side.
-foreach ($p in $pilots) {
-    Write-Host "`n== $($p.Title) ($Lane lane) ==" -ForegroundColor Cyan
-    if ($p.Gather) { $g = $p.Gather; Invoke-Py @g }
-    Invoke-Py $BatchRun build --job $p.Job --force --input-dir $p.Inputs --glob '*.md' `
-        --instructions $p.Instructions --model $p.Model --max-tokens $p.MaxTokens --limit $p.N
-    if ($Lane -eq 'realtime') {
-        Clear-Pilot $p.Job
-        Invoke-Py $BatchRun pilot --job $p.Job -n $p.N --ext $p.Ext
-        Copy-PilotOutputs $p.Job
-    } else {
-        # --no-pilot only silences the reminder that no real-time pilot was run: this batch is the pilot.
-        Invoke-Py $BatchRun submit --job $p.Job --no-pilot
-    }
-}
-
-# Phase 2 (batch lane): wait for each batch and collect its answers.
-if ($Lane -eq 'batch') {
+# before any waiting, so they process side by side. Phase 2 runs in `finally`, so a batch
+# already submitted is still collected if a later pilot's gather or build fails.
+$submitted = @()
+$missing = @()
+try {
     foreach ($p in $pilots) {
+        Write-Host "`n== $($p.Title) ($Lane lane) ==" -ForegroundColor Cyan
+        if ($Lane -eq 'batch' -and (Test-Path (J $Jobs $p.Job 'state.json'))) {
+            Write-Warning "$($p.Job) was already submitted; collecting it instead of sending it again."
+            $submitted += $p
+            continue
+        }
+        if ($p.Gather) { $g = $p.Gather; Invoke-Py @g }
+        $build = @($BatchRun, 'build', '--job', $p.Job, '--input-dir', $p.Inputs, '--glob', '*.md',
+            '--instructions', $p.Instructions, '--model', $p.Model, '--max-tokens', $p.MaxTokens, '--limit', $p.N)
+        if ($Lane -eq 'realtime') {
+            $build += '--force'  # a pilot-only job may be rebuilt; a submitted batch job never is
+            Invoke-Py @build
+            Clear-Pilot $p.Job
+            Invoke-Py $BatchRun pilot --job $p.Job -n $p.N --ext $p.Ext
+            Copy-PilotOutputs $p.Job
+        } else {
+            Invoke-Py @build
+            # --no-pilot only silences the reminder that no real-time pilot was run: this batch is the pilot.
+            Invoke-Py $BatchRun submit --job $p.Job --no-pilot
+            $submitted += $p
+        }
+    }
+} finally {
+    # Phase 2 (batch lane): wait for each submitted batch and collect its answers.
+    foreach ($p in $submitted) {
         Write-Host "`n== Waiting for $($p.Job) ==" -ForegroundColor Cyan
-        Invoke-Py $BatchRun wait --job $p.Job --out (J $Work 'results' $p.Job) --ext $p.Ext --interval 60
+        $out = J $Work 'results' $p.Job
+        & $Py $BatchRun wait --job $p.Job --out $out --ext $p.Ext --interval 60
+        if (-not (Test-Path $out) -or -not (Get-ChildItem -Path $out -File -ErrorAction SilentlyContinue)) {
+            $missing += $p
+            Write-Warning ("No answers collected for $($p.Job) yet. When it has finished, run: " +
+                "$Py `"$BatchRun`" collect --job $($p.Job) --out `"$out`" --ext $($p.Ext)")
+        }
     }
 }
 
 Write-Host "`n== Done ==" -ForegroundColor Cyan
 Invoke-Py (J $Scripts 'ledger.py') status
-Write-Host "Answers are in $(J $Work 'results'). Say 'pilots done' in the project thread for review."
+if ($missing) {
+    Write-Warning "Some pilots have no answers yet (see the collect commands above)."
+} else {
+    Write-Host "Answers are in $(J $Work 'results'). Say 'pilots done' in the project thread for review."
+}
 Write-Host "Only the pilot items were sent; no full run has been submitted."
