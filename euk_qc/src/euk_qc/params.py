@@ -116,6 +116,11 @@ class Params:
     min_foreign_bp: int = 50_000        # ignore foreign signal smaller than this
     min_assigned_fraction: float = 0.05  # below this the check is "not assessable"
     purge_foreign_eukaryotes: bool = False
+    # Flags only: these never change the chimera status or the grade (chimera calibration and
+    # audit, 2026-12-17, research/chimera-calibration). 55 is a development value, set on the
+    # calibration runs, not a validated cutoff.
+    reference_gap_pident: float = 55.0  # bp-weighted median best-hit identity under this: flag
+    missing_rank_flag: bool = True      # report assigned bp with no name at a checked rank
 
     # --- eukaryote confirmation ---------------------------------------------------
     min_eukaryote_fraction: float = 0.5  # labelled-eukaryote share of labelled nuclear bp

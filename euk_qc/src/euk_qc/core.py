@@ -4,6 +4,7 @@ host veto, algal identity and tier, for one bin."""
 from __future__ import annotations
 
 import re
+import statistics
 
 from dataclasses import dataclass, field
 
@@ -505,11 +506,65 @@ def chimera(calls, params: Params) -> dict:
         elif rank in params.warn_ranks and foreign > params.warn_foreign_fraction and status == "pass":
             status = "warn"
             reasons.append(f"{foreign:.1%} of assigned bp outside {dominant} at {rank}")
+    # Flags (never change status). 1) reference gap: the bp-weighted median of each voted
+    # contig's median best-hit identity. 2) missing rank: voted contigs with a name deeper
+    # down but none at a checked rank are invisible to that rank's tally above.
+    flags = []
+    pid_rows = []
+    for k in nuclear:
+        if k.vote is None or k.vote.n_loci < params.min_loci_for_call:
+            continue
+        pids = [l.pident for l in k.vote.loci if l.pident is not None]
+        if pids:
+            pid_rows.append((statistics.median(pids), k.contig.length))
+    median_pid = _weighted_median(pid_rows)
+    ref_gap = {"median_best_hit_pident": None if median_pid is None else round(median_pid, 1),
+               "threshold": params.reference_gap_pident}
+    if median_pid is not None and median_pid < params.reference_gap_pident:
+        ref_gap["flag"] = True
+        flags.append(f"reference_gap: median best-hit identity {median_pid:.0f}% (under "
+                     f"{params.reference_gap_pident:.0f}%); the chimera verdict is less reliable for a "
+                     f"poorly referenced lineage. Verdict unchanged")
+    missing = {}
+    if params.missing_rank_flag:
+        for rank in params.chimera_ranks:
+            i = RANKS.index(rank)
+            unnamed_bp = assigned_bp = 0
+            for k in nuclear:
+                if k.vote is None or k.vote.n_loci < params.min_loci_for_call:
+                    continue
+                lin = k.vote.lineage
+                if lin.at(rank):
+                    assigned_bp += k.contig.length
+                elif any(lin.ranks[j] for j in range(i + 1, len(RANKS))):
+                    unnamed_bp += k.contig.length
+            if unnamed_bp:
+                share = unnamed_bp / ((assigned_bp + unnamed_bp) or 1)
+                missing[rank] = {"bp": unnamed_bp, "share": round(share, 4)}
+                if unnamed_bp >= params.min_foreign_bp and share > params.max_foreign_fraction:
+                    flags.append(f"missing_rank: {share:.1%} of assigned bp has no {rank} name in the "
+                                 f"taxonomy and is not counted at {rank}; it may be foreign (e.g. "
+                                 f"stramenopiles). Verdict unchanged")
     top_rank = params.chimera_ranks[-1] if params.chimera_ranks else "phylum"
     if per_rank.get(top_rank, {}).get("assigned_fraction", 0.0) < params.min_assigned_fraction and status == "pass":
         status = "not_assessable"
         reasons.append(f"under {params.min_assigned_fraction:.0%} of bp assigned at {top_rank}")
-    return {"status": status, "reasons": reasons, "ranks": per_rank}
+    return {"status": status, "reasons": reasons, "ranks": per_rank,
+            "reference_gap": ref_gap, "missing_rank": missing, "flags": flags}
+
+
+def _weighted_median(rows):
+    """rows: (value, weight). The value at half the total weight."""
+    rows = sorted(r for r in rows if r[1] > 0)
+    total = sum(w for _, w in rows)
+    if not total:
+        return None
+    acc = 0
+    for v, w in rows:
+        acc += w
+        if acc >= total / 2:
+            return v
+    return rows[-1][0]
 
 
 def purge_foreign(calls, chim: dict, params: Params) -> int:
@@ -601,6 +656,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         flags.append(set_check)
     if chim["status"] == "warn":
         flags.append("chimera warning: " + "; ".join(chim["reasons"]))
+    flags.extend(chim.get("flags", []))
     if rel.get("flag"):
         flags.append(rel["flag"])
     red = comp.get("duplication_identical_copies") or 0.0
