@@ -199,3 +199,68 @@ def test_lineage_names_from_markers_command():
            "D:\\busco\\x_chlorophyta\\chlorophyta_odb12.2", "D:\\busco\\x_rhodophyta\\rhodophyta_odb12.2",
            "--threads", "4"]
     assert remote_qc._lineage_names(cmd) == ["chlorophyta_odb12.2", "rhodophyta_odb12.2"]
+
+
+def test_split_result_is_joined_and_taken(tmp, monkeypatch):
+    """A big result comes in parts; the PC checks each, joins them and clears the parts folder."""
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    monkeypatch.setattr(cloud_qc, "PART_UNIT", 1000)     # --part-mb 1 = 1,000 bytes here
+    assert cloud(tmp, "SRR0000001", monkeypatch, extra=["--part-mb", "1"]) == 0
+    res = json.loads((tmp / "inbox" / "SRR0000001.qcres.json").read_text())
+    assert len(res["parts"]) >= 2 and not (tmp / "inbox" / "SRR0000001.qcres.tar.gz").exists()
+    assert all(p["bytes"] <= 1000 for p in res["parts"])
+    assert remote_qc.result_ready(cfg, "SRR0000001")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done", st
+    assert st["stages"]["qc"]["facts"]["tiers"] == {"HQ": 1, "rejected": 1}
+    assert not (tmp / "inbox" / "SRR0000001.qcres.parts").exists()
+    assert len(list((tmp / "outbox" / "taken").iterdir())) == 4
+
+
+def test_small_result_is_not_split(tmp, monkeypatch):
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    assert cloud(tmp, "SRR0000001", monkeypatch, extra=["--part-mb", "24"]) == 0
+    res = json.loads((tmp / "inbox" / "SRR0000001.qcres.json").read_text())
+    assert "parts" not in res and (tmp / "inbox" / "SRR0000001.qcres.tar.gz").is_file()
+
+
+def test_missing_part_waits(tmp, monkeypatch):
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    cloud(tmp, "SRR0000001", monkeypatch)
+    tar = tmp / "inbox" / "SRR0000001.qcres.tar.gz"
+    res = json.loads((tmp / "inbox" / "SRR0000001.qcres.json").read_text())
+    res["parts"] = cloud_qc._split(tar, tmp / "inbox" / "SRR0000001.qcres.parts", max(1, tar.stat().st_size // 2))
+    (tmp / "inbox" / "SRR0000001.qcres.json").write_text(json.dumps(res))
+    last = tmp / "inbox" / "SRR0000001.qcres.parts" / res["parts"][-1]["name"]
+    data = last.read_bytes()
+    last.unlink()
+    assert not remote_qc.result_ready(cfg, "SRR0000001")
+    run(cfg, only=["SRR0000001"])
+    assert state(cfg, "SRR0000001")["stages"]["qc"]["status"] == "remote"
+    last.write_bytes(data[:-1])               # still copying: wrong size, still waits
+    assert not remote_qc.result_ready(cfg, "SRR0000001")
+    last.write_bytes(data)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert state(cfg, "SRR0000001")["status"] == "done"
+
+
+def test_damaged_part_fails_the_step(tmp, monkeypatch):
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    cloud(tmp, "SRR0000001", monkeypatch)
+    tar = tmp / "inbox" / "SRR0000001.qcres.tar.gz"
+    res = json.loads((tmp / "inbox" / "SRR0000001.qcres.json").read_text())
+    res["parts"] = cloud_qc._split(tar, tmp / "inbox" / "SRR0000001.qcres.parts", max(1, tar.stat().st_size // 2))
+    (tmp / "inbox" / "SRR0000001.qcres.json").write_text(json.dumps(res))
+    first = tmp / "inbox" / "SRR0000001.qcres.parts" / res["parts"][0]["name"]
+    b = bytearray(first.read_bytes()); b[10] ^= 0xFF; first.write_bytes(bytes(b))
+    run(cfg, only=["SRR0000001"])
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "failed" and "part" in st["error"], st["error"]
+    assert not tar.exists() and first.exists(), "parts kept so the bad one can be copied again"
+    assert not list((tmp / "inbox").glob("*.joining"))
+

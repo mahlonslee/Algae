@@ -14,6 +14,11 @@ same commands (research/cloud-qc/kit/cloud_qc.py) and returns
                                           organelles/, cloud_qc.log, plus the PC's own files
     <remote_inbox>/<job>.qcres.json      request_id, sha256 of the tar, tool versions; last
 
+A result too big to copy in one piece comes as <remote_inbox>/<job>.qcres.parts/ holding
+<job>.qcres.tar.gz.partNN files instead of the tar, and the json lists them ("parts": name,
+bytes, sha256 each). The PC checks every part, joins them into the tar, checks the tar's
+sha256 as usual, and removes the parts folder when the result is taken.
+
 The next time the QC step runs it checks the result against the current request (same id,
 same sha256), unpacks it and finishes the step as if it had run here. Taken packages move
 to <remote_outbox>/taken/. Delete a job's request to make the step ask again.
@@ -178,12 +183,50 @@ def request_pending(cfg: Config, job: str) -> str:
     return req.get("request_id", "") if req else ""
 
 
+def _parts_dir(inbox: Path, job: str) -> Path:
+    return inbox / f"{job}.qcres.parts"
+
+
+def _parts_present(inbox: Path, job: str, res: dict) -> bool:
+    """True if every part the json lists is there at its listed size (cheap: no hashing)."""
+    parts = res.get("parts")
+    if not isinstance(parts, list) or not parts:
+        return False
+    pdir = _parts_dir(inbox, job)
+    try:
+        return all((pdir / p["name"]).is_file() and (pdir / p["name"]).stat().st_size == int(p["bytes"])
+                   for p in parts)
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def _join_parts(inbox: Path, job: str, res: dict) -> None:
+    """Check each part's sha256 and join them, in listed order, into <job>.qcres.tar.gz."""
+    pdir, tar_path = _parts_dir(inbox, job), inbox / f"{job}.qcres.tar.gz"
+    tmp = tar_path.with_name(tar_path.name + ".joining")
+    try:
+        with open(tmp, "wb") as out:
+            for p in res["parts"]:
+                name = p["name"]
+                if Path(name).name != name:
+                    raise StageError(f"cloud QC result for {job} lists a bad part name {name!r}")
+                if _sha256(pdir / name) != p["sha256"]:
+                    raise StageError(f"cloud QC result for {job}: part {name} does not match its "
+                                     "sha256; copy it again")
+                with open(pdir / name, "rb") as src:
+                    shutil.copyfileobj(src, out, 1 << 20)
+        os.replace(tmp, tar_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 def result_ready(cfg: Config, job: str) -> bool:
     """True if a complete result for the job's open request is in the inbox (cheap: no hashing)."""
     outbox, inbox = _dirs(cfg)
     req, res = _read_json(outbox / f"{job}.qcreq.json"), _read_json(inbox / f"{job}.qcres.json")
     return bool(req and res and res.get("request_id") == req.get("request_id")
-                and (inbox / f"{job}.qcres.tar.gz").is_file())
+                and ((inbox / f"{job}.qcres.tar.gz").is_file() or _parts_present(inbox, job, res)))
 
 
 def take_result(cfg: Config, job: str, qc_dir: Path) -> dict | None:
@@ -196,6 +239,8 @@ def take_result(cfg: Config, job: str, qc_dir: Path) -> dict | None:
     req = _read_json(outbox / f"{job}.qcreq.json")
     res = _read_json(inbox / f"{job}.qcres.json")
     tar_path = inbox / f"{job}.qcres.tar.gz"
+    if not tar_path.is_file():
+        _join_parts(inbox, job, res)
     if res.get("sha256") != _sha256(tar_path):
         raise StageError(f"cloud QC result for {job} does not match its sha256; copy it again")
     if res.get("status", "ok") != "ok":
@@ -227,3 +272,6 @@ def _file_taken(outbox: Path, inbox: Path, job: str, rid: str) -> None:
                 inbox / f"{job}.qcres.json", inbox / f"{job}.qcres.tar.gz"):
         if src.exists():
             shutil.move(str(src), str(taken / f"{rid}.{src.name.split('.', 1)[1]}"))
+    pdir = _parts_dir(inbox, job)
+    if pdir.is_dir():          # joined and checked: the tar under taken/ is the copy kept
+        shutil.rmtree(pdir)

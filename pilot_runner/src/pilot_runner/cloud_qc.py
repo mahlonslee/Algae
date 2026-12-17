@@ -160,6 +160,27 @@ def run(args) -> dict:
     return spec
 
 
+PART_UNIT = 1_000_000          # --part-mb counts these
+
+
+def _split(tar_path: Path, pdir: Path, size: int) -> list[dict]:
+    """Cut tar_path into pdir/<name>.partNN of at most size bytes, then remove it."""
+    if pdir.exists():
+        shutil.rmtree(pdir)
+    pdir.mkdir()
+    parts = []
+    with open(tar_path, "rb") as fh:
+        while True:
+            data = fh.read(size)
+            if not data:
+                break
+            name = f"{tar_path.name}.part{len(parts):02d}"
+            (pdir / name).write_bytes(data)
+            parts.append({"name": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    tar_path.unlink()
+    return parts
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--request", required=True)
@@ -176,6 +197,9 @@ def main(argv=None) -> int:
     ap.add_argument("--python", default="")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--ignore-fingerprints", action="store_true")
+    ap.add_argument("--part-mb", type=int, default=0,
+                    help="split a result tar bigger than this many MB (10^6 bytes) into "
+                         "<job>.qcres.parts/ for copying in pieces; 0 = never")
     args = ap.parse_args(argv)
     req = Path(args.request)
     job = req.name.split(".qcreq")[0]
@@ -202,6 +226,9 @@ def main(argv=None) -> int:
                 tar.add(work / name, arcname=name)
     os.replace(tmp, inbox / f"{job}.qcres.tar.gz")
     info["sha256"] = _sha256(inbox / f"{job}.qcres.tar.gz")
+    if args.part_mb > 0 and (inbox / f"{job}.qcres.tar.gz").stat().st_size > args.part_mb * PART_UNIT:
+        info["parts"] = _split(inbox / f"{job}.qcres.tar.gz", inbox / f"{job}.qcres.parts",
+                               args.part_mb * PART_UNIT)
     out = inbox / f"{job}.qcres.json"
     out.with_name(out.name + ".tmp").write_text(json.dumps(info, indent=1), encoding="utf-8")
     os.replace(out.with_name(out.name + ".tmp"), out)
