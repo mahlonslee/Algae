@@ -441,8 +441,11 @@ def _assemble_capped(ctx: Context, out: Path, command, max_ram: float, target: f
             break
         # Too big: choose a lower read cap and assemble again from the same reads.
         if attempt["outcome"] == "over" and watch.solid and watch.predicted_gb:
-            # Bigger than the model said: scale the model for this sample by what was seen.
-            scale = max(scale * 1.1, scale * max(observed, max_ram) / watch.predicted_gb)
+            # Bigger than the model said: scale the model for this sample by what was seen. The run was stopped
+            # at the cap, so what was seen is a lower bound on its peak: allow for ram_over_growth more
+            # (SRR31784488, 12-17: over at 10 and again at 8.75 Gbp, then 45.7 GB at 7.75; this goes to 7.75 at once).
+            seen = max(observed, max_ram) * float(r["ram_over_growth"])
+            scale = max(scale * 1.1, scale * seen / watch.predicted_gb)
             ramcap.save_probe(probe_file, {"solid_k19": watch.solid, "distinct_k19": watch.distinct,
                                            "at_gbp": round(watch.loaded_gbp or cap, 3), "scale": round(scale, 3),
                                            "predicted_gb": watch.predicted_gb})

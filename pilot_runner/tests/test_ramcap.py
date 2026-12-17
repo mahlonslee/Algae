@@ -245,6 +245,14 @@ def test_overrun_after_a_passing_prediction_scales_the_model(tmp):
     assert probe["scale"] > 1.3
 
 
+def test_late_overrun_goes_to_a_cap_that_fits_in_one_step(tmp):
+    # SRR31784488 (12-17): k=19 predicted 27.5 GB at 10 Gbp, then the run went over 46 GB at 10 and again at
+    # 8.75 Gbp (70 to 83 minutes each) and fit at 7.75 (45.7 GB). The retry now allows for the peak still to come.
+    cfg = capped(tmp, FAKE_BM_SOLID="396719085", FAKE_BM_OOM_ABOVE="7.8")   # the job limit fails the allocation at 46 GB
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert bm_caps(tmp) == [10, 7.75]
+
+
 def test_failed_allocation_counts_as_an_overrun(tmp):
     cfg = capped(tmp, FAKE_BM_OOM_ABOVE="5")
     assert run(cfg, only=["SRR0000001"]) == 0

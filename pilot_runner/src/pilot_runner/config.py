@@ -58,6 +58,8 @@ DEFAULTS: dict = {
         "min_cap_gbp": 4.0,           # never lower a job's read cap below this
         "ram_retries": 3,             # restarts at a lower read cap per assembly attempt
         "ram_backoff": 0.7,           # cap x this after an overrun when no k=19 count was seen
+        "ram_over_growth": 1.15,      # an overrun is stopped at the cap, before its peak: assume the peak is this
+                                      # much higher (SRR31784488 went over at 10 and 8.75 Gbp, fit at 7.75)
         "ram_gb_per_gbp": 1.9,        # model: peak = max(floor x Gbp, a x Gbp + b x S + c x S^2), S = solid k=19 k-mers [billions]
         "ram_gb_per_billion_solid": 0.0,
         "ram_gb_per_billion_solid_sq": 43.6,
@@ -333,6 +335,8 @@ def validate(cfg: Config) -> None:
             raise ConfigError("[run] ram_target_fraction must be from 0.5 to 1")
         if not 0 < float(r["ram_backoff"]) < 1:
             raise ConfigError("[run] ram_backoff must be above 0 and below 1")
+        if not 1.0 <= float(r["ram_over_growth"]) <= 2.0:
+            raise ConfigError("[run] ram_over_growth must be from 1 to 2")
         if float(r["min_cap_gbp"]) <= 0 or int(r["ram_retries"]) < 0:
             raise ConfigError("[run] min_cap_gbp must be positive and ram_retries 0 or more")
     if int(r["fetch_ahead"]) < 0:
