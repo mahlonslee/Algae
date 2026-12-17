@@ -60,6 +60,14 @@ function Invoke-Py {
     if ($LASTEXITCODE -ne 0) { throw "Stopped: '$($args[0]) $($args[1])' exited with code $LASTEXITCODE." }
 }
 
+# Effort and thinking settings that batch_run.py build does not write.
+function Set-Params($p) {
+    $extra = @()
+    if ($p.Effort) { $extra += @('--effort', $p.Effort) }
+    if ($p.Thinking) { $extra += @('--thinking', $p.Thinking) }
+    if ($extra) { Invoke-Py (J $Here 'set_request_params.py') --job $p.Job @extra }
+}
+
 function Copy-PilotOutputs([string]$Job) {
     $src = J $Jobs $Job 'pilot'
     $dst = J $Work 'results' $Job
@@ -89,7 +97,10 @@ if ($Only -in 'all', 'code-review') {
     $pilots += @{ Job = "cr-pilot-$Tag"; Title = 'Workflow 6: code review, 3 items, Sonnet'; Ext = '.md'; N = 3
         Gather = $null
         Inputs = (J $Here 'code_review' 'inputs')
-        Instructions = (J $Here 'code_review' 'instructions.md'); Model = 'sonnet'; MaxTokens = '6000' }
+        # Sonnet 5.5 thinks by default and thinking counts against max_tokens: the first pilot
+        # (6000 tokens, default effort high) spent them all on thinking and wrote no review.
+        Instructions = (J $Here 'code_review' 'instructions.md'); Model = 'sonnet'; MaxTokens = '16000'
+        Effort = 'medium' }
 }
 if ($Only -in 'all', 'tier5') {
     $in = J $Work 'tier5-pilot'
@@ -129,11 +140,13 @@ try {
         if ($Lane -eq 'realtime') {
             $build += '--force'  # a pilot-only job may be rebuilt; a submitted batch job never is
             Invoke-Py @build
+            Set-Params $p
             Clear-Pilot $p.Job
             Invoke-Py $BatchRun pilot --job $p.Job -n $p.N --ext $p.Ext
             Copy-PilotOutputs $p.Job
         } else {
             Invoke-Py @build
+            Set-Params $p
             # --no-pilot only silences the reminder that no real-time pilot was run: this batch is the pilot.
             Invoke-Py $BatchRun submit --job $p.Job --no-pilot
             $submitted += $p

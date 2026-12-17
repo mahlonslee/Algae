@@ -6,7 +6,7 @@ The three pilots together should cost **about $0.16, at most about $0.21**, almo
 
 | Pilot | Plan workflow | Items | Model | Lane | Expected | Worst case |
 |---|---|---|---|---|---|---|
-| Code review | 6 | 3: package 3 Revision 6, PR 27, PR 28 | Sonnet | Batch, 50% off | $0.16 | $0.20 |
+| Code review | 6 | 3: package 3 Revision 6, PR 27, PR 28 | Sonnet, effort medium | Batch, 50% off | $0.25 | $0.37 |
 | Tier-5 run sorting | 3 | 5 tier-5 runs | Haiku | Batch, 50% off | under $0.01 | under $0.01 |
 | Habitat metadata | 2 | 4 pilot runs: acid hot spring, marine, snow and ice, lichen | Haiku | Batch, 50% off | under $0.01 | under $0.01 |
 
@@ -17,10 +17,11 @@ The pilot items go to the Message Batches API as three small batches, submitted 
 Against [batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing), [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and [pricing](https://platform.claude.com/docs/en/about-claude/pricing):
 
 - **Discount:** 50% off input and output for Message Batches requests only. Nothing here uses `claude -p`, the Agent SDK or Managed Agents.
-- **Unsupported features:** none used. No `stream`, `speed` (fast mode), `fallbacks` or async tools, and every `max_tokens` is 500 to 6,000.
+- **Unsupported features:** none used. No `stream`, `speed` (fast mode), `fallbacks` or async tools, and every `max_tokens` is 500 to 16,000.
 - **Limits:** the largest job, all 738 tier-5 runs, is about 6 MB, far under 100,000 requests and 256 MB. Each `custom_id` is at most 59 characters of letters, digits, `_` and `-`, and is unique. Results are matched by `custom_id`, not by order.
 - **Caching:** `build` adds `cache_control` `{"type": "ephemeral", "ttl": "1h"}` to the shared system prompt when a job has 2 or more items and the prompt reaches the 512-token minimum for a cached prefix. All three jobs qualify, at about 1,000 to 2,300 tokens of instructions. The 1-hour TTL is the one the docs recommend for batches. Hits are best effort (30% to 98%). On 3 to 5 items caching saves nothing, but the pilots keep it so they match the full runs.
 - **Expiry and retention:** unfinished requests expire after 24 hours and are not billed. `wait` stops after 25 hours, and results are collected straight away, well inside the 29 days they are kept.
+- **Thinking counts against `max_tokens`.** Sonnet 5.5 and Haiku 5.5 think by default (adaptive thinking; Sonnet's default effort is high, Haiku's medium), and the thinking tokens are billed as output and come out of `max_tokens`. The first code-review pilot (2026-12-17, `max_tokens` 6,000) spent every token thinking and returned no review text, for $0.22. The code review now uses `max_tokens` 16,000 at effort medium, set by `set_request_params.py` after `build`, which does not write these settings. `--thinking off` turns thinking off (Sonnet 5.5 takes `between_tools`, Haiku `disabled`).
 - **Prices:** the skill's price table (verified 2026-12-13) matches the pricing page. Batch rates: Haiku 5.5 $0.05 / $0.25, Sonnet 5.5 $1 / $5, Opus 5.5 $2 / $10 per million input / output tokens. Haiku prompts over 100,000 tokens cost 5 times as much, and no item here comes near that. Web search, used later by workflow 4, is $10 per 1,000 searches and is not discounted; the plan's estimate already counts it at full price.
 
 ## Rules these scripts follow
@@ -114,4 +115,4 @@ py $S\batch_run.py submit --job t5-all-20261218
 py $S\batch_run.py wait --job t5-all-20261218 --out api_jobs\work\results\t5-all --ext .json
 ```
 
-Habitat metadata for the pilot's genomes follows the same pattern, once bins exist. It uses `--table` pointing at the pilot shortlist and `--runs` listing the runs behind the HQ and MQ bins. Code review of a new PR: make an input with `gather_review.py --git-commit <sha>`, then `build` and `submit` as above with `--model sonnet --max-tokens 6000`.
+Habitat metadata for the pilot's genomes follows the same pattern, once bins exist. It uses `--table` pointing at the pilot shortlist and `--runs` listing the runs behind the HQ and MQ bins. Code review of a new PR: make an input with `gather_review.py --git-commit <sha>`, then `build` as above with `--model sonnet --max-tokens 16000`, then `py set_request_params.py --job <job> --effort medium`, then `submit`.
