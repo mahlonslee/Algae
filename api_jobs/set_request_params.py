@@ -20,6 +20,7 @@ import sys
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # How each model family turns thinking off (Sonnet 5.5 rejects "disabled").
+# Prefixes, so a dated or suffixed ID still matches.
 THINKING_OFF = {"claude-sonnet-5-5": {"type": "between_tools"}}
 
 
@@ -33,7 +34,8 @@ def apply(params, effort=None, thinking=None):
         params.setdefault("output_config", {})["effort"] = effort
     if thinking == "off":
         model = params.get("model", "")
-        params["thinking"] = THINKING_OFF.get(model, {"type": "disabled"})
+        off = next((v for k, v in THINKING_OFF.items() if model.startswith(k)), {"type": "disabled"})
+        params["thinking"] = dict(off)
     elif thinking == "adaptive":
         params["thinking"] = {"type": "adaptive"}
     return params
