@@ -24,7 +24,7 @@ jobs:
   gate:
     name: ci-gate
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 45
     steps:
       - name: Wait for the Windows and Linux checks
         env:
@@ -61,5 +61,5 @@ jobs:
               quiet=0
               echo "$pending check(s) or workflow run(s) still running"
             fi
-            sleep 30
+            sleep 60
           done

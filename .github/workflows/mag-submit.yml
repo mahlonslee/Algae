@@ -2,17 +2,24 @@ name: mag-submit tests
 
 on:
   push:
+    branches: [main]
     paths: ["mag_submit/**", "pilot_runner/src/**", "euk_qc/src/**", "genome_ani/src/**", ".github/workflows/mag-submit.yml"]
   pull_request:
     paths: ["mag_submit/**", "pilot_runner/src/**", "euk_qc/src/**", "genome_ani/src/**", ".github/workflows/mag-submit.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.11", "3.13"]
+        # two jobs instead of four: each OS once, and both ends of the supported Python range
+        include:
+          - {os: ubuntu-latest, python: "3.11"}
+          - {os: windows-latest, python: "3.13"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

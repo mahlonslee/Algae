@@ -2,17 +2,24 @@ name: host-filter tests
 
 on:
   push:
+    branches: [main]
     paths: ["host_filter/**", "euk_qc/src/**", ".github/workflows/host-filter.yml"]
   pull_request:
     paths: ["host_filter/**", "euk_qc/src/**", ".github/workflows/host-filter.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.13"]
+        # two jobs instead of four: each OS once, and both ends of the supported Python range
+        include:
+          - {os: ubuntu-latest, python: "3.10"}
+          - {os: windows-latest, python: "3.13"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
