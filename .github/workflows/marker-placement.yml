@@ -2,18 +2,26 @@ name: marker-placement tests
 
 on:
   push:
+    branches: [main]
     paths: ["marker_placement/**", ".github/workflows/marker-placement.yml"]
   pull_request:
     paths: ["marker_placement/**", ".github/workflows/marker-placement.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.13"]
+        # two jobs instead of four: each OS once, and both ends of the supported Python range
+        include:
+          - {os: ubuntu-latest, python: "3.10"}
+          - {os: windows-latest, python: "3.13"}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

@@ -6,10 +6,15 @@ name: cross-os solver check
 
 on:
   push:
+    branches: [main]
     paths: ["mag-research-algae/**", "cross_os/**", ".github/workflows/cross-os.yml"]
   pull_request:
     paths: ["mag-research-algae/**", "cross_os/**", ".github/workflows/cross-os.yml"]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-assemble:
@@ -88,6 +93,7 @@ jobs:
   compare:
     needs: build-and-assemble
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4

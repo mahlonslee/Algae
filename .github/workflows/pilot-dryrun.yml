@@ -5,12 +5,15 @@ name: pilot runner dry run (Windows, real tools)
 # euk_qc and algae_markers, and stand-ins for the assembler and the solver. Every data
 # folder has a space in its path, as C:\LLM Projects does. See pilot_runner/dryrun/.
 
+# Manual only (Actions tab > this workflow > Run workflow). It downloads real SRA reads from
+# NCBI, so it must not run on every push: the project's compute rule keeps genome data off
+# GitHub runners. Run it at most once before a pilot batch, after the PC dry run passes.
 on:
   workflow_dispatch:
-  push:
-    paths: ["pilot_runner/**", "euk_qc/**", "marker_placement/**", ".github/workflows/pilot-dryrun.yml"]
-  pull_request:
-    paths: ["pilot_runner/**", "euk_qc/**", "marker_placement/**", ".github/workflows/pilot-dryrun.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   dryrun:
@@ -25,7 +28,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Tools from the cache (downloaded once, not on every run)
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\bio\bin
+            C:\bio\mafft
+          key: dryrun-tools-sra-current-diamond-2.2.9-blast-latest-v1
+
       - name: Install sra-tools
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"
           New-Item -ItemType Directory -Force C:\bio\bin, C:\bio\dl | Out-Null
@@ -38,14 +51,16 @@ jobs:
           Copy-Item "$($b.DirectoryName)\*" C:\bio\bin -Recurse -Force
 
       - name: Install DIAMOND
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference = "Stop"; Set-Location C:\bio\dl
-          curl.exe -fsSL -o diamond.zip https://github.com/bbuchfink/diamond/releases/latest/download/diamond-windows.zip
+          curl.exe -fsSL -o diamond.zip https://github.com/bbuchfink/diamond/releases/download/v2.2.9/diamond-windows.zip
           New-Item -ItemType Directory -Force diamond | Out-Null
           tar -xf diamond.zip -C diamond
           Copy-Item (Get-ChildItem diamond -Recurse -Filter diamond.exe | Select-Object -First 1).FullName C:\bio\bin
 
       - name: Install BLAST+
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference = "Stop"; Set-Location C:\bio\dl
           $base = "https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/"
@@ -57,6 +72,7 @@ jobs:
           Copy-Item "$($b.DirectoryName)\*" C:\bio\bin -Force
 
       - name: Install MAFFT
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference = "Stop"; Set-Location C:\bio\dl
           $page = curl.exe -sSL https://mafft.cbrc.jp/alignment/software/windows.html | Out-String
@@ -76,6 +92,7 @@ jobs:
           Add-Content $env:GITHUB_PATH $m.DirectoryName
 
       - name: Install FastTree
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
           $ok = $false
           foreach ($u in @("https://morgannprice.github.io/fasttree/FastTree.exe",
@@ -85,6 +102,12 @@ jobs:
           }
           if (-not $ok) { throw "could not download FastTree.exe" }
           Get-ChildItem C:\bio\bin -Filter *.exe | Select-Object -ExpandProperty Name
+
+      - name: MAFFT on PATH (cache hit)
+        if: steps.tools.outputs.cache-hit == 'true'
+        run: |
+          $m = Get-ChildItem C:\bio\mafft -Recurse -Filter mafft.bat | Select-Object -First 1
+          Add-Content $env:GITHUB_PATH $m.DirectoryName
 
       - name: Tool versions
         run: |

@@ -2,17 +2,24 @@ name: genome-ani tests
 
 on:
   push:
+    branches: [main]
     paths: ["genome_ani/**", ".github/workflows/genome-ani.yml"]
   pull_request:
     paths: ["genome_ani/**", ".github/workflows/genome-ani.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.13"]
+        # two jobs instead of four: each OS once, and both ends of the supported Python range
+        include:
+          - {os: ubuntu-latest, python: "3.10"}
+          - {os: windows-latest, python: "3.13"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
