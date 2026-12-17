@@ -213,3 +213,22 @@ def test_committed_review_inputs_exist():
     assert "part 3 of 3" in wp3 and "## Results (wp3_rev6.results.md)" in wp3
     # the benchmark review itself must never leak into the input
     assert "Must close before merge" not in wp3
+
+
+def test_set_request_params(tmp_path, monkeypatch):
+    jd = tmp_path / "jobs" / "j1"
+    jd.mkdir(parents=True)
+    reqs = [{"custom_id": "a", "params": {"model": "claude-sonnet-5-5", "max_tokens": 16000}},
+            {"custom_id": "b", "params": {"model": "claude-haiku-5-5", "max_tokens": 500}}]
+    (jd / "requests.jsonl").write_text("\n".join(json.dumps(r) for r in reqs) + "\n", encoding="utf-8")
+    monkeypatch.setenv("OFFLOAD_HOME", str(tmp_path))
+    script = str(HERE.parent / "set_request_params.py")
+    assert subprocess.run([sys.executable, script, "--job", "j1", "--effort", "medium",
+                           "--thinking", "off"]).returncode == 0
+    got = [json.loads(ln) for ln in (jd / "requests.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert got[0]["params"]["output_config"] == {"effort": "medium"}
+    assert got[0]["params"]["thinking"] == {"type": "between_tools"}
+    assert got[1]["params"]["thinking"] == {"type": "disabled"}
+    assert got[1]["params"]["max_tokens"] == 500
+    (jd / "state.json").write_text("{}", encoding="utf-8")
+    assert subprocess.run([sys.executable, script, "--job", "j1", "--effort", "low"]).returncode == 1
