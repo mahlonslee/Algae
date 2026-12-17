@@ -44,3 +44,38 @@ def test_flags_can_be_disabled():
     p = Params(missing_rank_flag=False, reference_gap_pident=0.0)
     calls = [call(100_000, GREEN, 45.0) for _ in range(18)] + [call(100_000, PELAGO, 55.0) for _ in range(2)]
     assert chimera(calls, p)["flags"] == []
+
+
+RED = ("Eukaryota", None, "Rhodophyta", "Cyanidiophyceae", "Cyanidiales", None, "Cyanidioschyzon", None)
+DIATOM = ("Eukaryota", None, None, "Bacillariophyceae", "Naviculales", None, "Phaeodactylum", None)
+
+
+def test_no_missing_rank_flag_when_own_lineage_lacks_the_rank():
+    for own in (RED, DIATOM):
+        out = chimera([call(100_000, own, 80.0) for _ in range(20)], Params())
+        assert not any(f.startswith("missing_rank") for f in out["flags"]), own
+
+
+def test_diatom_bin_ranks_without_names_are_not_flagged():
+    # the bin's own lineage has no kingdom or phylum, so those ranks can't judge anything;
+    # a pelagophyte in it is left to the class-rank warning
+    calls = [call(100_000, DIATOM, 80.0) for _ in range(18)] + [call(100_000, PELAGO, 55.0) for _ in range(2)]
+    out = chimera(calls, Params())
+    assert out["status"] == chimera(calls, Params(missing_rank_flag=False))["status"]
+    assert not any(f.startswith("missing_rank") for f in out["flags"])
+    assert out["missing_rank"]["phylum"]["own_lineage_unranked"] is True
+
+
+def test_no_flag_when_most_of_bin_is_unranked_even_across_classes():
+    # a diatom bin whose contigs vote for several diatom classes, none with a kingdom
+    other = ("Eukaryota", None, None, "Mediophyceae", "Thalassiosirales", None, "Thalassiosira", None)
+    calls = [call(100_000, DIATOM, 80.0) for _ in range(10)] + [call(100_000, other, 80.0) for _ in range(10)]
+    out = chimera(calls, Params())
+    assert not any(f.startswith("missing_rank") for f in out["flags"])
+    assert out["missing_rank"]["kingdom"]["own_lineage_unranked"] is True
+
+
+def test_red_bin_with_pelagophyte_flags_at_phylum_not_kingdom():
+    calls = [call(100_000, RED, 80.0) for _ in range(18)] + [call(100_000, PELAGO, 55.0) for _ in range(2)]
+    flags = [f for f in chimera(calls, Params())["flags"] if f.startswith("missing_rank")]
+    assert len(flags) == 1 and "phylum" in flags[0]

@@ -386,7 +386,7 @@ def ploidy_check(surplus, by_id, cross_markers, params: Params) -> dict:
     seen_tiara = set()
     for m, copies in surplus.items():
         seqs, cids = [], []
-        for cid, start, end in copies:
+        for cid, start, end in sorted(copies, key=lambda c: (c[0], -1 if c[1] is None else c[1], -1 if c[2] is None else c[2])):
             call = by_id.get(cid)
             if call is None:
                 continue
@@ -453,7 +453,7 @@ def _one_locus(copies, by_id, params: Params) -> bool:
     organism differ, so they are left as duplicates. Needs the contig
     sequences; without them nothing is collapsed."""
     seqs = []
-    for cid, start, end in copies:
+    for cid, start, end in sorted(copies, key=lambda c: (c[0], -1 if c[1] is None else c[1], -1 if c[2] is None else c[2])):
         call = by_id.get(cid)
         if call is None or start is None or end is None:
             return False
@@ -526,22 +526,30 @@ def chimera(calls, params: Params) -> dict:
                      f"{params.reference_gap_pident:.0f}%); the chimera verdict is less reliable for a "
                      f"poorly referenced lineage. Verdict unchanged")
     missing = {}
+    own_class = per_rank.get("class", {}).get("dominant")
     if params.missing_rank_flag:
         for rank in params.chimera_ranks:
             i = RANKS.index(rank)
-            unnamed_bp = assigned_bp = 0
+            unnamed_bp = assigned_bp = own_bp = 0
             for k in nuclear:
                 if k.vote is None or k.vote.n_loci < params.min_loci_for_call:
                     continue
                 lin = k.vote.lineage
                 if lin.at(rank):
                     assigned_bp += k.contig.length
+                elif own_class and lin.at("class") == own_class:
+                    own_bp += k.contig.length
+                    continue        # the bin's own lineage has no name at this rank (red algae, diatoms)
                 elif any(lin.ranks[j] for j in range(i + 1, len(RANKS))):
                     unnamed_bp += k.contig.length
             if unnamed_bp:
                 share = unnamed_bp / ((assigned_bp + unnamed_bp) or 1)
-                missing[rank] = {"bp": unnamed_bp, "share": round(share, 4)}
-                if unnamed_bp >= params.min_foreign_bp and share > params.max_foreign_fraction:
+                # at least half the voted bp unranked here: the bin's own lineage most likely has
+                # no name at this rank (diatoms and ciliates have no kingdom), so report, don't flag
+                own_unranked = unnamed_bp + own_bp >= assigned_bp
+                missing[rank] = {"bp": unnamed_bp, "share": round(share, 4), "own_lineage_unranked": own_unranked}
+                if (not own_unranked and unnamed_bp >= params.min_foreign_bp
+                        and share > params.max_foreign_fraction):
                     flags.append(f"missing_rank: {share:.1%} of assigned bp has no {rank} name in the "
                                  f"taxonomy and is not counted at {rank}; it may be foreign (e.g. "
                                  f"stramenopiles). Verdict unchanged")
