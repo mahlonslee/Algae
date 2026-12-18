@@ -108,7 +108,9 @@ if ($Only -in 'all', 'tier5') {
         Gather = @((J $Here 'ncbi_text.py'), '--table', (J $Here 'tier5_triage' 'tier5_runs.csv'),
             '--runs', (J $Here 'tier5_triage' 'pilot_runs.txt'), '--out', $in)
         Inputs = $in
-        Instructions = (J $Here 'tier5_triage' 'instructions.md'); Model = 'haiku'; MaxTokens = '500' }
+        # Haiku 5.5 also thinks by default; at 500 tokens one of five first-pilot answers was cut short.
+        Instructions = (J $Here 'tier5_triage' 'instructions.md'); Model = 'haiku'; MaxTokens = '1000'
+        Thinking = 'off' }
 }
 if ($Only -in 'all', 'habitat') {
     $in = J $Work 'habitat-pilot'
@@ -118,7 +120,9 @@ if ($Only -in 'all', 'habitat') {
             '--columns', 'acc,bioproject,biosample,organism,habitat,source,lat_lon,country',
             '--runs', (J $Here 'habitat_metadata' 'pilot_runs.txt'), '--out', $in)
         Inputs = $in
-        Instructions = (J $Here 'habitat_metadata' 'instructions.md'); Model = 'haiku'; MaxTokens = '1500' }
+        # At 1500 tokens with thinking on, all four first-pilot answers were cut short.
+        Instructions = (J $Here 'habitat_metadata' 'instructions.md'); Model = 'haiku'; MaxTokens = '3000'
+        Thinking = 'off' }
 }
 
 # Phase 1: gather, build and send each pilot. In the batch lane all three are submitted
