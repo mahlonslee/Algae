@@ -1,0 +1,114 @@
+import csv
+
+import pytest
+
+from research_register import Register, seed_from_pilot
+from research_register.cli import main
+
+BINS = (
+    "job\tbin\tkind\ttier\tcompleteness\tnovelty\tani_call\tani_ref\tcall\tneeds_review\tplastid_taxon\tplastid_identity\n"
+    "S1\tb1\tnuclear_bin\tHQ\t90\tknown_species\tknown_species\tGCF_1\tknown_species\t\t\t\n"
+    "S1\tb2\torganelle_fragment\t\t\tnew_family_candidate\t\t\torganelle:new_family_candidate\t\tEuglena\t85.63\n"
+    "S1\tb3\tnuclear_bin\trejected\t\t\t\t\trejected\t\t\t\n"
+    "S2\tb1\tnuclear_bin\tMQ\t70\t\tno_close_genome\t\tknown_species\t\t\t\n"
+)
+
+
+@pytest.fixture
+def reg(tmp_path):
+    return Register(tmp_path / "reg")
+
+
+def write_bins(tmp_path):
+    p = tmp_path / "pilot_bins.tsv"
+    p.write_text("\ufeff" + BINS, encoding="utf-8")
+    return p
+
+
+def test_seed_selects_and_maps(reg, tmp_path):
+    n = seed_from_pilot(reg, write_bins(tmp_path), "run1")
+    assert n == 3  # rejected bin with no call is skipped
+    v = {(r["job"], r["bin"]): r["verdict"] for r in reg.rebuild_verdicts()}
+    assert v[("S1", "b1")] == "known_species"
+    assert v[("S1", "b2")] == "candidate_new_genus_or_deeper"
+    assert v[("S2", "b1")] == "known_species_no_genome"
+
+
+def test_seed_is_idempotent(reg, tmp_path):
+    p = write_bins(tmp_path)
+    seed_from_pilot(reg, p, "run1")
+    assert seed_from_pilot(reg, p, "run1") == 0
+    assert len(reg.entries()) == 3
+    assert seed_from_pilot(reg, p, "run2") == 3  # a new run is new evidence
+
+
+def test_verdict_change_keeps_history(reg, tmp_path):
+    seed_from_pilot(reg, write_bins(tmp_path), "run1")
+    reg.add(job="S1", bin="b2", source="mgdb", method="seq_search", query_id="abc123#456",
+            target="env protein", value="99.1", result="RpoB 99.1% over 456 aa",
+            verdict_after="previously_observed_unnamed", reason="close environmental match")
+    h = reg.history("S1", "b2")
+    assert [e["verdict_after"] for e in h] == ["candidate_new_genus_or_deeper", "previously_observed_unnamed"]
+    cur = [r for r in reg.rebuild_verdicts() if r["bin"] == "b2"][0]
+    assert cur["verdict"] == "previously_observed_unnamed" and cur["n_entries"] == 2
+    # evidence without a verdict does not reset the verdict
+    reg.add(job="S1", bin="b2", source="literature", result="E. mutabilis reported from acid springs")
+    cur = [r for r in reg.rebuild_verdicts() if r["bin"] == "b2"][0]
+    assert cur["verdict"] == "previously_observed_unnamed" and cur["n_entries"] == 3
+
+
+def test_reseed_keeps_reviewed_verdict(reg, tmp_path):
+    p = write_bins(tmp_path)
+    seed_from_pilot(reg, p, "run1")
+    reg.add(job="S1", bin="b2", source="organelle_ani", verdict_after="known_species", reason="plastid ANI 99%")
+    seed_from_pilot(reg, p, "run2")
+    v = {(r["job"], r["bin"]): r["verdict"] for r in reg.rebuild_verdicts()}
+    assert v[("S1", "b2")] == "known_species"
+    assert reg.history("S1", "b2")[-1]["verdict_after"] == ""
+    assert v[("S1", "b1")] == "known_species"  # unreviewed bins follow the new run
+
+
+def test_validation(reg):
+    with pytest.raises(ValueError):
+        reg.add(job="S", bin="b", source="nope")
+    with pytest.raises(ValueError):
+        reg.add(job="S", bin="b", source="manual", verdict_after="new_kingdom", reason="x")
+    with pytest.raises(ValueError):
+        reg.add(job="S", bin="b", source="manual", verdict_after="unresolved", reason="")
+    with pytest.raises(ValueError):
+        reg.add(job="S 1", bin="b", source="manual")
+
+
+def test_tabs_newlines_folded(reg):
+    reg.add(job="S", bin="b", source="manual", result="a\tb\nc")
+    assert reg.entries()[0]["result"] == "a b c"
+
+
+def test_seen_and_freeze(reg):
+    raw = reg.freeze_raw("mgdb", "S", "b", {"hits": [1, 2]}, "abc#10")
+    assert (reg.root / raw).exists() and raw.startswith("raw/mgdb/")
+    assert reg.freeze_raw("mgdb", "S", "b", {"hits": [1, 2]}, "abc#10") == raw
+    reg.add(job="S", bin="b", source="mgdb", method="protein_get", query_id="abc#10", raw_path=raw)
+    assert len(reg.seen("abc#10")) == 1
+    assert reg.seen("abc#10", "seq_search") == []
+    assert reg.seen("zzz") == []
+
+
+def test_cli_roundtrip(tmp_path, capsys):
+    root = str(tmp_path / "reg")
+    rawf = tmp_path / "hits.json"
+    rawf.write_text('{"hits": []}', encoding="utf-8")
+    assert main(["--root", root, "add", "--job", "S", "--bin", "b", "--source", "mgdb",
+                 "--method", "seq_search", "--query-id", "q#1", "--raw-json", str(rawf),
+                 "--verdict", "unresolved", "--reason", "no hits is not novelty"]) == 0
+    assert main(["--root", root, "seen", "q#1"]) == 0
+    assert main(["--root", root, "seen", "q#2"]) == 1
+    assert main(["--root", root, "add", "--job", "S", "--bin", "b", "--source", "manual",
+                 "--verdict", "unresolved"]) == 2  # verdict without reason
+    capsys.readouterr()
+    assert main(["--root", root, "show", "--job", "S", "--bin", "b"]) == 0
+    out = capsys.readouterr().out
+    assert "query=q#1" in out and "no hits is not novelty" in out
+    with open(tmp_path / "reg" / "evidence.tsv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    assert rows[0]["raw_path"].startswith("raw/mgdb/")
