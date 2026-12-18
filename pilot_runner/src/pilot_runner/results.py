@@ -360,6 +360,89 @@ ORGANELLE_TYPES = ("plastid", "mitochondrion", "organelle_untyped")             
 ORGANELLE_KINDS = ("organelle_circle", "organelle_fragment")
 
 
+# Organelle protein check. euk_qc's DIAMOND run (qc/diamond.tsv: blastx of every binned
+# contig, --range-culling --top 10, so up to the hits within 10% of each region's best score)
+# also covers organelle contigs, and organelle genes are compact and well represented in
+# RefSeq organelle genomes and EukProt. Most protein loci almost identical to one taxon mean
+# the organelle belongs to a sequenced species, whatever a single rRNA or rbcL match says.
+ORG_PROT_CLOSE = 95.0      # % amino-acid identity to a taxon for a locus to count for it
+ORG_PROT_MIN_LOCI = 5      # loci near-identical to one taxon needed to call the organelle known ...
+ORG_PROT_MIN_FRACTION = 0.5    # ... and the share of all protein loci they must make up
+ORG_PROT_MIN_LEN = 60      # aligned residues for a hit to count
+ORG_PROT_OVERLAP = 0.5     # reciprocal overlap: share of the longer hit two hits must overlap to be one locus
+
+
+def read_organelle_hits(path: Path | None, bins) -> dict[str, list[tuple]] | None:
+    """DIAMOND hits on the contigs of the given organelle bins, keyed by bin, as
+    (contig, start, end, strand, pident, bitscore, taxids, sseqid). Contigs are named
+    <bin>_c<n>...; the longest matching bin name wins. None when the file is missing."""
+    if path is None or not path.is_file():
+        return None
+    out: dict[str, list[tuple]] = {}
+    names = sorted(bins, key=len, reverse=True)
+    if not names:
+        return out
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 9:
+                continue
+            q = f[0]
+            b = next((n for n in names if q.startswith(n + "_c")), None)
+            if b is None:
+                continue
+            try:
+                q0, q1, aln = int(f[4]), int(f[5]), int(f[3])
+                hit = (q, min(q0, q1), max(q0, q1), "+" if q1 >= q0 else "-", float(f[2]), float(f[7]),
+                       tuple(t for t in f[8].split(";") if t.strip()), f[1])
+            except ValueError:
+                continue
+            if aln >= ORG_PROT_MIN_LEN:
+                out.setdefault(b, []).append(hit)
+    return out
+
+
+def _same_locus(a: tuple, b: tuple) -> bool:
+    if a[0] != b[0] or a[3] != b[3]:
+        return False
+    ov = min(a[2], b[2]) - max(a[1], b[1])
+    return ov > 0 and ov >= ORG_PROT_OVERLAP * max(a[2] - a[1], b[2] - b[1])
+
+
+def organelle_protein_evidence(hits: list[tuple]) -> dict:
+    """Group hits into protein loci (same contig and strand, reciprocal overlap), then count
+    for each taxon the loci where any of its hits reaches ORG_PROT_CLOSE, so a closer hit to
+    the true species is not lost behind a longer one with a higher bit score."""
+    loci: list[list[tuple]] = []
+    for h in sorted(hits, key=lambda h: -h[5]):
+        for lc in loci:
+            if _same_locus(lc[0], h):
+                lc.append(h)
+                break
+        else:
+            loci.append([h])
+    if not loci:
+        return {}
+    per_tax: dict[str, int] = {}
+    close = 0
+    for lc in loci:
+        taxa = {t for h in lc if h[4] >= ORG_PROT_CLOSE for t in h[6]}
+        close += bool(taxa) or any(h[4] >= ORG_PROT_CLOSE for h in lc)
+        for t in taxa:
+            per_tax[t] = per_tax.get(t, 0) + 1
+    best_tax, best_n = max(per_tax.items(), key=lambda kv: (kv[1], kv[0])) if per_tax else ("", 0)
+    example = max((h for lc in loci for h in lc if best_tax in h[6] and h[4] >= ORG_PROT_CLOSE),
+                  key=lambda h: h[5], default=None)
+    best = sorted(max(h[4] for h in lc) for lc in loci)
+    return {"loci": len(loci), "close": close, "taxid": best_tax, "taxid_loci": best_n,
+            "example": example[7] if example else "", "median": best[len(best) // 2]}
+
+
+def organelle_known(prot: dict) -> bool:
+    n, total = prot.get("taxid_loci", 0), prot.get("loci", 0)
+    return n >= ORG_PROT_MIN_LOCI and total > 0 and n / total >= ORG_PROT_MIN_FRACTION
+
+
 def _kb(v) -> str:
     x = _f(v)
     return f"{x / 1e3:.1f}" if x else ""
@@ -406,8 +489,9 @@ FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
 def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[dict],
             rules: NoveltyRules, circular: bool, count_tiers, org: dict | None = None,
             paired: dict | None = None, ani: dict | None = None, nuclear_18s: int | None = None,
-            linked: dict | None = None) -> dict:
+            linked: dict | None = None, prot: dict | None = None) -> dict:
     qc = qc or {}
+    prot = prot or {}
     summ = summ or {}
     org = org or {}
     paired = paired or {}
@@ -445,6 +529,13 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
                           recorded or p.get("novelty", ""))
     nuc_call, nuc_src = call_for(pn, summ.get("nuclear_novelty", ""))
     pla_call, pla_src = call_for(pp, summ.get("plastid_novelty", ""))
+    org_review = []
+    if kind in ORGANELLE_KINDS and org_type == "mitochondrion" and pp and pp.get("marker") == "16S_plastid" \
+            and not _i(summ.get("n_rbcL")):
+        # a "plastid 16S" on a contig whose proteins are mitochondrial is the mitochondrial
+        # rRNA matched against plastid references: no plastid novelty can rest on it
+        pla_call, pla_src = "", ""
+        org_review.append("plastid_16S_on_mitochondrion")
 
     # The headline novelty is the more conservative of the two markers: a plastid-only
     # gap is often a reference gap (marker_placement README), so a claim needs both.
@@ -502,7 +593,21 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     elif ani_call == "new_species" and novelty == "known_species" and tier in count_tiers:
         # a related genome exists but below 95%: the 18S may not separate the two species
         review.append("ani_new_species_markers_known")
-    review = sorted(set(review))
+    prot_known = (kind in ORGANELLE_KINDS and organelle_known(prot)
+                  and call not in ("rejected", "host", "not_algal"))
+    if prot_known:
+        marker_call = call
+        call = "organelle:known_species"
+        basis = (f"organelle proteins: {prot['taxid_loci']} of {prot['loci']} loci >= {ORG_PROT_CLOSE:g}% aa "
+                 f"to taxid {prot['taxid']} (e.g. {prot['example']})"
+                 + (f" (markers: {marker_call})" if marker_call not in ("unplaced", "organelle:known_species") else ""))
+        if marker_call.startswith("organelle:new_"):
+            org_review.append("organelle_proteins_known_markers_novel")
+    elif kind in ORGANELLE_KINDS and prot.get("close") and call.startswith("organelle:new_"):
+        org_review.append("organelle_protein_close_relative")
+    if kind in ORGANELLE_KINDS and prot.get("missing"):
+        org_review.append("organelle_protein_check_missing")
+    review = sorted(set(review + org_review))
     # A novelty claim needs a named 18S: a plastid-only call is often a reference gap.
     novel = call.startswith("new_") and tier in count_tiers and has_18s
     if call.startswith("new_") and not has_18s:
@@ -569,6 +674,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "ani_call": ani_call, "ani": ani.get("ani", ""), "ani_af": ani.get("af_query", ""),
         "ani_ref": ani.get("best_ref", ""), "ani_organism": ani_org, "ani_group": ani.get("best_group", ""),
         "first_genome": "yes" if first_genome else "",
+        "organelle_protein_loci": prot.get("loci", ""), "organelle_protein_close": prot.get("close", ""),
+        "organelle_protein_taxid": prot.get("taxid", ""), "organelle_protein_taxid_loci": prot.get("taxid_loci", ""),
+        "organelle_protein_median": prot.get("median", ""),
         "novelty": novelty, "novelty_basis": basis,
         "novelty_source": ",".join(sorted({s for s in (nuc_src, pla_src) if s})),
         "call": call, "algal": "yes" if algal else "", "algal_group": group or "",
@@ -611,6 +719,7 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
     org_by = {r.get("file", ""): r for r in out.organelles if r.get("file")}
     paired_by = {r.get("bin", ""): r for r in out.paired if r.get("bin")}
     org_names = [n for n, r in org_by.items() if r.get("category") in ORGANELLE_TYPES]
+    org_hits = read_organelle_hits(out.qc_dir.parent / "diamond.tsv" if out.qc_dir else None, org_names)
     rows = []
     for name in list(dict.fromkeys(list(qc_by) + list(bins_by) + org_names)):
         rows.append(bin_row(job, name, qc_by.get(name), bins_by.get(name), pls_by.get(name, []), rules,
@@ -618,7 +727,10 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
                             org_by.get(name), paired_by.get(name), ani_by.get(name),
                             nuclear_18s_loci(out.qc_dir, name, out.loci)
                             if held_back_only_by_rrna(qc_by.get(name)) else None,
-                            linked=linked_by.get(name)))
+                            linked=linked_by.get(name),
+                            prot=(({"missing": True} if org_hits is None
+                                   else organelle_protein_evidence(org_hits.get(name, [])))
+                                  if name in org_names else None)))
     rows.sort(key=_tier_key)
 
     s = st["stages"]
@@ -675,6 +787,8 @@ BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind
                "plastid_marker", "plastid_taxon", "plastid_identity", "plastid_novelty",
                "plastid_novelty_recorded", "plastid_tree", "plastid_tree_support",
                "ani_call", "ani", "ani_af", "ani_ref", "ani_organism", "ani_group", "first_genome",
+               "organelle_protein_loci", "organelle_protein_close", "organelle_protein_taxid",
+               "organelle_protein_taxid_loci", "organelle_protein_median",
                "novelty", "novelty_basis", "novelty_source", "call", "algal", "algal_group", "novel_candidate",
                "matches_expected_genus", "needs_review", "class", "flags", "reasons"]
 
