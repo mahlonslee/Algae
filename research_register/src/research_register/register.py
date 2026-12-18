@@ -20,7 +20,14 @@ from pathlib import Path
 EVIDENCE_FIELDS = [
     "entry_id", "recorded_utc", "job", "bin", "source", "method", "query_id",
     "target", "result", "value", "verdict_after", "reason", "raw_path", "recorded_by",
+    # added 2026-12-18 (review round 2): identity is only meaningful with its alignment context
+    "seq_type",          # aa | nt
+    "aln_len",           # aligned length (residues or bp)
+    "qcov",              # % of the query covered
+    "scov",              # % of the subject covered
+    "independence_key",  # rows sharing a key are one observation (e.g. same plastid, same source sample)
 ]
+METRIC_FIELDS = ("seq_type", "aln_len", "qcov", "scov", "independence_key")
 VERDICT_FIELDS = ["job", "bin", "verdict", "since_utc", "entry_id", "reason", "n_entries"]
 
 VERDICTS = (
@@ -89,14 +96,41 @@ class Register:
         if not self.evidence_path.exists():
             with open(self.evidence_path, "w", encoding="utf-8", newline="") as f:
                 csv.writer(f, delimiter="\t").writerow(EVIDENCE_FIELDS)
+            return
+        with open(self.evidence_path, encoding="utf-8", newline="") as f:
+            header = next(csv.reader(f, delimiter="\t"), [])
+        if header != EVIDENCE_FIELDS:
+            self._migrate(header)
+
+    def _migrate(self, header):
+        """Add new columns (empty for old rows). Rows are not changed otherwise;
+        the old file is kept beside it."""
+        old = set(header) - set(EVIDENCE_FIELDS)
+        if old:
+            raise ValueError(f"evidence.tsv has unknown columns {sorted(old)}")
+        rows = self.entries()
+        bak = self.evidence_path.with_name(f"evidence.tsv.bak-{now_utc()[:10]}-{len(rows)}rows")
+        if not bak.exists():
+            os.replace(self.evidence_path, bak)
+        tmp = self.evidence_path.with_suffix(".tsv.tmp")
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t", restval="")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, self.evidence_path)
 
     def add(self, *, job, bin, source, method="", query_id="", target="", result="",
             value="", verdict_after="", reason="", raw_path="", recorded_by="",
-            recorded_utc=None) -> dict:
+            recorded_utc=None, seq_type="", aln_len="", qcov="", scov="",
+            independence_key="") -> dict:
         if source not in SOURCES:
             raise ValueError(f"source must be one of {SOURCES}, got {source!r}")
         if verdict_after and verdict_after not in VERDICTS:
             raise ValueError(f"verdict must be one of {VERDICTS}, got {verdict_after!r}")
+        if seq_type not in ("", "aa", "nt"):
+            raise ValueError("seq_type must be aa or nt")
+        if value and source in ("mgdb", "plastid_marker", "18S", "organelle_ani") and not seq_type:
+            raise ValueError("an identity value needs seq_type (aa or nt)")
         if verdict_after and not _clean(reason):
             raise ValueError("a verdict needs a reason")
         for k, v in (("job", job), ("bin", bin)):
@@ -107,13 +141,14 @@ class Register:
             "recorded_utc": recorded_utc or now_utc(), "job": job, "bin": bin, "source": source,
             "method": method, "query_id": query_id, "target": target, "result": result,
             "value": value, "verdict_after": verdict_after, "reason": reason,
-            "raw_path": raw_path, "recorded_by": recorded_by,
+            "raw_path": raw_path, "recorded_by": recorded_by, "seq_type": seq_type,
+            "aln_len": aln_len, "qcov": qcov, "scov": scov, "independence_key": independence_key,
         }
         row = {k: _clean(v) for k, v in row.items()}
         n = len(self.entries()) + 1
         row["entry_id"] = f"E{n:06d}"
         with open(self.evidence_path, "a", encoding="utf-8", newline="") as f:
-            csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t").writerow(row)
+            csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t", restval="").writerow(row)
         self.rebuild_verdicts()
         return row
 

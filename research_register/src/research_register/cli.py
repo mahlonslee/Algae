@@ -41,6 +41,11 @@ def main(argv=None) -> int:
     a.add_argument("--reason", default="")
     a.add_argument("--raw-json", default="", help="file with the raw result to freeze in raw/<source>/")
     a.add_argument("--by", default="", help="who recorded it (Claude, ChatGPT, Dan)")
+    a.add_argument("--seq-type", default="", choices=("", "aa", "nt"), help="identity measured on aa or nt (required with a marker/MGDB value)")
+    a.add_argument("--aln-len", default="", help="aligned length")
+    a.add_argument("--qcov", default="", help="%% of query covered")
+    a.add_argument("--scov", default="", help="%% of subject covered")
+    a.add_argument("--independence-key", default="", help="rows with the same key count as one observation")
 
     sh = sub.add_parser("show")
     sh.add_argument("--job", required=True)
@@ -73,7 +78,9 @@ def main(argv=None) -> int:
             row = reg.add(job=args.job, bin=args.bin, source=args.source, method=args.method,
                           query_id=args.query_id, target=args.target, result=args.result,
                           value=args.value, verdict_after=args.verdict, reason=args.reason,
-                          raw_path=raw, recorded_by=args.by)
+                          raw_path=raw, recorded_by=args.by, seq_type=args.seq_type,
+                          aln_len=args.aln_len, qcov=args.qcov, scov=args.scov,
+                          independence_key=args.independence_key)
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -90,7 +97,10 @@ def main(argv=None) -> int:
             if e["target"]:
                 line += f" target={e['target']}"
             if e["value"]:
-                line += f" value={e['value']}"
+                line += f" value={e['value']}{(' ' + e['seq_type']) if e.get('seq_type') else ''}"
+            for k in ("aln_len", "qcov", "scov", "independence_key"):
+                if e.get(k):
+                    line += f" {k}={e[k]}"
             print(line)
             if e["result"]:
                 print("    " + e["result"])

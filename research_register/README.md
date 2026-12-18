@@ -24,6 +24,8 @@ python -m research_register show --job SRR.. --bin ns1bin0074
 python -m research_register verdicts --verdict candidate_new_species
 ```
 
+Each row can carry its alignment context: `seq_type` (aa or nt; required when a marker or MGDB row has an identity value), `aln_len`, `qcov`, `scov` and `independence_key`. Rows that share an `independence_key`, such as several genes from one plastid or hits from one source sample, count as one observation. Older registers are migrated automatically, and the previous file is kept as `evidence.tsv.bak-*`.
+
 Rules:
 - Before any MGDB search, run `seen` on the protein id, because the hourly quota is small.
 - Freeze every MGDB result with `--raw-json`.

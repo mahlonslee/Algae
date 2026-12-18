@@ -45,7 +45,7 @@ def test_seed_is_idempotent(reg, tmp_path):
 def test_verdict_change_keeps_history(reg, tmp_path):
     seed_from_pilot(reg, write_bins(tmp_path), "run1")
     reg.add(job="S1", bin="b2", source="mgdb", method="seq_search", query_id="abc123#456",
-            target="env protein", value="99.1", result="RpoB 99.1% over 456 aa",
+            target="env protein", value="99.1", seq_type="aa", aln_len="456", result="RpoB 99.1% over 456 aa",
             verdict_after="previously_observed_unnamed", reason="close environmental match")
     h = reg.history("S1", "b2")
     assert [e["verdict_after"] for e in h] == ["candidate_new_genus_or_deeper", "previously_observed_unnamed"]
@@ -112,3 +112,25 @@ def test_cli_roundtrip(tmp_path, capsys):
     with open(tmp_path / "reg" / "evidence.tsv", encoding="utf-8") as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
     assert rows[0]["raw_path"].startswith("raw/mgdb/")
+
+
+def test_identity_needs_seq_type(reg):
+    with pytest.raises(ValueError):
+        reg.add(job="S", bin="b", source="mgdb", value="99")
+    reg.add(job="S", bin="b", source="mgdb", value="99", seq_type="aa", aln_len="456", qcov="38", scov="40",
+            independence_key="S/b/plastid")
+    e = reg.entries()[0]
+    assert (e["aln_len"], e["qcov"], e["independence_key"]) == ("456", "38", "S/b/plastid")
+
+
+def test_migrates_old_header(reg):
+    from research_register.register import EVIDENCE_FIELDS
+    old = EVIDENCE_FIELDS[:14]
+    reg.root.mkdir(parents=True)
+    reg.evidence_path.write_text("\t".join(old) + "\n" + "\t".join(
+        ["E000001", "2026-12-18T00:00:00Z", "S", "b", "manual", "", "", "", "x", "", "unresolved", "r", "", ""]) + "\n",
+        encoding="utf-8")
+    reg.add(job="S", bin="b", source="manual", result="y")
+    rows = reg.entries()
+    assert [r["result"] for r in rows] == ["x", "y"] and rows[0]["aln_len"] == ""
+    assert list(reg.root.glob("evidence.tsv.bak-*"))
