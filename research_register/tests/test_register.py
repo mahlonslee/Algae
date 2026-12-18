@@ -148,3 +148,9 @@ def test_labels_grades():
     assert label_for("unresolved", [])["evidence_grade"] == "E0"
     assert label_for("artefact", [])["material_status"] == "ARTEFACT"
     assert all(label_for(v, pipe("novelty_basis=genome ANI; ani_organism=X"))["evidence_grade"] != "E4" for v in ("known_species", "known_species_no_genome"))
+    m = label_for("known_species", pipe("kind=organelle_fragment; novelty_basis=rbcL only; plastid_taxon=Mediophyceae; plastid_identity=99.1"))
+    assert m["assigned_species"] == "" and m["reference_match_only"] == "TRUE" and m["identity_pct"] == "99.1"
+    assert m["species_assignment_status"] == "UNRESOLVED" and "candidate" not in m["display_name"].lower()
+    assert m["display_name"] == "Unresolved Mediophyceae organelle"
+    g = label_for("known_species", pipe("kind=nuclear_bin; novelty_basis=genome ANI 99%; nuclear_taxon=A / B; ani=99.4; ani_organism=X y"))
+    assert g["closest_named_reference"] == "X y" and g["assigned_species"] == "" and g["substatus"] == "E2_GENOME_GATES_PENDING"
