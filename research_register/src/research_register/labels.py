@@ -104,6 +104,8 @@ def _reference_fields(kv: dict, history: list[dict], genome, lab: dict) -> dict:
         out.update(reference_accession=pipe.get("target", ""), reference_evidence="nuclear marker (pipeline)",
                    identity_pct=kv.get("nuclear_identity", ""), reference_match_only="TRUE")
     prefix = "Previously observed unnamed lineage" if lab["reference_observation_status"] == "PREVIOUSLY_OBSERVED_UNNAMED" else "Unresolved"
+    if genome and out["closest_named_reference"]:
+        group = out["closest_named_reference"].split()[0] + "-like"  # genus of the closest named genome, not an assignment
     out["display_name"] = f"{prefix} {group + ' ' if group else ''}{what}".strip()
     return out
 
