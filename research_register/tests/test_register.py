@@ -134,3 +134,17 @@ def test_migrates_old_header(reg):
     rows = reg.entries()
     assert [r["result"] for r in rows] == ["x", "y"] and rows[0]["aln_len"] == ""
     assert list(reg.root.glob("evidence.tsv.bak-*"))
+
+
+def test_labels_grades():
+    from research_register.labels import label_for
+    pipe = lambda res, reason="": [{"source": "pipeline", "result": res, "reason": reason}]
+    g = label_for("known_species", pipe("novelty_basis=genome ANI 99.4% to X y; nuclear_taxon=A / B; ani=99.4; ani_af=100; ani_organism=X y"))
+    assert g["evidence_grade"] == "E3" and g["species_assignment_status"] == "PROBABLE_NAMED_SPECIES"
+    assert label_for("known_species", pipe("novelty_basis=genome ANI 99%; ani_organism=X y", "needs_review: ani_two_species_at_95"))["evidence_grade"] == "E2"
+    assert label_for("known_species", pipe("novelty_basis=rbcL only; plastid_taxon=C"))["evidence_grade"] == "E2"
+    assert label_for("previously_observed_unnamed", pipe("plastid_taxon=C"))["reference_observation_status"] == "PREVIOUSLY_OBSERVED_UNNAMED"
+    assert label_for("unresolved", pipe("plastid_taxon=C"))["evidence_grade"] == "E1"
+    assert label_for("unresolved", [])["evidence_grade"] == "E0"
+    assert label_for("artefact", [])["material_status"] == "ARTEFACT"
+    assert all(label_for(v, pipe("novelty_basis=genome ANI; ani_organism=X"))["evidence_grade"] != "E4" for v in ("known_species", "known_species_no_genome"))
