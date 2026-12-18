@@ -10,9 +10,9 @@ The live register is `D:\Algae_Data\register` (override with `--root` or `RESEAR
 | `verdicts.tsv` | The current verdict per (job, bin): the latest row that set one. Rebuilt after every add. |
 | `raw/<source>/` | Frozen raw results (e.g. MGDB hits) named by date, bin and a sha256 prefix. |
 
-The verdicts are `known_species`, `known_species_no_genome`, `previously_observed_unnamed`, `candidate_new_species`, `candidate_new_genus_or_deeper`, `contamination_or_host`, `not_algal` and `unresolved`. A verdict always needs a reason.
+The verdicts are `known_species`, `known_species_no_genome`, `previously_observed_unnamed`, `candidate_new_species`, `candidate_new_genus_or_deeper`, `contamination_or_host`, `artefact`, `not_algal` and `unresolved`. A verdict always needs a reason.
 
-The sources are `pipeline`, `genome_ani`, `18S`, `plastid_marker`, `organelle_ani`, `mgdb`, `biosample`, `literature` and `manual`.
+The sources are `pipeline`, `genome_ani`, `18S`, `plastid_marker`, `organelle_ani`, `mgdb`, `biosample`, `literature`, `batch_review` (LLM review jobs) and `manual`.
 
 ```
 python -m research_register seed --bins D:\Algae_Data\pilot\report\pilot_bins.tsv --run pilot-2026-12-17

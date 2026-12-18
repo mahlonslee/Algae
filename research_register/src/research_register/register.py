@@ -30,12 +30,13 @@ VERDICTS = (
     "candidate_new_species",
     "candidate_new_genus_or_deeper",
     "contamination_or_host",
+    "artefact",                    # not a new organism: e.g. a known species' mitochondrion miscalled
     "not_algal",
     "unresolved",
 )
 SOURCES = (
     "pipeline", "genome_ani", "18S", "plastid_marker", "organelle_ani", "mgdb",
-    "biosample", "literature", "manual",
+    "biosample", "literature", "batch_review", "manual",
 )
 
 # pipeline call -> register verdict (first assessment only; later evidence can overrule)
