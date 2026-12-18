@@ -8,8 +8,8 @@ Three separate fields per bin plus an evidence grade, derived from the register:
   E4 KNOWN_SPECIES_SUPPORTED (never assigned yet: no validated procedure). Grades are evidence levels, not probabilities.
 - material_status: ORGANISM | ARTEFACT | HOST | NOT_ALGAL (QC outcomes carry no grade).
 
-Rules: a marker-only best named match is at most E2. E3 needs genome-level evidence to a named reference genome
-(genome ANI) with no open conflict flag. The verdict column in verdicts.tsv is kept as history.
+Rules: a marker-only best named match is at most E2. Genome ANI to a named genome is also held at E2 until the E3 gates
+(completeness, reference AF, competing species, held-out validation) are checked; E3 is in evaluation mode. The verdict column in verdicts.tsv is kept as history.
 """
 from __future__ import annotations
 
@@ -46,9 +46,11 @@ def label_for(verdict: str, history: list[dict]) -> dict:
         lab.update(material_status=QC[verdict], evidence_grade="-", reference_observation_status="-",
                    species_assignment_status="-", basis="QC outcome, no grade")
     elif verdict == "known_species" and genome and not conflict:
-        lab.update(evidence_grade="E3", reference_observation_status="PREVIOUSLY_OBSERVED_NAMED",
-                   species_assignment_status="PROBABLE_NAMED_SPECIES",
-                   basis=f"genome ANI to named genome ({kv.get('ani_organism')}, ANI {kv.get('ani')}, AF {kv.get('ani_af')}); E4 not assigned: no validated procedure")
+        # E3 held in evaluation mode (review round 5, 2026-12-18): genome ANI alone stays E2 until gates are checked
+        lab.update(evidence_grade="E2", reference_observation_status="PREVIOUSLY_OBSERVED_NAMED",
+                   species_assignment_status="NAMED_SPECIES_CANDIDATE",
+                   basis=f"genome ANI to named genome ({kv.get('ani_organism')}, ANI {kv.get('ani')}, AF {kv.get('ani_af')}); "
+                         "E3 gates: ANI+query AF yes, completeness ?, reference AF ?, competing species ?, validation no")
     elif verdict in ("known_species", "known_species_no_genome"):
         why = "two named species within ANI 95 (open conflict)" if conflict else (basis_txt or "marker match")
         lab.update(evidence_grade="E2", reference_observation_status="PREVIOUSLY_OBSERVED_NAMED",
