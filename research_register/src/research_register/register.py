@@ -15,6 +15,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 EVIDENCE_FIELDS = [
@@ -46,6 +49,15 @@ SOURCES = (
     "biosample", "literature", "batch_review", "manual",
 )
 
+# Which source may replace the current verdict: a later row replaces it only if its source has equal or higher
+# precedence (equal: the latest wins). Evidence rows without a verdict never change a verdict.
+# biosample ranks with mgdb: it is metadata, not a judgement.
+SOURCE_PRECEDENCE = {
+    "manual": 5, "literature": 4, "batch_review": 3,
+    "organelle_ani": 2, "genome_ani": 2, "18S": 2, "plastid_marker": 2,
+    "mgdb": 1, "biosample": 1, "pipeline": 0,
+}
+
 # pipeline call -> register verdict (first assessment only; later evidence can overrule)
 PIPELINE_MAP = {
     "known_species": "known_species",
@@ -74,6 +86,31 @@ class Register:
         self.root = Path(root)
         self.evidence_path = self.root / "evidence.tsv"
         self.verdicts_path = self.root / "verdicts.tsv"
+        self.lock_path = self.root / "register.lock"
+        self.lock_timeout = 30.0  # seconds to wait for another writer
+
+    @contextmanager
+    def _lock(self):
+        """Exclusive lock file around append + rebuild: created with O_EXCL, retried until the timeout."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self.lock_timeout
+        while True:
+            try:
+                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"register is locked ({self.lock_path}); remove the file if no writer is running")
+                time.sleep(0.05)
+        try:
+            os.write(fd, f"pid {os.getpid()} {now_utc()}\n".encode())
+            os.close(fd)
+            yield
+        finally:
+            try:
+                os.unlink(self.lock_path)
+            except FileNotFoundError:
+                pass
 
     # ---- reading
     def entries(self) -> list[dict]:
@@ -103,15 +140,20 @@ class Register:
             self._migrate(header)
 
     def _migrate(self, header):
-        """Add new columns (empty for old rows). Rows are not changed otherwise;
-        the old file is kept beside it."""
+        """Add new columns (empty for old rows). Rows are not changed otherwise.
+        The old file is copied to a timestamped backup, the new file is written to a temp file and swapped in
+        with os.replace, so a crash at any point leaves the original evidence.tsv in place."""
         old = set(header) - set(EVIDENCE_FIELDS)
         if old:
             raise ValueError(f"evidence.tsv has unknown columns {sorted(old)}")
         rows = self.entries()
-        bak = self.evidence_path.with_name(f"evidence.tsv.bak-{now_utc()[:10]}-{len(rows)}rows")
-        if not bak.exists():
-            os.replace(self.evidence_path, bak)
+        stamp = now_utc().replace("-", "").replace(":", "")
+        bak = self.evidence_path.with_name(f"evidence.tsv.bak-{stamp}-{len(rows)}rows")
+        n = 1
+        while bak.exists():
+            bak = self.evidence_path.with_name(f"evidence.tsv.bak-{stamp}-{len(rows)}rows-{n}")
+            n += 1
+        shutil.copy2(self.evidence_path, bak)
         tmp = self.evidence_path.with_suffix(".tsv.tmp")
         with open(tmp, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t", restval="")
@@ -136,6 +178,23 @@ class Register:
         for k, v in (("job", job), ("bin", bin)):
             if not v or not _ID_RE.match(v):
                 raise ValueError(f"bad {k}: {v!r}")
+        with self._lock():
+            return self._add_locked(job, bin, source, method, query_id, target, result, value, verdict_after,
+                                    reason, raw_path, recorded_by, recorded_utc, seq_type, aln_len, qcov, scov,
+                                    independence_key)
+
+    def _next_entry_id(self) -> str:
+        """One above the highest existing id (a row count would repeat an id after a gap)."""
+        top = 0
+        for e in self.entries():
+            m = re.fullmatch(r"E(\d+)", e.get("entry_id", ""))
+            if m:
+                top = max(top, int(m.group(1)))
+        return f"E{top + 1:06d}"
+
+    def _add_locked(self, job, bin, source, method, query_id, target, result, value, verdict_after,
+                    reason, raw_path, recorded_by, recorded_utc, seq_type, aln_len, qcov, scov,
+                    independence_key) -> dict:
         self._init()
         row = {
             "recorded_utc": recorded_utc or now_utc(), "job": job, "bin": bin, "source": source,
@@ -145,8 +204,7 @@ class Register:
             "aln_len": aln_len, "qcov": qcov, "scov": scov, "independence_key": independence_key,
         }
         row = {k: _clean(v) for k, v in row.items()}
-        n = len(self.entries()) + 1
-        row["entry_id"] = f"E{n:06d}"
+        row["entry_id"] = self._next_entry_id()
         with open(self.evidence_path, "a", encoding="utf-8", newline="") as f:
             csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t", restval="").writerow(row)
         self.rebuild_verdicts()
@@ -174,14 +232,15 @@ class Register:
         for e in self.entries():
             k = (e["job"], e["bin"])
             counts[k] = counts.get(k, 0) + 1
-            if e["verdict_after"]:
-                cur[k] = {"job": k[0], "bin": k[1], "verdict": e["verdict_after"],
+            if e["verdict_after"] and (k not in cur or SOURCE_PRECEDENCE.get(e["source"], 0) >= cur[k]["_rank"]):
+                cur[k] = {"_rank": SOURCE_PRECEDENCE.get(e["source"], 0), "job": k[0], "bin": k[1], "verdict": e["verdict_after"],
                           "since_utc": e["recorded_utc"], "entry_id": e["entry_id"],
                           "reason": e["reason"]}
         rows = []
         for k in sorted(counts):
             r = cur.get(k, {"job": k[0], "bin": k[1], "verdict": "unresolved", "since_utc": "",
                             "entry_id": "", "reason": "no verdict recorded"})
+            r.pop("_rank", None)
             r["n_entries"] = counts[k]
             rows.append(r)
         tmp = self.verdicts_path.with_suffix(".tsv.tmp")
@@ -217,7 +276,9 @@ def seed_from_pilot(reg: Register, bins_tsv: str | os.PathLike, run_label: str,
                 continue
             if (r["job"], r["bin"]) in done:
                 continue
-            verdict = PIPELINE_MAP.get(call) or PIPELINE_MAP.get(r.get("novelty", "")) or "unresolved"
+            verdict = PIPELINE_MAP.get(call) or PIPELINE_MAP.get(r.get("novelty", ""))
+            unmapped = verdict is None  # e.g. call "unplaced": no register mapping, so it is recorded as unresolved
+            verdict = verdict or "unresolved"
             if r.get("ani_call") == "no_close_genome" and verdict == "known_species":
                 verdict = "known_species_no_genome"
             bits = [f"kind={r.get('kind','')}", f"tier={r.get('tier','') or '-'}", f"call={r.get('call','')}"]
@@ -226,6 +287,8 @@ def seed_from_pilot(reg: Register, bins_tsv: str | os.PathLike, run_label: str,
                 if r.get(c):
                     bits.append(f"{c}={r[c]}")
             reason = "pipeline first assessment"
+            if unmapped:
+                reason += f"; pipeline call {call!r} has no verdict mapping, recorded as unresolved"
             if r.get("needs_review"):
                 reason += "; needs_review: " + r["needs_review"]
             if (r["job"], r["bin"]) in reviewed:
