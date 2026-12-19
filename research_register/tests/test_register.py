@@ -150,7 +150,178 @@ def test_labels_grades():
     assert all(label_for(v, pipe("novelty_basis=genome ANI; ani_organism=X"))["evidence_grade"] != "E4" for v in ("known_species", "known_species_no_genome"))
     m = label_for("known_species", pipe("kind=organelle_fragment; novelty_basis=rbcL only; plastid_taxon=Mediophyceae; plastid_identity=99.1"))
     assert m["assigned_species"] == "" and m["reference_match_only"] == "TRUE" and m["identity_pct"] == "99.1"
-    assert m["species_assignment_status"] == "UNRESOLVED" and "candidate" not in m["display_name"].lower()
+    assert m["species_assignment_status"] == "SPECIES_UNRESOLVED" and "candidate" not in m["display_name"].lower()
     assert m["display_name"] == "Unresolved Mediophyceae organelle"
     g = label_for("known_species", pipe("kind=nuclear_bin; novelty_basis=genome ANI 99%; nuclear_taxon=A / B; ani=99.4; ani_organism=X y"))
     assert g["closest_named_reference"] == "X y" and g["assigned_species"] == "" and g["substatus"] == "E2_GENOME_GATES_PENDING"
+
+
+# ---- review round 8 fixes -------------------------------------------------------------------
+def _pipe(res, reason=""):
+    return [{"source": "pipeline", "result": res, "reason": reason}]
+
+
+def test_genome_gates_computed_from_values():
+    from research_register.labels import label_for
+    ok = label_for("known_species", _pipe("nuclear_taxon=A / B; ani=99.4; ani_af=91; ani_organism=X y"))
+    assert "ANI >= 96 met" in ok["basis"] and "query AF >= 80 met" in ok["basis"]
+    assert ok["species_assignment_status"] == "SPECIES_UNRESOLVED"
+    assert ok["reference_observation_status"] == "PREVIOUSLY_OBSERVED_NAMED"
+    low = label_for("known_species", _pipe("ani=95.2; ani_af=60; ani_organism=X y"))
+    assert "ANI >= 96 not met" in low["basis"] and "query AF >= 80 not met" in low["basis"]
+    noaf = label_for("known_species", _pipe("ani=97; ani_organism=X y"))
+    assert "query AF >= 80 not checked" in noaf["basis"] and "ANI >= 96 met" in noaf["basis"]
+    assert noaf["species_assignment_status"] == "SPECIES_UNRESOLVED"
+
+
+def test_genome_needs_numeric_ani_and_organism():
+    from research_register.labels import label_for
+    for res in ("novelty_basis=genome ANI 99%; ani_organism=X y", "novelty_basis=genome ANI; ani=n/a; ani_organism=X y",
+                "ani=99; novelty_basis=genome ANI 99%", "ani=nan; ani_organism=X y"):
+        lab = label_for("known_species", _pipe(res))
+        assert lab["substatus"] == "E2_REFERENCE_MATCH_ONLY", res
+        assert lab["closest_named_reference"] == "" and lab["identity_pct"] == ""
+
+
+def test_conflict_is_an_exact_token():
+    from research_register.labels import label_for, has_conflict
+    assert has_conflict("pipeline first assessment; needs_review: ani_two_species_at_95")
+    assert has_conflict("needs_review: 16S_plastid_partial_query; ani_two_species_at_95")
+    for text in ("no conflict found", "needs_review: no conflict found", "ani_two_species_at_95 mentioned without needs_review",
+                 "needs_review: ani_two_species_at_950"):
+        assert not has_conflict(text), text
+    res = "ani=99.4; ani_af=95; ani_organism=X y; nuclear_taxon=A / B"
+    assert label_for("known_species", _pipe(res, "no conflict found"))["substatus"] == "E2_GENOME_GATES_PENDING"
+    assert label_for("known_species", _pipe(res, "needs_review: ani_two_species_at_95"))["substatus"] == "E2_REFERENCE_MATCH_ONLY"
+
+
+def test_e3_e4_never_assigned():
+    import itertools
+    from research_register import labels
+    from research_register.labels import label_for
+    assert labels.E3_ENABLED is False
+    from research_register.register import VERDICTS
+    genome = "kind=nuclear_bin; ani=99.9; ani_af=100; ani_organism=X y; nuclear_taxon=A / B; novelty_basis=genome ANI 99.9%"
+    marker = "kind=organelle_fragment; plastid_taxon=C; plastid_identity=100"
+    for verdict, with_genome, conflict, marker_only in itertools.product(VERDICTS, (True, False), (True, False), (True, False)):
+        res = marker if marker_only else (genome if with_genome else "nuclear_taxon=A / B")
+        hist = _pipe(res, "needs_review: ani_two_species_at_95" if conflict else "")
+        lab = label_for(verdict, hist)
+        assert lab["evidence_grade"] not in ("E3", "E4"), (verdict, with_genome, conflict, marker_only)
+        assert lab["assigned_species"] == "" and lab["species_assignment_status"] != "PROBABLE_NAMED_SPECIES"
+
+
+def test_label_values_are_in_allowed_sets():
+    import itertools
+    from research_register.labels import label_for, SPECIES_STATUSES, REFERENCE_STATUSES
+    from research_register.register import VERDICTS
+    for verdict, res, reason in itertools.product(
+            VERDICTS, ("", "nuclear_taxon=A", "ani=99; ani_organism=X y", "plastid_taxon=C; plastid_identity=99"),
+            ("", "needs_review: ani_two_species_at_95")):
+        lab = label_for(verdict, _pipe(res, reason) if res else [])
+        assert lab["species_assignment_status"] in SPECIES_STATUSES
+        assert lab["reference_observation_status"] in REFERENCE_STATUSES
+
+
+def test_reference_match_only_consistent_with_no_assignment():
+    from research_register.labels import label_for
+    g = label_for("known_species", _pipe("ani=99.4; ani_af=95; ani_organism=X y; nuclear_taxon=A / B"))
+    assert g["assigned_species"] == "" and g["reference_match_only"] == "TRUE"
+    m = label_for("known_species", _pipe("plastid_taxon=C; plastid_identity=99.1"))
+    assert m["reference_match_only"] == "TRUE"
+    assert label_for("unresolved", _pipe("nuclear_taxon=A"))["reference_match_only"] == ""  # no reference reported
+    assert label_for("artefact", [])["reference_match_only"] == ""
+
+
+def test_genome_conflict_reports_no_genome_fields():
+    from research_register.labels import label_for
+    res = "kind=nuclear_bin; ani=99.4; ani_af=95; ani_organism=Xus yus; nuclear_taxon=Bacillariophyta / Navicula"
+    c = label_for("known_species", _pipe(res, "needs_review: ani_two_species_at_95"))
+    assert c["substatus"] == "E2_REFERENCE_MATCH_ONLY"
+    assert c["closest_named_reference"] == "" and c["identity_pct"] == "" and c["reference_evidence"] == ""
+    assert c["display_name"] == "Unresolved Bacillariophyta nuclear genome bin"  # placement, not "Xus-like"
+    assert c["n_named_species_tied_best"].startswith("2 or more")
+    n = label_for("known_species", _pipe(res))
+    assert n["closest_named_reference"] == "Xus yus" and n["display_name"] == "Unresolved Xus-like nuclear genome bin"
+    # a genome-ANI row under a non-known verdict does not report genome fields either
+    u = label_for("unresolved", _pipe(res))
+    assert u["closest_named_reference"] == "" and u["display_name"] == "Unresolved Bacillariophyta nuclear genome bin"
+
+
+def test_entry_id_after_gap(reg):
+    from research_register.register import EVIDENCE_FIELDS
+    reg.root.mkdir(parents=True)
+    rows = ["\t".join(EVIDENCE_FIELDS)]
+    for eid in ("E000001", "E000007"):
+        rows.append("\t".join([eid, "2026-12-18T00:00:00Z", "S", "b", "manual"] + [""] * (len(EVIDENCE_FIELDS) - 5)))
+    reg.evidence_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert reg.add(job="S", bin="b", source="manual")["entry_id"] == "E000008"  # not E000003
+    assert reg.add(job="S", bin="b", source="manual")["entry_id"] == "E000009"
+    assert not reg.lock_path.exists()
+
+
+def test_lock_blocks_then_times_out(reg):
+    reg.root.mkdir(parents=True)
+    reg.lock_path.write_text("held", encoding="utf-8")
+    reg.lock_timeout = 0.2
+    with pytest.raises(TimeoutError):
+        reg.add(job="S", bin="b", source="manual")
+    assert reg.entries() == [] and reg.lock_path.exists()  # a foreign lock is left alone
+
+
+def test_source_precedence(reg):
+    def verdict():
+        return [r for r in reg.rebuild_verdicts() if r["bin"] == "b"][0]["verdict"]
+    reg.add(job="S", bin="b", source="pipeline", verdict_after="known_species", reason="p")
+    reg.add(job="S", bin="b", source="mgdb", seq_type="aa", value="99", verdict_after="candidate_new_species", reason="m")
+    assert verdict() == "candidate_new_species"  # higher source replaces
+    reg.add(job="S", bin="b", source="batch_review", verdict_after="artefact", reason="reviewed")
+    assert verdict() == "artefact"
+    reg.add(job="S", bin="b", source="pipeline", verdict_after="known_species", reason="re-run")
+    reg.add(job="S", bin="b", source="mgdb", seq_type="aa", value="98", verdict_after="unresolved", reason="m2")
+    assert verdict() == "artefact"  # lower precedence cannot overwrite a review
+    reg.add(job="S", bin="b", source="literature", verdict_after="known_species", reason="paper")
+    assert verdict() == "known_species"
+    reg.add(job="S", bin="b", source="batch_review", verdict_after="artefact", reason="again")
+    assert verdict() == "known_species"
+    reg.add(job="S", bin="b", source="manual", verdict_after="not_algal", reason="human")
+    reg.add(job="S", bin="b", source="manual", verdict_after="unresolved", reason="human again")
+    assert verdict() == "unresolved"  # equal precedence: latest wins
+    assert len(reg.history("S", "b")) == 9  # nothing is deleted
+
+
+def test_artefact_through_precedence_and_labels(reg):
+    from research_register.labels import write_labels
+    reg.add(job="S", bin="b", source="batch_review", verdict_after="artefact", reason="mitochondrion of a known species")
+    reg.add(job="S", bin="b", source="pipeline", verdict_after="known_species", reason="pipeline re-run")
+    lab = write_labels(reg)[0]
+    assert lab["verdict"] == "artefact" and lab["material_status"] == "ARTEFACT" and lab["evidence_grade"] == "-"
+
+
+def test_seed_unmapped_call_says_so(reg, tmp_path):
+    p = tmp_path / "b.tsv"
+    p.write_text("job\tbin\tkind\ttier\tnovelty\tani_call\tcall\nS\tb9\tnuclear_bin\tMQ\t\tnew_species\tunplaced\n", encoding="utf-8")
+    seed_from_pilot(reg, p, "r")
+    e = reg.entries()[0]
+    assert e["verdict_after"] == "unresolved" and "no verdict mapping" in e["reason"]
+
+
+def test_migration_failure_keeps_original(reg, monkeypatch):
+    from research_register import register as R
+    old = R.EVIDENCE_FIELDS[:14]
+    reg.root.mkdir(parents=True)
+    text = "\t".join(old) + "\n" + "\t".join(["E000001", "2026-12-18T00:00:00Z", "S", "b", "manual", "", "", "", "x", "", "", "", "", ""]) + "\n"
+    reg.evidence_path.write_text(text, encoding="utf-8")
+
+    def boom(*a, **k):
+        raise OSError("simulated crash")
+    monkeypatch.setattr(R.os, "replace", boom)
+    with pytest.raises(OSError):
+        reg.add(job="S", bin="b", source="manual", result="y")
+    assert reg.evidence_path.read_text(encoding="utf-8") == text  # original untouched
+    baks = list(reg.root.glob("evidence.tsv.bak-*"))
+    assert len(baks) == 1 and baks[0].read_text(encoding="utf-8") == text
+    monkeypatch.undo()
+    reg.add(job="S", bin="b", source="manual", result="y")  # a retry works and keeps both backups
+    assert [r["result"] for r in reg.entries()] == ["x", "y"]
+    assert len(list(reg.root.glob("evidence.tsv.bak-*"))) == 2
