@@ -26,6 +26,7 @@ mod peel;
 mod polish;
 mod readpath_gc;
 mod retire;
+mod seam;
 mod softflow;
 mod table;
 use crate::table::collect_threaded_alive;
@@ -1577,4 +1578,5 @@ fn main() {
         };
         eprintln!("[bm-graph] k={} done at {:.1}s", k, t0.elapsed().as_secs_f64());
     }
+    seam::report();
 }

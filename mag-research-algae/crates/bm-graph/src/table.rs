@@ -2550,6 +2550,15 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     if chunks.is_empty() {
                         continue;
                     }
+                    // Counter seam (see seam.rs): the bucket's records are the counter's whole input.
+                    if crate::seam::dumping() {
+                        crate::seam::dump_bucket(k, N, min_c, has_junc, b_lo + bi, &chunks);
+                    }
+                    let seam_ref = if crate::seam::check() {
+                        Some(crate::seam::ref_count_bucket::<N>(&chunks, k, &c, min_c, has_junc))
+                    } else {
+                        None
+                    };
                     let tot_bytes: usize = chunks.iter().map(|ch| ch.len()).sum();
                     lmap.clear(max_keep_lmap);
                     #[cfg(test)]
@@ -2888,16 +2897,42 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     }
                     *cand_acc += lmap.len;
 
-                    for (i, key) in lmap.keys.iter().enumerate() {
-                        if key.is_empty() {
-                            continue;
+                    // Counter seam output: one fully reduced tuple (key, value, edge bits) per kept k-mer of the bucket.
+                    if seam_ref.is_some() || crate::seam::sorted_commit() {
+                        let mut tuples: Vec<(Km<N>, u16, u8)> = Vec::new();
+                        for (i, key) in lmap.keys.iter().enumerate() {
+                            if key.is_empty() {
+                                continue;
+                            }
+                            let v = unsafe { *lmap.cnt.get_unchecked(i) };
+                            let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
+                            if keep {
+                                let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                                tuples.push((*key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                            }
                         }
-                        let v = unsafe { *lmap.cnt.get_unchecked(i) };
-                        let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
-                        if keep {
-                            let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                        if crate::seam::sorted_commit() {
+                            tuples.sort_unstable_by(|x, y| x.0.cmp(&y.0));
+                        }
+                        for (key, out_v, ob) in &tuples {
                             let (s, h) = mode.shard_hash(key);
-                            unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                            unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, *out_v, *ob));
+                        }
+                        if let Some(want) = &seam_ref {
+                            crate::seam::compare_bucket::<N>(k, b_lo + bi, &mut tuples, want);
+                        }
+                    } else {
+                        for (i, key) in lmap.keys.iter().enumerate() {
+                            if key.is_empty() {
+                                continue;
+                            }
+                            let v = unsafe { *lmap.cnt.get_unchecked(i) };
+                            let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
+                            if keep {
+                                let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                                let (s, h) = mode.shard_hash(key);
+                                unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                            }
                         }
                     }
                     for s in 0..nshards {
