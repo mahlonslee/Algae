@@ -232,3 +232,86 @@ def test_set_request_params(tmp_path, monkeypatch):
     assert got[1]["params"]["max_tokens"] == 500
     (jd / "state.json").write_text("{}", encoding="utf-8")
     assert subprocess.run([sys.executable, script, "--job", "j1", "--effort", "low"]).returncode == 1
+
+
+class _Busy(_Eutils):
+    """Answers 429 with Retry-After on the first request, then like _Eutils."""
+    busy = 1
+
+    def do_POST(self):
+        if _Busy.busy:
+            _Busy.busy -= 1
+            self.rfile.read(int(self.headers["Content-Length"]))
+            _Eutils.calls.append(("429", {}))
+            self.send_response(429)
+            self.send_header("Retry-After", "7")
+            self.end_headers()
+            return
+        super().do_POST()
+
+
+def test_gather_waits_after_429_and_sends_email(eutils, tmp_path, monkeypatch):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Busy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(eutils, "EUTILS", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("NCBI_EMAIL", "someone@example.org")
+    _Busy.busy = 1
+    waits = []
+    monkeypatch.setattr(eutils.time, "sleep", waits.append)
+    runs = tmp_path / "runs.txt"
+    runs.write_text("SRR1\n")
+    try:
+        assert eutils.main(["--table", str(_table(tmp_path)), "--runs", str(runs), "--out", str(tmp_path / "o")]) == 0
+    finally:
+        srv.shutdown()
+    assert _Eutils.calls[0][0] == "429" and _Eutils.calls[1][0] == "esearch"
+    assert 7.0 in waits and 10.0 not in waits  # Retry-After used, not the default
+    assert all(c[1]["email"] == ["someone@example.org"] and c[1]["tool"] == ["algae_api_jobs"]
+               for c in _Eutils.calls[1:])
+
+
+def test_gather_keeps_finished_blocks_when_ncbi_fails(eutils, tmp_path, monkeypatch):
+    monkeypatch.setattr(eutils, "BLOCK", 1)
+    real = eutils.Eutils.search_fetch
+    seen = []
+
+    def flaky(self, db, term, **kw):
+        seen.append(db)
+        if len(seen) > 2:  # the second block's BioSample lookup fails
+            raise eutils.FetchError("down")
+        return real(self, db, term, **kw)
+    monkeypatch.setattr(eutils.Eutils, "search_fetch", flaky)
+    out = tmp_path / "o"
+    assert eutils.main(["--table", str(_table(tmp_path)), "--runs", "all", "--out", str(out),
+                        "--pause", "0"]) == 1
+    assert sorted(p.name for p in out.glob("*.md")) == ["SRR1.md"]
+
+
+class _Down(_Eutils):
+    """Answers 503 with no Retry-After twice, then like _Eutils."""
+    down = 2
+
+    def do_POST(self):
+        if _Down.down:
+            _Down.down -= 1
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(503)
+            self.end_headers()
+            return
+        super().do_POST()
+
+
+def test_gather_backs_off_10_then_20_s_on_503(eutils, tmp_path, monkeypatch):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Down)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(eutils, "EUTILS", f"http://127.0.0.1:{srv.server_port}")
+    _Down.down = 2
+    waits = []
+    monkeypatch.setattr(eutils.time, "sleep", waits.append)
+    runs = tmp_path / "runs.txt"
+    runs.write_text("SRR1\n")
+    try:
+        assert eutils.main(["--table", str(_table(tmp_path)), "--runs", str(runs), "--out", str(tmp_path / "o")]) == 0
+    finally:
+        srv.shutdown()
+    assert waits[:3] == [0.4, 10.0, 20.0]

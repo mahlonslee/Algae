@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -70,6 +71,34 @@ def snake(obj):
     return obj
 
 
+class _RateLimit:
+    """One limiter for every request this process sends to NCBI Datasets, whatever the thread.
+    NCBI allows 3 requests a second without an API key and 10 with one; we stay below both."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def wait(self, api_key: str | None) -> None:
+        gap = 0.125 if api_key else 0.4
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next)
+            self._next = start + gap
+        if start > now:
+            time.sleep(start - now)
+
+
+RATE = _RateLimit()
+
+
+def _retry_after(exc: urllib.error.HTTPError, default: float) -> float:
+    try:
+        return min(300.0, max(default, float(exc.headers.get("Retry-After") or 0)))
+    except (TypeError, ValueError):
+        return default
+
+
 def _headers(api_key: str | None) -> dict:
     h = {"Accept": "application/json", "User-Agent": "genome_ani/0.1 (algal genome catalog)"}
     if api_key:
@@ -80,7 +109,9 @@ def _headers(api_key: str | None) -> dict:
 def _get_json(url: str, api_key: str | None, retries: int = 4, timeout: float = 120) -> dict:
     last = None
     for attempt in range(retries + 1):
+        wait = min(60, 2 ** attempt)
         try:
+            RATE.wait(api_key)
             req = urllib.request.Request(url, headers=_headers(api_key))
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
@@ -90,9 +121,10 @@ def _get_json(url: str, api_key: str | None, retries: int = 4, timeout: float = 
             if exc.code not in (429, 500, 502, 503, 504):
                 raise FetchError(f"{url}: HTTP {exc.code}") from None
             last = exc
+            wait = _retry_after(exc, wait)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             last = exc
-        time.sleep(min(60, 2 ** attempt))
+        time.sleep(wait)
     raise FetchError(f"{url}: {last}")
 
 
@@ -148,7 +180,6 @@ def query_taxon(taxon: str, api_key: str | None = None, api: str = API, exclude_
         token = data.get("next_page_token") or ""
         if not token or not reps:
             return out
-        time.sleep(0.25 if api_key else 0.4)   # NCBI: 10 requests a second with a key, 5 without
 
 
 def _rank(r: dict) -> tuple:
@@ -236,7 +267,9 @@ def download_genome(acc: str, dest: Path, *, api_key: str | None = None, api: st
     part = dest.with_name(dest.name + ".part")
     last = None
     for attempt in range(retries + 1):
+        wait = min(120, 5 * 2 ** attempt)
         try:
+            RATE.wait(api_key)
             req = urllib.request.Request(url, headers={**_headers(api_key), "Accept": "application/zip"})
             with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as fh:
                 shutil.copyfileobj(r, fh, 1 << 20)
@@ -251,12 +284,13 @@ def download_genome(acc: str, dest: Path, *, api_key: str | None = None, api: st
             last = exc
             if exc.code not in (429, 500, 502, 503, 504):
                 break
+            wait = _retry_after(exc, wait)
         except FetchError as exc:
             last = exc
             break
         except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile) as exc:
             last = exc
-        time.sleep(min(120, 5 * 2 ** attempt))
+        time.sleep(wait)
     try:
         part.unlink()
     except OSError:
