@@ -12,7 +12,7 @@ species rank). Percentiles describe where a value lies in a reference distributi
 """
 from __future__ import annotations
 
-import collections, csv, gzip, json, math, os, random, re, statistics, subprocess, sys
+import collections, csv, gzip, hashlib, json, math, os, random, re, statistics, subprocess, sys
 
 D = r"D:\Algae_Data"
 OUT = os.path.join(D, "refs", "calibration_v1")
@@ -200,14 +200,16 @@ def clean_protein(s, marker):
 # ------------------------------------------------------------------ BLAST helpers
 def run_allvsall(rs, tag, prog):
     """All-vs-all within rs; returns {(idA,idB): (pident, aln_len, cov_shorter)} best HSP per unordered pair."""
-    fa = os.path.join(WORK, tag + (".faa" if prog == "blastp" else ".fna"))
-    idx = {}
-    with open(fa, "w") as f:
-        for k, r in enumerate(rs):
-            s = r["prot"] if prog == "blastp" else r["seq"]
-            if not s: continue
-            idx[f"s{k}"] = r; f.write(f">s{k}\n{s}\n")
+    idx = {}; text = []
+    for k, r in enumerate(rs):
+        s = r["prot"] if prog == "blastp" else r["seq"]
+        if not s: continue
+        idx[f"s{k}"] = r; text.append(f">s{k}\n{s}\n")
     if len(idx) < 2: return {}
+    text = "".join(text)
+    tag = tag + "_" + hashlib.sha256(text.encode()).hexdigest()[:8]  # cache name follows the FASTA content
+    fa = os.path.join(WORK, tag + (".faa" if prog == "blastp" else ".fna"))
+    with open(fa, "w") as f: f.write(text)
     out = os.path.join(WORK, tag + f".{prog}.tsv")
     if not os.path.exists(out):
         subprocess.run([os.path.join(BIN, "makeblastdb.exe"), "-in", fa, "-dbtype", "prot" if prog == "blastp" else "nucl", "-out", fa + ".db"], check=True, capture_output=True)
@@ -261,7 +263,8 @@ for grp, marker in SETS:
     log(grp, marker, "all", len(allr), "subsample", len(sub), "clean translations", sum(1 for r in sub if r["prot"]))
     fam = collections.defaultdict(list)
     for r in sub:
-        fam[r["family"] or ("order:" + r["order"]) or "none"].append(r)
+        # no family and no order: a singleton bucket (the record id), not one shared "none" bucket
+        fam[r["family"] or (("order:" + r["order"]) if r["order"] else "single:" + r["id"])].append(r)
     pairs = {}
     for fk, rs in sorted(fam.items(), key=lambda x: -len(x[1])):
         if len(rs) < 2: continue

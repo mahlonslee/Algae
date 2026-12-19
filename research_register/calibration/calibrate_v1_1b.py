@@ -2,7 +2,7 @@
 rbcL+cox1 agreement rule on all diatom species with a strain carrying both markers (nested, species-split).
 Reuses v1's data preparation. Outputs go to refs/calibration_v1_1 with a v1_1b_ prefix.
 """
-import collections, csv, math, os, random, subprocess, sys
+import collections, csv, hashlib, math, os, random, subprocess, sys
 sys.argv = [sys.argv[0]]
 HERE = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(HERE, "calibrate_v1.py"), encoding="utf-8").read()
@@ -20,26 +20,29 @@ def wilson(k, n, z=1.96):
 
 def search(rs, tag):
     """all-vs-all megablast; returns {qid: {sid: (pid, exact, cov)}}, plus raw hit counts per query"""
-    fa = os.path.join(WORK, tag + ".fna"); idx = {}
-    with open(fa, "w") as f:
-        for k, r in enumerate(rs): idx[f"s{k}"] = r; f.write(f">s{k}\n{r['seq']}\n")
+    idx = {}; text = []
+    for k, r in enumerate(rs): idx[f"s{k}"] = r; text.append(f">s{k}\n{r['seq']}\n")
+    text = "".join(text); tag = tag + "_" + hashlib.sha256(text.encode()).hexdigest()[:8]  # cache name follows the FASTA content
+    fa = os.path.join(WORK, tag + ".fna")
+    with open(fa, "w") as f: f.write(text)
     out = os.path.join(WORK, tag + ".tsv")
     if not os.path.exists(out):
         subprocess.run([os.path.join(BIN, "makeblastdb.exe"), "-in", fa, "-dbtype", "nucl", "-out", fa + ".db"], check=True, capture_output=True)
         subprocess.run([os.path.join(BIN, "blastn.exe"), "-task", "megablast", "-query", fa, "-db", fa + ".db", "-num_threads", THREADS,
                         "-max_target_seqs", MAXT, "-evalue", "1e-10", "-dust", "no",
                         "-outfmt", "6 qseqid sseqid length qlen slen nident mismatch gaps", "-out", out], check=True, capture_output=True)
-    hits = collections.defaultdict(dict); nraw = collections.Counter()
+    hits = collections.defaultdict(dict); nraw = collections.defaultdict(set)  # distinct subjects per query, not HSP rows
     for line in open(out):
         q, s, L, ql, sl, nid, mm, gp = line.split("\t")
-        nraw[q] += 1
+        nraw[q].add(s)
         if q == s: continue
         cov = int(L) / min(int(ql), int(sl))
         if cov < MIN_COV: continue
         pid = 100.0 * int(nid) / int(L); exact = int(mm) == 0 and int(gp) == 0
-        if s not in hits[q] or pid > hits[q][s][0]: hits[q][s] = (pid, exact, cov)
+        # one HSP per subject: the longest (highest coverage), ties by identity; max identity alone favours short exact fragments
+        if s not in hits[q] or (cov, pid) > (hits[q][s][2], hits[q][s][0]): hits[q][s] = (pid, exact, cov)
     return ({idx[q]["id"]: {idx[s]["id"]: v for s, v in d.items()} for q, d in hits.items()},
-            {idx[q]["id"]: n for q, n in nraw.items()})
+            {idx[q]["id"]: len(v) for q, v in nraw.items()})
 
 
 def best_named(q, hits, hide_species=None):
@@ -95,7 +98,7 @@ CACHE = {}
 
 
 def joint_call(q, hide, tr, tc):
-    key = (q["rbcL"]["id"], hide)
+    key = (q["rbcL"]["id"], q["cox1"]["id"], hide)
     if key not in CACHE:
         CACHE[key] = (best_named(q["rbcL"], H["rbcL"][1], hide), best_named(q["cox1"], H["cox1"][1], hide))
     a, b = CACHE[key]

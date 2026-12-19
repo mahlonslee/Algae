@@ -7,7 +7,7 @@ searched across the whole group (megablast, top 100 hits). Decision: call "named
 species" if best named identity >= T; T is chosen on training folds (species-split, 5 folds) as the lowest
 value whose false-known rate on training hidden-species queries <= 5%; then evaluated on held-out species.
 """
-import collections, csv, gzip, math, os, random, re, subprocess, sys
+import collections, csv, gzip, hashlib, math, os, random, re, subprocess, sys
 sys.argv = [sys.argv[0]]
 HERE = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(HERE, "calibrate_v1.py"), encoding="utf-8").read()
@@ -23,9 +23,11 @@ def wilson(k, n, z=1.96):
     return (round((c - h) / d, 4), round((c + h) / d, 4))
 
 def search(rs, tag):
-    fa = os.path.join(WORK, tag + ".fna"); idx = {}
-    with open(fa, "w") as f:
-        for k, r in enumerate(rs): idx[f"s{k}"] = r; f.write(f">s{k}\n{r['seq']}\n")
+    idx = {}; text = []
+    for k, r in enumerate(rs): idx[f"s{k}"] = r; text.append(f">s{k}\n{r['seq']}\n")
+    text = "".join(text); tag = tag + "_" + hashlib.sha256(text.encode()).hexdigest()[:8]  # cache name follows the FASTA content
+    fa = os.path.join(WORK, tag + ".fna")
+    with open(fa, "w") as f: f.write(text)
     out = os.path.join(WORK, tag + ".tsv")
     if not os.path.exists(out):
         subprocess.run([os.path.join(BIN, "makeblastdb.exe"), "-in", fa, "-dbtype", "nucl", "-out", fa + ".db"], check=True, capture_output=True)

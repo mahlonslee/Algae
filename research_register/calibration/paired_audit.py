@@ -1,9 +1,9 @@
 """Paired rbcL+cox1 audit (review round 7, development data).
 Config 'capped' reproduces v1.1b (cap 6 per species, cached BLAST in work_b) and audits each hidden-species error.
 Config 'uncapped' uses every diatom record, so every species with a strain carrying both markers is eligible.
-Nested species-split 5-fold threshold choice as in v1.1b. Outputs: refs/calibration_v1_1/paired_audit/.
+Nested species-split 5-fold threshold choice as in v1.1b. Limitation: one strain per species is scored (strains[s][0]), so a species is judged on a single paired isolate. Outputs: refs/calibration_v1_1/paired_audit/.
 """
-import collections, csv, os, random, subprocess, sys
+import collections, csv, hashlib, os, random, subprocess, sys
 sys.argv = [sys.argv[0]]
 HERE = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(HERE, "calibrate_v1.py"), encoding="utf-8").read()
@@ -15,9 +15,11 @@ GRID = [x / 2 for x in range(160, 201)]
 
 def search(rs, work, tag):
     os.makedirs(work, exist_ok=True)
-    fa = os.path.join(work, tag + ".fna"); idx = {}
-    with open(fa, "w") as f:
-        for k, r in enumerate(rs): idx[f"s{k}"] = r; f.write(f">s{k}\n{r['seq']}\n")
+    idx = {}; text = []
+    for k, r in enumerate(rs): idx[f"s{k}"] = r; text.append(f">s{k}\n{r['seq']}\n")
+    text = "".join(text); tag = tag + "_" + hashlib.sha256(text.encode()).hexdigest()[:8]  # same naming as calibrate_v1_1b, so its cache is reused
+    fa = os.path.join(work, tag + ".fna")
+    with open(fa, "w") as f: f.write(text)
     out = os.path.join(work, tag + ".tsv")
     if not os.path.exists(out):
         subprocess.run([os.path.join(BIN, "makeblastdb.exe"), "-in", fa, "-dbtype", "nucl", "-out", fa + ".db"], check=True, capture_output=True)
@@ -30,7 +32,8 @@ def search(rs, work, tag):
         if q == s: continue
         if int(L) / min(int(ql), int(sl)) < MIN_COV: continue
         pid = 100.0 * int(nid) / int(L)
-        if s not in hits[q] or pid > hits[q][s][0]: hits[q][s] = (pid, int(L))
+        # one HSP per subject: the longest, ties by identity (max identity alone favours short exact fragments)
+        if s not in hits[q] or (int(L), pid) > (hits[q][s][1], hits[q][s][0]): hits[q][s] = (pid, int(L))
     return {idx[q]["id"]: {idx[s]["id"]: v for s, v in d.items()} for q, d in hits.items()}
 
 
@@ -58,7 +61,7 @@ def run(config, sub_by_marker, H):
     cache = {}
 
     def look(q, hide):
-        key = (q["rbcL"]["id"], hide)
+        key = (q["rbcL"]["id"], q["cox1"]["id"], hide)
         if key not in cache: cache[key] = (ranked(q["rbcL"], H["rbcL"], hide), ranked(q["cox1"], H["cox1"], hide))
         return cache[key]
 
