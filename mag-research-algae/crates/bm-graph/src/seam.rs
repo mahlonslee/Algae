@@ -18,7 +18,7 @@
 //   1  check: every bucket is also counted by ref_count_bucket (sort and reduce, no hash table) and the two sorted
 //      tuple lists must be equal; any difference aborts the run with the first differing tuple.
 //   2  commit tuples in key order instead of local-map order (what a backend with sorted output would do).
-//   4  self-test of the check: corrupt one edge bit of the reference in the first non-empty bucket; the run must abort.
+//   4  self-test of the check: flip one edge bit in the production tuples of each non-empty bucket; the run must abort.
 // BM_SEAM_DUMP=<file>: append every bucket (header + records) to <file>, as fixtures for other backends.
 use crate::kmer::{Kctx, Km, Okm};
 use crate::table::{COUNT_MASK, FORCED, JUNC};
@@ -132,10 +132,10 @@ pub fn ref_count_bucket<const N: usize>(chunks: &[Vec<u8>], k: usize, c: &Kctx, 
         while i < occ.len() && occ[i].0 == key {
             let (_, tag, w, ob) = occ[i];
             match tag {
-                0 => cnt += 1,
+                0 => cnt = cnt.saturating_add(1),
                 1 => fl |= FORCED,
                 2 => fl |= JUNC,
-                _ => cnt += w as u32,
+                _ => cnt = cnt.saturating_add(w as u32),
             }
             obs |= ob;
             i += 1;
