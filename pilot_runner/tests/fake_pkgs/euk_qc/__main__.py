@@ -6,12 +6,15 @@ from pathlib import Path
 
 a = sys.argv[1:]
 assert a[0] in ("run", "organelles")
-for flag in ("--diamond", "--taxdump", "--tiara", "--host-screen", "--bins-summary"):
+for flag in ("--diamond", "--taxdump", "--tiara", "--host-screen", "--bins-summary", "--depth", "--rrna", "--rrna-links"):
     if flag in a:
         assert Path(a[a.index(flag) + 1]).exists(), flag
 out = Path(a[a.index("--out") + 1])
 out.mkdir(parents=True, exist_ok=True)
+(out / "argv.txt").write_text("\n".join(a) + "\n")
 if a[0] == "run":
+    import json
+    (out / "argv.json").write_text(json.dumps(a))
     bins = Path(a[a.index("--bins") + 1])
     rows = ["bin\ttier\tcompleteness"]
     for f in sorted(bins.iterdir()):

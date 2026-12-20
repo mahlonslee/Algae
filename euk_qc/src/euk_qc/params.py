@@ -24,6 +24,24 @@ DEFAULT_ALGAL_CLADES = [
     "Coleochaetophyceae", "Chromerida", "Ochrophyta",
 ]
 
+# Which BUSCO odb12 lineage sets fit a bin of each clade. A bin graded on a set that does not
+# fit its lineage reads low (batch 1: a whole Cyanidioschyzon genome read 48.6% on
+# stramenopiles_odb12.2 and about 95% on a red algal set), so euk_qc flags it. The first clade
+# (in this order) among the bin's dominant clades decides; eukaryota fits every bin. Clades
+# with no odb12 set of their own (Haptophyta, Cryptophyta) are not checked.
+DEFAULT_CLADE_MARKER_SETS = {
+    "Rhodophyta": ["rhodophyta"],
+    "Chlorophyceae": ["chlorophyceae", "chlorophyta", "viridiplantae"],
+    "Trebouxiophyceae": ["trebouxiophyceae", "chlorophyta", "viridiplantae"],
+    "Chlorophyta": ["chlorophyta", "chlorophyceae", "trebouxiophyceae", "viridiplantae"],
+    "Viridiplantae": ["viridiplantae", "chlorophyta", "embryophyta"],
+    "Bacillariophyta": ["bacillariophyta", "stramenopiles"],
+    "Stramenopiles": ["stramenopiles"],
+    "Alveolata": ["alveolata"],
+    "Euglenozoa": ["euglenozoa"],
+}
+UNIVERSAL_MARKER_SETS = ["eukaryota"]
+
 PLASTID_PROK_CLADES = ["Cyanobacteriota", "Cyanobacteria", "Cyanophyceae"]
 MITO_PROK_CLADES = ["Alphaproteobacteria"]
 
@@ -57,6 +75,38 @@ class Params:
     # --- marker completeness ----------------------------------------------------
     ploidy_aware: bool = True           # do not count haplotig-like duplicates as contamination
     haplotig_depth_max: float = 0.70    # copies all below this x nuclear depth look like haplotigs
+    # A duplicated marker whose copies are one and the same sequence (the assembler
+    # wrote the locus into two contigs) is one gene, not two. Copies are the same
+    # locus when the shorter one shares at least this share of its 21-mers with the
+    # longer one, on either strand: about 99% identity or more. Paralogs, and a
+    # second organism's copy, share almost none.
+    collapse_identical_copies: bool = True
+    identical_copy_kmer_share: float = 0.80
+    # Flag (label only) a bin whose identical copies reach this share of its markers
+    # (percent): much of the genome was written twice, so its size and contig count are
+    # inflated until the redundant contigs are removed before release. 0 = never.
+    redundant_copies_flag: float = 10.0
+    # Ploidy check. Diploid, hybrid and haplotype-split genomes carry two copies of
+    # most single-copy genes; finished references reach 10 to 65% "duplication"
+    # (Fistulifera 65%, Fragilariopsis 45%, Emiliania 27%, Galdieria partita 23%).
+    # A bin's remaining duplicated markers are tested as a group: copies alike in
+    # sequence, depth, contig GC and Tiara class. When all agree the bin is flagged
+    # possible_ploidy for review. LABEL ONLY: duplication and tier are unchanged,
+    # because a merge of two close species (Bathycoccus pair at 94% ANI on the mock,
+    # median share 0.43) passes as readily as real ploidy. Real genomes: median 21-mer
+    # share of copies 0.21 to 1.00; merged congeneric pairs below 90% ANI: 0.00 to
+    # 0.12 (research/papers/ceiling/duplication-rule/).
+    ploidy_check: bool = True
+    ploidy_min_markers: int = 10            # surplus duplicated markers needed to judge
+    ploidy_min_median_kmer_share: float = 0.18   # median 21-mer share between copies
+    ploidy_max_median_gc_gap: float = 1.5   # median GC gap (points) between copy contigs
+    ploidy_max_depth_ratio: float = 1.5     # max/min depth of a marker's copy contigs
+    ploidy_min_depth_consistent: float = 0.80    # share of markers within that ratio
+    ploidy_requires_depth: bool = True      # no contig depths: no ploidy call
+    ploidy_min_tiara_eukarya: float = 0.95  # of copy contigs Tiara labelled; none labelled: not judged
+    ploidy_requires_tiara: bool = False     # True: no Tiara calls means no ploidy call
+    # flag a bin graded on a BUSCO set that does not fit its lineage (marker_set_mismatch)
+    clade_marker_sets: dict = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_CLADE_MARKER_SETS.items()})
 
     # --- chimera (GUNC-like) ------------------------------------------------------
     chimera_ranks: list = field(default_factory=lambda: ["domain", "kingdom", "phylum"])
@@ -66,9 +116,31 @@ class Params:
     min_foreign_bp: int = 50_000        # ignore foreign signal smaller than this
     min_assigned_fraction: float = 0.05  # below this the check is "not assessable"
     purge_foreign_eukaryotes: bool = False
+    # Flags only: these never change the chimera status or the grade (chimera calibration and
+    # audit, 2026-12-17, research/chimera-calibration). 55 is a development value, set on the
+    # calibration runs, not a validated cutoff.
+    reference_gap_pident: float = 55.0  # bp-weighted median best-hit identity under this: flag
+    missing_rank_flag: bool = True      # report assigned bp with no name at a checked rank
 
     # --- eukaryote confirmation ---------------------------------------------------
     min_eukaryote_fraction: float = 0.5  # labelled-eukaryote share of labelled nuclear bp
+    # Prokaryote screen (peer review 2026-12-14, M2). Bacterial genes from soil and culture
+    # bacteria often have a bacterial contaminant of a eukaryote reference set (EukProt
+    # transcriptomes such as Dinobryon) among their top hits, so the locus LCA loses its
+    # domain and the contig was kept as "unknown". Loci are counted as eukaryote (all top
+    # hits eukaryote), prokaryote (all Bacteria/Archaea) or mixed (both).
+    # A contig with this many loci or more whose eukaryote share is below
+    # contig_min_eukaryote_share, and whose prokaryote + mixed share is above half, is
+    # removed as prokaryote (unless Tiara calls it eukarya).
+    contig_min_eukaryote_share: float = 0.5
+    # A bin whose eukaryote share of all locus weight (contigs of min_contig_len or more,
+    # before cleaning) is below this is rejected as a prokaryote bin. Batch 0/1: every alga
+    # 0.98 or more, every bacterial bin 0.64 or less.
+    min_eukaryote_locus_share: float = 0.75
+    # With --tiara: a bin whose Tiara-classified bp (contigs of min_contig_len or more) is
+    # more than this share bacteria/archaea/prokarya is rejected as a prokaryote bin. Tiara
+    # calls about 9% of a real Cyanidioschyzon bin bacterial, so the line is at half.
+    max_tiara_prokaryote_fraction: float = 0.5
 
     # --- tiers ------------------------------------------------------------------
     mq_completeness: float = 50.0
@@ -76,7 +148,21 @@ class Params:
     hq_completeness: float = 90.0
     hq_duplication: float = 5.0
     hq_requires_rrna: bool = True       # as in Xu's bm-qc eukaryote HQ tier (18S or 28S)
+    hq_accepts_linked_rrna: bool = True  # an 18S/28S array link-rrna tied to the bin through the graph counts
     two_eukaryote_cross_taxon_dup: float = 2.0  # % duplicated markers on contigs of different taxa
+
+    # --- relative completeness (lineage kept lists, keptlists.py) ---------------------------
+    # Finished genomes of some lineages cannot reach 100% on their BUSCO set (Cyanidiophyceae
+    # 85 to 95%, Bangiales 66 to 70% on rhodophyta_odb12.2). The relative completeness counts
+    # only the genes complete in every reference genome of the bin's clade.
+    relative_completeness: bool = True   # compute it when a kept list fits the bin
+    relative_tiering: bool = True        # set the tier on it when the list is calibrated
+    relative_min_refs: int = 3           # a list from fewer references is reported, never tiers
+    relative_min_markers: int = 300      # and a list must leave this many of the table's markers
+    kept_lists_dir: str = ""             # "" = the lists packaged in euk_qc/data/kept_lists
+    # Clades whose finished genomes are known to score well under 100% on their own set: a bin
+    # of one of them with no calibrated kept list is flagged lineage_ceiling_unknown.
+    ceiling_watch_clades: list = field(default_factory=lambda: ["Rhodophyta"])
 
     min_contig_len: int = 1000          # shorter pieces are dropped from outputs (Xu's post-hoc fix)
     algal_clades: list = field(default_factory=lambda: list(DEFAULT_ALGAL_CLADES))

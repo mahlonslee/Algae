@@ -2,7 +2,7 @@ import json
 import random
 
 
-from genome_ani.catalog import build_catalog, choose, report_row, species_key
+from genome_ani.catalog import build_catalog, choose, no_species_name, report_row, species_key
 from genome_ani.cli import main
 from genome_ani.db import Database, read_tsv, sketch_dir
 
@@ -130,3 +130,40 @@ def test_add_local(tmp_path, genomes):
         assert g["Tara_SMAG_7"].group == "Tara SMAG" and g["Tara_SMAG_7"].source == "Tara"
     # again: nothing to do
     assert main(["add", "--db", str(db), "--fasta", str(src)]) == 0
+
+
+def test_report_row_keeps_ncbi_atypical_reasons():
+    from genome_ani.catalog import report_row
+    r = report("GCA_20.1", "Tetraselmis sundarbana")
+    r["assembly_info"]["atypical"] = {"is_atypical": True, "warnings": ["contaminated", "fragmented assembly"]}
+    row = report_row(r, "Chlorophyta")
+    assert row["atypical"] == "yes" and row["atypical_reasons"] == "contaminated; fragmented assembly"
+    camel = report("GCA_21.1", "Chlorella sp.", camel=True)
+    camel["assemblyInfo"]["atypical"] = {"isAtypical": True, "warnings": ["low contig N50"]}
+    assert report_row(camel, "Chlorophyta")["atypical_reasons"] == "low contig N50"
+    assert report_row(report("GCA_22.1", "Chlorella vulgaris"), "Chlorophyta")["atypical_reasons"] == ""
+
+
+def test_names_without_a_species_are_not_merged():
+    assert no_species_name("Trebouxia sp.")
+    assert no_species_name("uncultured Bathycoccus")
+    assert no_species_name("Trebouxiophyceae sp.")
+    assert no_species_name("Symbiodiniaceae")
+    assert not no_species_name("Chlorella sp. NC64A")
+    assert not no_species_name("Bathycoccus prasinos")
+    rows = [report_row(r, "Chlorophyta") for r in [
+        report("GCA_11.1", "Trebouxia sp.", n50=100),
+        report("GCA_12.1", "Trebouxia sp.", n50=200),
+        report("GCA_13.1", "uncultured Bathycoccus"),
+        report("GCA_14.1", "uncultured Bathycoccus"),
+        report("GCA_15.1", "Bathycoccus prasinos", n50=100),
+        report("GCA_16.1", "Bathycoccus prasinos", n50=200),
+        report("GCA_17.1", "Chlorella sp.", strain="A1"),
+        report("GCA_18.1", "Chlorella sp.", strain="A1", n50=50),
+    ]]
+    ids = {r["id"] for r in choose(rows)}
+    # every bare-genus assembly is kept; a named species or a named strain still gets one
+    assert ids == {"GCA_11.1", "GCA_12.1", "GCA_13.1", "GCA_14.1", "GCA_16.1", "GCA_17.1"}
+    why = {r["id"]: r["chosen"] for r in rows}
+    assert why["GCA_11.1"] == "yes: no species name"
+    assert why["GCA_15.1"].startswith("no: another assembly")

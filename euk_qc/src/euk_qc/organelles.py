@@ -22,6 +22,13 @@ contigs that stay inside a nuclear bin; this step handles the rest:
    candidate. Without a lineage, a file is paired only when the sample has one
    candidate (one algal bin for a plastid, one bin for a mitochondrion) and the
    organelle is at least as deep as that nucleus.
+3. Graded tie-break. A clean control or a single-alga culture often yields one
+   MQ/HQ nuclear bin and a few LQ scraps (bacteria, a split-off piece of the same
+   genome). When the lineage leaves more than one candidate (a tie at the deepest
+   rank, or no informative lineage and several bins), the organelle is paired with
+   the single candidate graded MQ or HQ, if there is exactly one, and flagged with
+   the lower-tier bins it could not rule out. Two or more MQ/HQ candidates stay
+   unpaired. Without a lineage the depth rule above still applies.
 
 Pairing across samples by co-occurrence (the plan's longer-term idea) needs
 many samples per organelle and is not done here.
@@ -52,6 +59,15 @@ ALGAL_CALLS = ("alga", "algal_lineage_no_plastid", "plastid_bearing_unplaced")
 PAIR_MIN_RANK = "phylum"        # lineage agreement needed to pair by lineage
 PAIR_MAX_RANK = "class"         # euk_qc bin lineages stop at class
 MAX_LINEAR_UNTYPED_BP = 1_000_000   # larger linear files are not called organelles without a type
+GRADED_TIERS = ("HQ", "MQ")         # a tie among candidates is broken only by a single bin of these tiers
+
+
+def _graded(bins: list) -> list:
+    return [b for b in bins if b.tier in GRADED_TIERS]
+
+
+def _others(chosen, bins: list) -> str:
+    return ", ".join(f"{b.name} ({b.tier or 'no tier'})" for b in bins if b is not chosen)
 
 
 @dataclass
@@ -210,11 +226,21 @@ def pair_file(f: OrganelleFile, bins: list[NuclearBin]) -> None:
                 if f.depth is not None and b.depth and f.depth < b.depth:
                     f.flags.append(f"shallower than its nucleus ({f.depth:.0f}x vs {b.depth:.0f}x)")
                 return
+            graded = _graded(top)
+            if len(graded) == 1:
+                b = graded[0]
+                f.paired_bin = b.name
+                f.pair_basis = (f"lineage agrees to {RANKS[best]}; the only {b.tier} bin of "
+                                f"{len(top)} that agree")
+                f.flags.append(f"lower-tier bins agree as far: {_others(b, top)}")
+                if f.depth is not None and b.depth and f.depth < b.depth:
+                    f.flags.append(f"shallower than its nucleus ({f.depth:.0f}x vs {b.depth:.0f}x)")
+                return
             f.pair_basis = f"ambiguous: {len(top)} bins agree to {RANKS[best]}"
             return
         f.pair_basis = "lineage matches no nuclear bin"
         return
-    # no informative lineage: only a lone candidate, and only if the organelle is deeper
+    # no informative lineage: a lone candidate (or the single MQ/HQ one), and only if the organelle is deeper
     if f.category == "organelle_untyped":
         f.pair_basis = ("organelle lineage too shallow to pair" if f.lineage.deepest()
                         else "untyped organelle with no lineage: not paired")
@@ -229,16 +255,24 @@ def pair_file(f: OrganelleFile, bins: list[NuclearBin]) -> None:
         pool = cands
         what = "bin"
     f.candidates = [b.name for b in pool]
-    if len(pool) != 1:
-        f.pair_basis = f"no organelle lineage and {len(pool)} candidate {what}s"
+    graded = _graded(pool)
+    if len(pool) == 1:
+        b, basis = pool[0], f"only {what} in the sample"
+    elif len(graded) == 1:
+        b = graded[0]
+        basis = f"only {b.tier} {what} of {len(pool)} in the sample"
+    else:
+        f.pair_basis = (f"no organelle lineage and {len(pool)} candidate {what}s"
+                        + (f", {len(graded)} of them MQ or better" if len(pool) > 1 else ""))
         return
-    b = pool[0]
     if f.depth is None or not b.depth or f.depth < b.depth:
-        f.pair_basis = (f"no organelle lineage; the only {what} ({b.name}) is deeper than the organelle"
+        f.pair_basis = (f"no organelle lineage; {b.name} ({basis}) is deeper than the organelle"
                         if f.depth is not None and b.depth else
                         f"no organelle lineage and no depth to compare with {b.name}")
         return
-    f.paired_bin, f.pair_basis = b.name, f"only {what} in the sample, organelle {f.depth / b.depth:.0f}x its depth"
+    f.paired_bin, f.pair_basis = b.name, f"{basis}, organelle {f.depth / b.depth:.0f}x its depth"
+    if len(pool) > 1:
+        f.flags.append(f"lower-tier {what}s not ruled out: {_others(b, pool)}")
     if all("-like votes" in k.reason for k in f.calls if k.category in ORGANELLE_TYPES):
         f.flags.append("typed only by cyanobacteria- or alphaproteobacteria-like votes: "
                        "could be a bacterial plasmid or phage; check before trusting the pairing")

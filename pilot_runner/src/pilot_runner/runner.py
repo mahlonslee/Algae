@@ -28,6 +28,7 @@ from .jobs import Job
 from .report import write_summary
 from .stages import (STAGE_FUNCS, Context, NotEnoughDisk, StageError, fetch_estimate_gb,
                      read_archive_stamps)
+from .remote_qc import RemoteWait, result_ready
 from .state import INPUTS, STAGES, StateStore, now
 from .system import (RunnerLock, Stopped, aside_dir, dir_size, free_gb, prevent_sleep, promote_dir,
                      recover_aside, remove_tree)
@@ -181,6 +182,19 @@ class Runner:
                                                    st.update(status="pending")))
             log.info("%s: no room to download ahead yet (%s); it will be fetched when its turn comes",
                      job.name, exc)
+            return False
+        except RemoteWait as exc:
+            remove_tree(partial)
+            first = self.store.load(job.name)["stages"][stage].get("status") != "remote"
+
+            def wait(st):
+                st["stages"][stage].update(status="remote", error="")
+                st["stages"][stage]["attempts"] -= 1    # waiting is not an attempt
+                st["status"] = "pending"
+            self.store.update(job.name, wait)
+            if first:
+                self.store.note(job.name, f"{stage}: {exc}")
+            log.info("%s: %s handed to a cloud session (%s); going on with the next job", job.name, stage, exc)
             return False
         except Stopped:
             self.store.update(job.name, lambda st: (st["stages"][stage].update(status="pending"),
@@ -420,11 +434,12 @@ class Runner:
             fetcher.start()
             limit = int(cfg.run["stop_after_same_failures"])
             streak: tuple[str, int] = ("", 0)
-            for job in self.active:
+            for i, job in enumerate(self.active):
                 self._check_stop_file()
                 if self.stop_now.is_set() or self.stop_after.is_set():
                     break
                 self._run_job(job)
+                self._finish_remote(upto=i)      # earlier jobs whose cloud QC is back
                 st = self.store.load(job.name)
                 if st["status"] == "done":
                     streak = ("", 0)
@@ -437,6 +452,8 @@ class Runner:
                                   "Last error: %s. Fix it, then run again with --retry-failed.",
                                   self.breaker, st.get("error", ""))
                         break
+            if not self.breaker:
+                self._wait_for_remote()
             self.stop_after.set()
             with self.cond:
                 self.cond.notify_all()
@@ -500,6 +517,8 @@ class Runner:
                     continue
                 if self.stop_after.is_set():
                     return
+                if self._waiting_for_cloud(job, stage):
+                    return
                 if not self.run_stage(job, stage):
                     return
                 if stage == "assemble":
@@ -531,6 +550,47 @@ class Runner:
         log.info("%s: graph exported to %s", job.name, folder)
         if not self.cfg.run["keep_work"]:
             remove_tree(self.ctx(job).job_dir)
+
+    # ------------------------------------------------------------------ cloud QC
+    def _waiting_for_cloud(self, job: Job, stage: str) -> bool:
+        """True if this step was handed to a cloud session and its result is not back yet."""
+        return (stage == "qc" and self.status(job, "qc") == "remote"
+                and not result_ready(self.cfg, job.name))
+
+    def _remote_jobs(self, upto: int | None = None) -> list[Job]:
+        jobs = self.active if upto is None else self.active[:upto]
+        return [j for j in jobs if self.status(j, "qc") == "remote"]
+
+    def _finish_remote(self, upto: int | None = None) -> None:
+        """Finish the jobs whose cloud QC result has come back (place, archive)."""
+        for job in self._remote_jobs(upto):
+            if self.stop_now.is_set() or self.stop_after.is_set():
+                return
+            if result_ready(self.cfg, job.name):
+                log.info("%s: cloud QC result is back; finishing the job", job.name)
+                self._run_job(job)
+
+    def _wait_for_remote(self) -> None:
+        minutes = float(self.cfg.raw["qc"]["remote_wait_minutes"])
+        if not self.cfg.raw["qc"]["remote"]:
+            return
+        self._finish_remote()
+        left = self._remote_jobs()
+        if left and minutes > 0:
+            log.info("%d job(s) waiting for cloud QC; checking the inbox every minute for up to %.0f min",
+                     len(left), minutes)
+            end = time.monotonic() + minutes * 60
+            while left and time.monotonic() < end:
+                self._check_stop_file()
+                if self.stop_now.is_set() or self.stop_after.is_set():
+                    break
+                if self.stop_now.wait(min(60.0, max(0.0, end - time.monotonic()))):
+                    break
+                self._finish_remote()
+                left = self._remote_jobs()
+        if left:
+            log.info("%d job(s) still waiting for cloud QC: %s. Run again once the results are in %s.",
+                     len(left), ", ".join(j.name for j in left), self.cfg.raw["qc"]["remote_inbox"])
 
     # ------------------------------------------------------------------ signals
     def _install_signals(self):

@@ -20,9 +20,13 @@ LINEAGES = {
     "rickettsia": "d__Bacteria;p__Pseudomonadota;c__Alphaproteobacteria;g__Rickettsia",
     "ecoli": "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;g__Escherichia",
     "coral_mt": "d__Eukaryota;k__Metazoa;p__Cnidaria;c__Anthozoa;g__Acropora",
+    # organelle genes whose eukaryote hits scatter across phyla: the consensus stops at the
+    # domain, as for the diatom and Nannochloropsis mitochondria of batch 0
+    "euk_mt": "d__Eukaryota",
+    "euk_cp": "d__Eukaryota",
 }
 SUBJECTS = {"chlamy_cp": "plastid", "chlamy_mt": "mitochondrion", "ostreo_cp": "plastid",
-            "diatom_cp": "plastid", "coral_mt": "mitochondrion"}
+            "diatom_cp": "plastid", "coral_mt": "mitochondrion", "euk_mt": "mitochondrion", "euk_cp": "plastid"}
 
 CHLAMY_BIN = "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae"
 OSTREO_BIN = "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae"
@@ -300,3 +304,76 @@ def test_rerun_removes_stale_organelle_fasta(tmp_path):
     assert (out / "notes.txt").read_text(encoding="utf-8") == "mine"
     s2.run(tmp_path / "c", "--circular-glob", "ns1circ*", "--no-fasta", out=out)
     assert not (out / "unpaired.plastid.fa").exists()
+# --------------------------------------------------------------------------- graded tie-break (batch 0)
+
+def test_lone_mq_bin_takes_a_mitochondrion_with_no_lineage(tmp_path):
+    # Phaeodactylum control: a 45 kb mitochondrion at ~17x the nucleus, lineage d__Eukaryota only;
+    # one MQ diatom bin and three LQ scraps. It was "no organelle lineage and 4 candidate bins".
+    s = (Sample().nuclear("bin.0", DIATOM_BIN, 224.0, tier="MQ", alga="algal_lineage_no_plastid")
+         .nuclear("bin.2", "d__Eukaryota", 14.0, tier="LQ", alga="not_algal")
+         .nuclear("bin.3", "d__Eukaryota", 30.0, tier="LQ", alga="not_algal")
+         .nuclear("bin.4", "d__Eukaryota", 99.0, tier="rejected", alga="not_algal")
+         .seq("bin.15", "mt1", 45_495, 3886.0, taxa=["euk_mt"], loci=10))
+    r = s.run(tmp_path)
+    f = r["files"]["bin.15"]
+    assert f["category"] == "mitochondrion" and f["paired_bin"] == "bin.0"
+    assert f["pair_basis"] == "only MQ bin of 3 in the sample, organelle 17x its depth"
+    assert "lower-tier bins not ruled out: bin.2 (LQ), bin.3 (LQ)" in f["flags"]
+    assert r["paired"]["bin.0"]["paired_mitochondrion_bp"] == "45495"
+    assert (r["out"] / "bin.0.paired_mitochondrion.fa").is_file()
+
+
+def test_lone_mq_algal_bin_takes_a_plastid_with_no_lineage(tmp_path):
+    # Nannochloropsis control: a 115 kb plastid circle, four algal candidates, one MQ
+    s = (Sample().nuclear("bin.0", "d__Eukaryota;c__Eustigmatophyceae", 150.0, alga="algal_lineage_no_plastid")
+         .nuclear("bin.12", DIATOM_BIN, 20.0, tier="LQ", alga="algal_lineage_no_plastid")
+         .nuclear("bin.19", DIATOM_BIN, 12.0, tier="LQ", alga="algal_lineage_no_plastid")
+         .seq("bin.87", "cp1", 114_868, 1273.0, taxa=["euk_cp"], loci=10))
+    f = s.run(tmp_path)["files"]["bin.87"]
+    assert f["category"] == "plastid" and f["paired_bin"] == "bin.0"
+    assert f["pair_basis"].startswith("only MQ algal bin of 3 in the sample")
+
+
+def test_two_mq_bins_and_no_lineage_stay_unpaired(tmp_path):
+    s = (Sample().nuclear("bin.0", DIATOM_BIN, 200.0).nuclear("bin.1", CHLAMY_BIN, 80.0)
+         .nuclear("bin.2", "d__Eukaryota", 14.0, tier="LQ")
+         .seq("bin.15", "mt1", 40_000, 3000.0, taxa=["euk_mt"], loci=10))
+    f = s.run(tmp_path)["files"]["bin.15"]
+    assert f["category"] == "mitochondrion" and f["paired_bin"] == ""
+    assert f["pair_basis"] == "no organelle lineage and 3 candidate bins, 2 of them MQ or better"
+
+
+def test_lone_mq_bin_without_depth_is_not_paired(tmp_path):
+    # with several candidates the tie-break never pairs blind: the organelle must be deeper
+    s = (Sample().nuclear("bin.0", DIATOM_BIN, "").nuclear("bin.2", "d__Eukaryota", "", tier="LQ")
+         .seq("bin.15", "mt1", 40_000, "", taxa=["euk_mt"], loci=10))
+    f = s.run(tmp_path)["files"]["bin.15"]
+    assert f["paired_bin"] == "" and f["pair_basis"] == "no organelle lineage and no depth to compare with bin.0"
+
+
+def test_lone_mq_bin_deeper_than_the_organelle_is_not_paired(tmp_path):
+    s = (Sample().nuclear("bin.0", DIATOM_BIN, 500.0).nuclear("bin.2", "d__Eukaryota", 14.0, tier="LQ")
+         .seq("bin.15", "mt1", 40_000, 300.0, taxa=["euk_mt"], loci=10))
+    f = s.run(tmp_path)["files"]["bin.15"]
+    assert f["paired_bin"] == "" and "is deeper than the organelle" in f["pair_basis"]
+
+
+def test_lineage_tie_goes_to_the_single_mq_bin(tmp_path):
+    # Chlamydomonas control: the 15 kb mitochondrion's genes reach the order; the main MQ bin
+    # and a 7.5 Mb LQ piece of the same genome both agree to class. It was "ambiguous: 2 bins".
+    s = (Sample().nuclear("bin.0", CHLAMY_BIN, 60.0, alga="algal_lineage_no_plastid")
+         .nuclear("bin.1", CHLAMY_BIN, 55.0, tier="LQ", alga="algal_lineage_no_plastid")
+         .seq("bin.70", "mt1", 15_029, 900.0, taxa=["chlamy_mt"], circular=True))
+    f = s.run(tmp_path)["files"]["bin.70"]
+    assert f["category"] == "mitochondrion" and f["paired_bin"] == "bin.0"
+    assert f["pair_basis"] == "lineage agrees to class; the only MQ bin of 2 that agree"
+    assert "bin.1 (LQ)" in f["flags"]
+
+
+def test_solver_circ_suffix_marks_a_circle(tmp_path):
+    # opus_onephase names a closed circle inside a bin <bin>_c<i>_len<n>_circ
+    from euk_qc.readers import parse_header
+    assert parse_header("ns1bin0127_c0_len38989_circ")[1] is True
+    assert parse_header("ns1bin0127_c0_len38989_circ extra=1")[1] is True
+    assert parse_header("ns1bin0127_c0_len38989")[1] is False
+    assert parse_header("ns1bin0127_c0_len38989_circle")[1] is False

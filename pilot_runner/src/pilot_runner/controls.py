@@ -4,7 +4,9 @@ Each control is a culture of a known alga with a reference genome. After batch 4
 report compares what the workflow recovered with what the reference says it should:
 
 * the job finished, within the RAM limit;
-* a bin of the expected genus came out, not rejected, called host or called non-algal;
+* a bin of the expected genus came out, not rejected, called host or called non-algal. Its
+  genus can come from its 18S or plastid marker, from a 95% whole-genome (ANI) match to a
+  published genome, or from an 18S left outside the bin and linked to it;
 * its QC tier, completeness, contamination (effective duplication) and nuclear size;
 * its 18S and plastid naming, and that neither makes it a novelty candidate
   (a known alga must come out as a known species);
@@ -52,6 +54,9 @@ CONTROLS: dict[str, dict] = {
         "completeness": {"pass": 85, "warn": 60},
         "contamination": {"pass": 5, "warn": 10},
         "plastid_kb": 117.4, "mito_kb": 77.4,
+        # 35.5 kb of the 77.4 kb mitochondrion is one large repeat region (Oudot-Le Secq and
+        # Green 2011, PMID 21320580); short reads collapse it, leaving about 42 kb of unique sequence
+        "mito_kb_collapsed": 41.9,
         "note": "A diatom. The diploid diatom solver test (T7) reached 79.6% completeness, so the "
                 "completeness target is 85 here, not 90. Plastid 16S barely separates diatom ranks, "
                 "so its plastid naming is advisory only",
@@ -202,16 +207,32 @@ def _stops_above_class(lineage: str) -> bool:
     return bool(lineage) and not named(4) and not named(7)
 
 
+def genus_evidence(r: dict, genus: str) -> list[str]:
+    """What names the bin as the genus: its own markers, its whole genome, or a linked 18S."""
+    out = []
+    if names_genus(r.get("nuclear_taxon", ""), genus):
+        out.append("18S")
+    if names_genus(r.get("plastid_taxon", ""), genus):
+        out.append("plastid marker")
+    known = r.get("ani_call") == "known_species" and r.get("ani_organism", "")
+    if known and names_genus(known, genus):     # 95% ANI or more over 25% of the bin
+        out.append(f"whole-genome match, {r.get('ani', '')}% ANI to {known}")
+    # An 18S outside the bin is weaker evidence: it does not count against the bin's own genome.
+    if names_genus(r.get("linked_18S_taxon", ""), genus) and not (known and not names_genus(known, genus)):
+        out.append("linked 18S")
+    return out
+
+
 def _target_bin(rows: list[dict], genus: str, cls: str, class_level_ok: bool = False) -> dict | None:
-    """The best nuclear bin of the expected genus: not rejected; a bin named as the genus (by
-    its 18S or plastid marker) before one whose 18S only stops at the expected class; then best
-    tier, then completeness. Where a class-level 18S is expected for the genus (class_level_ok),
-    the two count the same: best tier, then completeness, then the genus-named bin.
+    """The best nuclear bin of the expected genus: not rejected; a bin named as the genus (see
+    genus_evidence) before one whose 18S only stops at the expected class; then best tier, then
+    completeness. Where a class-level 18S is expected for the genus (class_level_ok), the two
+    count the same: best tier, then completeness, then the genus-named bin.
     The 18S check grades a class-only match."""
     tiers = ["HQ", "MQ", "LQ", "unscored"]
 
     def match(r) -> int | None:   # 0 named as the genus, 1 class only, None no match
-        if any(names_genus(r.get(k, ""), genus) for k in ("nuclear_taxon", "plastid_taxon")):
+        if genus_evidence(r, genus):
             return 0
         tax = r.get("nuclear_taxon", "")
         if cls and cls in _tokens(tax) and "/" not in tax:
@@ -268,7 +289,8 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
         add("expected genus recovered", genus, seen, FAIL,
             "no non-rejected bin is named as the expected genus")
         return _summary(acc, organism, checks, None, sample), checks
-    add("expected genus recovered", genus, b["bin"], PASS)
+    named_by = genus_evidence(b, genus)
+    add("expected genus recovered", genus, b["bin"], PASS, "named by " + "; ".join(named_by) if named_by else "")
 
     if b.get("call") in ("host", "not_algal"):
         add("called an alga", "alga", b["call"], FAIL, b.get("reasons", ""))
@@ -296,7 +318,17 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
 
     # 18S: named as the genus, and a known species under the cut-offs in use
     tax = b.get("nuclear_taxon", "")
-    if not tax:
+    ltax = b.get("linked_18S_taxon", "")
+    if not tax and ltax:
+        where = f"{b.get('linked_18S_identity', '')}% identity; the 18S is outside the bin, linked to it in the assembly graph"
+        if names_genus(ltax, genus):
+            add("18S names the genus", genus, f"{ltax} (linked)", PASS, where)
+        elif "/" not in ltax and cls and cls in _tokens(ltax):
+            add("18S names the genus", genus, f"{ltax} (linked)", PASS if exp.get("class_level_ok") else WARN,
+                where + "; its name stops above genus")
+        else:
+            add("18S names the genus", genus, f"{ltax} (linked)", WARN, where + "; it names another group")
+    elif not tax:
         add("18S names the genus", genus, "no 18S", WARN, "no nuclear 18S placed; HQ needs an rRNA")
     elif names_genus(tax, genus):
         add("18S names the genus", genus, tax, PASS, f"{b.get('nuclear_identity', '')}% identity")
@@ -332,7 +364,8 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
         add("not a novelty candidate", "no", "no", PASS)
 
     _organelle(add, "plastid", exp.get("plastid_kb"), _f(b.get("plastid_kb")), PLASTID_TOL, rows, genus, b)
-    _organelle(add, "mitochondrion", exp.get("mito_kb"), _f(b.get("mito_kb")), MITO_TOL, rows, genus, b)
+    _organelle(add, "mitochondrion", exp.get("mito_kb"), _f(b.get("mito_kb")), MITO_TOL, rows, genus, b,
+               collapsed_kb=exp.get("mito_kb_collapsed"))
 
     others = [r for r in rows if r.get("novel_candidate") == "yes" and r is not b]
     if others:
@@ -342,14 +375,19 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
     return _summary(acc, organism, checks, b, sample), checks
 
 
-def _organelle(add, what, ref_kb, got_kb, tol, rows, genus, b=None):
+def _organelle(add, what, ref_kb, got_kb, tol, rows, genus, b=None, collapsed_kb=None):
     """In the bin, plus what the organelle track paired with the bin; else (plastid only)
-    a closed circle named as the genus by its plastid marker."""
+    a closed circle named as the genus by its plastid marker. collapsed_kb: the genome's
+    length with its large repeats counted once, as a short-read assembly gives it; it
+    lowers the bottom of the range."""
     if not ref_kb:
         return
     b = b or {}
     lo, hi = ref_kb * (1 - tol), ref_kb * (1 + tol)
     exp = f"{lo:.0f}-{hi:.0f} kb (reference {ref_kb:g})"
+    if collapsed_kb:
+        lo = min(lo, collapsed_kb * (1 - tol))
+        exp = f"{lo:.0f}-{hi:.0f} kb (reference {ref_kb:g}, {collapsed_kb:g} with its repeats collapsed)"
     paired_kb = _f(b.get("paired_plastid_kb" if what == "plastid" else "paired_mito_kb")) or 0.0
     total = (got_kb or 0.0) + paired_kb
     where = " + ".join(x for x in ((f"{got_kb:g} kb in the bin" if got_kb else ""),

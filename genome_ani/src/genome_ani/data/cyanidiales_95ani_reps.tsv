@@ -1,0 +1,14 @@
+# Cyanidiales (Cyanidiophyceae, red algae): one representative assembly per 95% ANI group, for `genome_ani extend`.
+# Built 2026-12-14 from a skani all-vs-all of the 28 Cyanidiophyceae assemblies at NCBI (every same-group pair >= 95.9% ANI,
+# every other pair <= 83.2%); see research/batch1-analysis/novel-bins/README.md in the project.
+accession	organism	ncbi_organism	ani_group	note
+GCA_000091205.1	Cyanidioschyzon merolae 10D	Cyanidioschyzon merolae	2	RefSeq twin GCF_000091205.1
+GCA_059727745.1	Cyanidiococcus yangmingshanensis NIES-4659	Cyanidiococcus yangmingshanensis	1	group also holds "C. merolae Soos_CM" GCA_006232315.1, which is Cyanidiococcus
+GCA_059727715.1	Cyanidium caldarium NIES-551	Cyanidium caldarium	3	
+GCA_026122205.1	Galdieria yellowstonensis 108.79 E11	Galdieria yellowstonensis	4	group also holds "Cyanidium caldarium UTEX2393" GCA_019693505.1 and G. sulphuraria 107.79, YNP5578.1, Az2, MtSh, UTEX2919
+GCA_057165405.1	Galdieria mesoamericana ACUF 138	Galdieria mesoamericana	5	
+GCA_025991245.1	Galdieria partita NBRC 102759	Galdieria partita	6	group also holds G. sulphuraria SAG21
+GCA_006232345.1	Galdieria phlegrea Soos_GS	Galdieria phlegrea	7	
+GCA_000341285.1	Galdieria sulphuraria 074W	Galdieria sulphuraria	8	RefSeq twin GCF_000341285.1
+GCA_006232475.1	Galdieria sulphuraria 5572 (own 95% ANI lineage)	Galdieria sulphuraria	9	
+GCA_006232505.1	Galdieria sulphuraria 2 (own 95% ANI lineage)	Galdieria sulphuraria	10	group also holds G. sulphuraria ACUF 002

@@ -62,6 +62,24 @@ def test_linear_organelle_bin_is_typed_and_placed(tmp):
     assert qc["organelles"] == {"plastid": 1, "mitochondrion": 1}
     placed = (cfg.results_dir / "SRR0000001" / "placement" / "bins.tsv").read_text()
     assert "bin.mito" in placed and "ns1circ0001" in placed
+    # the solver's unitig depths reach both euk_qc runs, so organelles can be compared with nuclei
+    depth = (cfg.results_dir / "SRR0000001" / "qc" / "contig_depth.tsv").read_text().splitlines()
+    assert depth[0] == "contig\tdepth" and "c6\t900.00" in depth and "c1\t40.00" in depth
+    for step in ("euk_qc", "organelles"):
+        argv = (cfg.results_dir / "SRR0000001" / "qc" / step / "argv.txt").read_text().splitlines()
+        assert argv[argv.index("--depth") + 1].endswith("contig_depth.tsv"), (step, argv)
+
+
+def test_contig_depths_from_solver_paths(tmp):
+    src = tmp / "contigs.paths.tsv"
+    src.write_text("a\t1+:1000:10.0:*,2-:3000:30.0:*,3+:150:900.0:S\r\n"   # S left out: (10k+90k)/4k
+                   "b\t4+:130:50.0:S,5+:120:60.0:S\n"                       # only S: use them
+                   "c\tgarbage,6+:x:1:*\n"                                  # nothing usable: skipped
+                   "\n")
+    dst = tmp / "depth.tsv"
+    assert stages.contig_depths(src, dst) == 2
+    assert dst.read_text().splitlines() == ["contig\tdepth", "a\t25.00", "b\t54.80"]
+    assert stages.contig_depths(tmp / "missing.tsv", tmp / "x.tsv") == 0
 
 
 def test_organelle_track_off(tmp):
@@ -126,6 +144,33 @@ def test_full_run(tmp):
     summary = (cfg.data / "pilot_summary.tsv").read_text().splitlines()
     assert len(summary) == 1 + 5
     assert "\tdone\t" in summary[1]
+
+
+def test_rrna_scan_and_graph_link_reach_euk_qc(tmp):
+    """commands.rrna (euk_qc scan-rrna) and commands.rrna_links (euk_qc link-rrna, which needs
+    the assembly graph still in scratch) write folders that euk_qc run gets as --rrna and
+    --rrna-links. A QC redone from the archive has no graph: the link step is skipped."""
+    fake = ["{python}", str(Path(__file__).parent / "fake_tools" / "fake_tool.py")]
+    raw = base_config(tmp)
+    raw["commands"]["rrna"] = fake + ["scan-rrna", "--bins", "{bins_dir}", "--out", "{out}",
+                                      "--threads", "{threads}"]
+    raw["commands"]["rrna_links"] = fake + ["link-rrna", "--graph", "{graph}", "--paths",
+                                            "{solver_dir}/contigs.paths.tsv", "--out", "{out}"]
+    cfg = config_from_dict(raw)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert count(tmp, "scan-rrna") == 1 and count(tmp, "link-rrna") == 1
+    qc_args = json.loads((cfg.results_dir / "SRR0000001" / "qc" / "euk_qc" / "argv.json").read_text())
+    assert qc_args[qc_args.index("--rrna") + 1].endswith("rrna.out")
+    assert qc_args[qc_args.index("--rrna-links") + 1].endswith("rrna_links.out")
+    # both fixes together: the solver's contig depths go to the same euk_qc run as the rRNA tables
+    assert qc_args[qc_args.index("--depth") + 1].endswith("contig_depth.tsv")
+    assert (cfg.results_dir / "SRR0000001" / "qc" / "rrna_links.out" / "rrna_links.tsv").is_file()
+
+    StateStore(cfg.state_dir).reset_from("SRR0000001", "qc", "test")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert count(tmp, "scan-rrna") == 2 and count(tmp, "link-rrna") == 1
+    qc_args = json.loads((cfg.results_dir / "SRR0000001" / "qc" / "euk_qc" / "argv.json").read_text())
+    assert "--rrna" in qc_args and "--rrna-links" not in qc_args
 
 
 def test_fetch_runs_ahead_of_assembly(tmp):
@@ -814,3 +859,13 @@ def test_promote_dir_moves_a_locked_stale_aside_out_of_the_way(tmp, monkeypatch)
     with pytest.raises(OSError):
         system.promote_dir(partial, final)
     assert partial.is_dir() and old.is_dir() and (final / "f.txt").read_text(encoding="utf-8") == "new"
+def test_linked_18s_becomes_its_own_placement_input(tmp_path):
+    links = tmp_path / "qc" / "rrna_links.out"
+    links.mkdir(parents=True)
+    inp = tmp_path / "input"
+    inp.mkdir()
+    assert stages._linked_18s_inputs(tmp_path / "qc", {"b1"}, inp) == 0     # an older job without the file
+    (links / "linked_18s.fa").write_text(">b1|rdna3|u8\nACGT\n>b9|rdna4|u9\nGGGG\n>b1|rdna5|u7\nTTTT\n")
+    assert stages._linked_18s_inputs(tmp_path / "qc", {"b1"}, inp) == 1     # b9 was rejected: left out
+    assert [f.name for f in inp.iterdir()] == ["b1__linked_18S.fa"]
+    assert (inp / "b1__linked_18S.fa").read_text() == ">b1_rdna3_u8\nACGT\n>b1_rdna5_u7\nTTTT\n"

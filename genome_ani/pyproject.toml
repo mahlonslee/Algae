@@ -18,6 +18,9 @@ genome-ani = "genome_ani.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+genome_ani = ["data/*.tsv"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

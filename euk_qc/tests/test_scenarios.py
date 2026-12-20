@@ -169,6 +169,65 @@ def test_haplotig_duplicates_not_counted_when_ploidy_aware(tmp_root):
     assert r2["markers"]["duplication_effective"] == r2["markers"]["duplication"]
 
 
+def _redundant_scenario(divergence):
+    """A diatom at full depth whose assembly wrote 8 loci twice: 8 short
+    contigs, each the start of a longer one, so each carries the same marker."""
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"c_{i}", 300_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=3)
+    for i in range(8):
+        ids = [f"m{90 + i:04d}"]
+        s.contig(f"long_{i}", 60_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids)
+        s.contig(f"dup_{i}", 8_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids,
+                 copy_of=f"long_{i}", divergence=divergence)
+    s.n_markers = 100
+    return s
+
+
+def test_identical_marker_copies_count_once(tmp_root):
+    r = _redundant_scenario(0.0).run(tmp_root, "--rrna", str(_rrna(tmp_root, "c_0")))
+    m = r["markers"]
+    assert m["duplicated"] == 8 and m["duplication"] == 8.0
+    assert m["duplication_identical_copies"] == 8.0
+    assert m["duplication_haplotig_like"] == 0.0        # full depth: not haplotigs
+    assert m["duplication_effective"] == 0.0
+    assert r["tier"] == "HQ", r["reasons"]
+    with open(r["_out"] / "summary.tsv") as fh:
+        row = dict(zip(*(line.rstrip("\n").split("\t") for line in fh)))
+    assert row["duplication_identical_copies"] == "8.0" and row["duplication_effective"] == "0.0"
+
+
+def test_near_identical_copies_count_once_but_diverged_ones_do_not(tmp_root):
+    m = _redundant_scenario(0.005).run(tmp_root / "a")["markers"]   # 99.5% identity
+    assert m["duplication_identical_copies"] == 8.0
+    m = _redundant_scenario(0.05).run(tmp_root / "b")["markers"]    # 95%: a paralog
+    assert m["duplication_identical_copies"] == 0.0
+    assert m["duplication_effective"] == 8.0
+
+
+def test_identical_copy_rule_can_be_switched_off(tmp_root):
+    cfg = tmp_root / "p.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('{"collapse_identical_copies": false}')
+    m = _redundant_scenario(0.0).run(tmp_root, "--config", str(cfg))["markers"]
+    assert m["duplication_identical_copies"] == 0.0
+    assert m["duplication_effective"] == 8.0
+
+
+def test_marker_on_two_unrelated_contigs_stays_duplicated(tmp_root):
+    # the two-algae case: copies on contigs of different organisms never match
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"c_{i}", 300_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=3)
+    for i in range(6):
+        s.contig(f"x_{i}", 50_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=[f"m{i:04d}"])
+    s.n_markers = 100
+    m = s.run(tmp_root)["markers"]
+    assert m["duplicated"] == 6
+    assert m["duplication_identical_copies"] == 0.0
+    assert m["duplication_effective"] == 6.0
+
+
 def test_bacterial_bin_rejected_as_not_eukaryote(tmp_root):
     s = Scenario()
     for i in range(20):
@@ -305,19 +364,20 @@ def test_bin_lineage_stops_where_no_taxon_holds_a_majority(tmp_root):
     assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta"
 
 
-def test_contigs_resolved_only_to_domain_stay_in_the_lineage_total(tmp_root):
-    # 90% of the bp is known only as Eukaryota; the 10% Chlamydomonas must not name the kingdom
+def test_contigs_resolved_only_to_domain_do_not_vote_in_the_lineage(tmp_root):
+    # PC rule (replaces main's #42 test): domain-only contigs carry no vote below the domain, so
+    # they no longer hide a class the named contigs agree on (main's rule cut 25 PC bins short).
     s = Scenario()
     for i in range(9):
         s.contig(f"eu_{i}", 300_000, 30.0, taxon="euk_only", tiara=("eukarya", "n/a"))
     s.contig("ch_0", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
     r = s.run(tmp_root)
-    assert r["lineage"] == "d__Eukaryota"
+    assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Chlorophyceae"
 
 
-def test_skipped_rank_keeps_every_contig_in_the_next_total(tmp_root):
-    # diatom 35, haptophyte 25 (neither has a kingdom), green 40: no kingdom has a majority and
-    # most bp has none, so the rank is skipped, but the diatom's 35 is not a majority of the phylum
+def test_skipped_rank_drops_the_contigs_that_named_it(tmp_root):
+    # PC rule (replaces main's #42 test): when most bp has no kingdom, the green contigs that named
+    # one leave the vote, so they cannot block the diatom-and-haptophyte majority below it.
     s = Scenario()
     for i in range(7):
         s.contig(f"ph_{i}", 300_000, 30.0, taxon="diatom", tiara=("eukarya", "n/a"))
@@ -326,7 +386,7 @@ def test_skipped_rank_keeps_every_contig_in_the_next_total(tmp_root):
     for i in range(8):
         s.contig(f"ch_{i}", 300_000, 30.0, taxon="chlamy", tiara=("eukarya", "n/a"))
     r = s.run(tmp_root)
-    assert r["lineage"] == "d__Eukaryota"
+    assert r["lineage"] == "d__Eukaryota;p__Bacillariophyta;c__Bacillariophyceae"
 
 
 def test_solver_circ_name_token_marks_a_circle(tmp_root):
@@ -356,3 +416,13 @@ def test_rerun_into_the_same_folder_removes_stale_fasta(tmp_root):
     assert (out / "my_notes.fa").exists()
     s.run(tmp_root, "--no-fasta")
     assert not (out / "bin1.nuclear.fa").exists()
+
+
+def test_redundant_copies_are_flagged_not_regraded(tmp_root):
+    r = _redundant_scenario(0.0).run(tmp_root, "--rrna", str(_rrna(tmp_root, "c_0")))
+    assert not any(f.startswith("redundant_copies") for f in r["flags"])   # 8% < 10% default
+    cfg = tmp_root / "flag.json"
+    cfg.write_text('{"redundant_copies_flag": 5}')
+    r = _redundant_scenario(0.0).run(tmp_root / "b", "--rrna", str(_rrna(tmp_root, "c_0")), "--config", str(cfg))
+    assert any(f.startswith("redundant_copies: 8.0%") for f in r["flags"])
+    assert r["tier"] == "HQ"

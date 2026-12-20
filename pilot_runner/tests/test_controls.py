@@ -627,3 +627,91 @@ def test_atomic_write_removes_its_temporary_file_on_failure(tmp, monkeypatch, ex
         system.atomic_write_text(target, "new")
     assert target.read_text(encoding="utf-8") == "old"
     assert not list(target.parent.glob("*.tmp"))
+@pytest.mark.parametrize("mito_bp, result", [(45_495, "PASS"), (77_100, "PASS"), (25_000, "WARN")])
+def test_phaeodactylum_mitochondrion_with_its_repeat_collapsed(tmp, mito_bp, result):
+    # batch 0: the organelle track paired a 45.5 kb mitochondrion with the diatom bin. The
+    # published genome is 77.4 kb, 35.5 kb of it one repeat region that short reads collapse.
+    cfg, store = make_cfg(tmp)
+    good_phaeo(cfg, store)
+    root = cfg.results_dir / "SRR37784535"
+    write_job(root,
+              [qc("bin.1", "MQ", 95.4, 7.1, lineage="Bacillariophyceae", nuclear_bp=27_400_000,
+                  plastid_bp=117_300, mitochondrion_bp=0)],
+              [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": PHAEO,
+                "nuclear_novelty": "known_species", "nuclear_best_identity": 100.0}],
+              [placement("bin.1:18S_x:1", "18S", 100.0, PHAEO, "known_species")],
+              [locus("bin.1:18S_x:1", "bin.1", "18S")])
+    write_organelles(root,
+                     [{"file": "bin.15", "kind": "fragment", "category": "mitochondrion", "bp": mito_bp,
+                       "mitochondrion_bp": mito_bp, "circular": False, "paired_bin": "bin.1",
+                       "pair_basis": "only MQ bin of 3 in the sample, organelle 17x its depth"}],
+                     [{"bin": "bin.1", "tier": "MQ", "paired_mitochondrion_bp": mito_bp,
+                       "paired_mitochondrion_files": "bin.15"}])
+    out, cc, by = run(cfg, store)
+    m = checks(cc, "SRR37784535")["mitochondrion recovered"]
+    assert m["result"] == result, m
+    assert m["expected"] == "31-97 kb (reference 77.4, 41.9 with its repeats collapsed)"
+
+
+def _bin(**kw):
+    return {"bin": "bin.1", "kind": "nuclear_bin", "tier": "MQ", "completeness": "77.9", "contamination": "3.7",
+            "nuclear_taxon": "", "plastid_taxon": "", "linked_18S_taxon": "", "ani_call": "", "ani_organism": "", **kw}
+
+
+ANI_CHLAMY = {"ani_call": "known_species", "ani": "99.70", "ani_organism": "Chlamydomonas reinhardtii"}
+LINKED_CHLAMY = {"linked_18S_taxon": "Chlorophyceae / Chlamydomonas", "linked_18S_identity": "100.0"}
+
+
+@pytest.mark.parametrize("row, found", [
+    (ANI_CHLAMY, True),                                     # the whole genome names it
+    ({**ANI_CHLAMY, "ani_call": "new_species"}, False),     # below 95%: not a match
+    ({**ANI_CHLAMY, "ani_organism": "Volvox carteri"}, False),
+    (LINKED_CHLAMY, True),                                  # the 18S outside the bin names it
+    ({**ANI_CHLAMY, "ani_organism": "Volvox carteri", **LINKED_CHLAMY}, False),   # its own genome wins
+    ({"linked_18S_taxon": "Chlorophyceae"}, False),         # a linked class name is not enough
+    ({**ANI_CHLAMY, "tier": "rejected"}, False),
+])
+def test_genus_from_whole_genome_or_linked_18s(row, found):
+    b = controls._target_bin([_bin(**row)], "Chlamydomonas", "Chlorophyceae")
+    assert (b is not None) == found
+
+
+def _graded(**row):
+    _, ch = controls.check_control("SRR7526649", controls.CONTROLS["SRR7526649"], {"status": "done"},
+                                   [_bin(nuclear_mb="90.29", **row)], None)
+    return {c["check"]: c for c in ch}
+
+
+def test_chlamydomonas_named_by_ani_and_linked_18s():
+    c = _graded(**ANI_CHLAMY, **LINKED_CHLAMY)
+    assert c["expected genus recovered"]["result"] == "PASS"
+    assert "99.70% ANI to Chlamydomonas reinhardtii; linked 18S" in c["expected genus recovered"]["detail"]
+    assert c["18S names the genus"]["result"] == "PASS" and "(linked)" in c["18S names the genus"]["observed"]
+    assert c["completeness %"]["result"] == "WARN"          # the other checks are graded as before
+
+
+def test_ani_match_does_not_hide_a_wrong_18s():
+    c = _graded(**ANI_CHLAMY, nuclear_taxon="Chlorophyceae / Volvox")
+    assert c["expected genus recovered"]["result"] == "PASS" and c["18S names the genus"]["result"] == "FAIL"
+    c = _graded(**ANI_CHLAMY, linked_18S_taxon="Chlorophyceae / Volvox")["18S names the genus"]
+    assert c["result"] == "WARN" and c["detail"].endswith("names another group")
+    # the real SRR7526649: unnamed relatives tie with C. reinhardtii, so the linked 18S stops at the class
+    c = _graded(**ANI_CHLAMY, linked_18S_taxon="Chlorophyceae")["18S names the genus"]
+    assert c["result"] == "WARN" and c["detail"].endswith("stops above genus")
+    assert _graded(**ANI_CHLAMY)["18S names the genus"]["observed"] == "no 18S"
+
+
+def test_linked_18s_is_shown_on_its_bin_not_as_a_bin(tmp):
+    cfg, store = make_cfg(tmp)
+    write_job(cfg.results_dir / "SRR7526649",
+              [qc("bin.1", "MQ", 77.9, 3.7, lineage="Chlorophyceae", nuclear_bp=90_290_000)],
+              [{"bin": "bin.1"}, {"bin": "bin.1__linked_18S", "n_18S": 1, "nuclear_lineage": CHLAMY,
+                                  "nuclear_novelty": "known_species", "nuclear_best_identity": 100.0}], [], [])
+    set_state(store, "SRR7526649", "done")
+    out, cc, by = run(cfg, store)
+    with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
+        rows = [r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR7526649"]
+    assert [r["bin"] for r in rows] == ["bin.1"]
+    assert rows[0]["linked_18S_taxon"].endswith("Chlamydomonas") and rows[0]["nuclear_taxon"] == ""
+    assert rows[0]["novelty"] == ""                         # naming only: no effect on novelty calls
+    assert by["SRR7526649"]["bin"] == "bin.1"

@@ -628,6 +628,35 @@ Add-Step 'pilot-toml' 'prep' 'Write pilot_runner\pilot.toml from pc_runbook\pilo
     Say "  wrote $PILOT_TOML"
 }
 
+Add-Step 'busco-rhodophyta' 'prep' 'Download the red algae BUSCO set rhodophyta_odb12.2 once (93 MB, busco-data.ezlab.org) and add it to [commands] markers in pilot.toml' {
+    # Without it a red alga is graded on the green or diatom set: batch 1's whole Cyanidioschyzon
+    # genome read LQ (48.6%). BUSCO asks users to download its sets once and keep them; this does.
+    $log = Join-Path $LOGS 'busco-rhodophyta.log'
+    $name = 'rhodophyta_odb12.2'
+    $file = "$name.2026-05-13.tar.gz"        # the date and md5 are from busco-data.ezlab.org/v5/data/file_versions.tsv
+    $md5 = 'a93fc6958d6fac1c590b21793fafc9cd'
+    $dir = Join-Path $Data 'busco\x_rhodophyta'
+    $set = Join-Path $dir $name
+    if (-not (Test-Path -LiteralPath (Join-Path $set 'scores_cutoff'))) {
+        $tgz = Join-Path $dir $file
+        Download "https://busco-data.ezlab.org/v5/data/lineages/$file" $tgz $log
+        $got = (Get-FileHash -LiteralPath $tgz -Algorithm MD5).Hash.ToLower()
+        if ($got -ne $md5) {
+            Remove-Item -LiteralPath $tgz -Force
+            throw "$file has MD5 $got, not $md5 (a broken download, or BUSCO replaced the file); run this step again"
+        }
+        Must -Exe 'tar.exe' -ArgList @('-xzf', $tgz, '-C', $dir) -Log $log -What "unpack $file"
+        Remove-Item -LiteralPath $tgz -Force
+    }
+    $n = @(Get-ChildItem -LiteralPath (Join-Path $set 'hmms') -Filter '*.hmm').Count
+    if ($n -ne 1556) { throw "$set holds $n HMM profiles, not 1556: delete the folder and run this step again" }
+    Say "  $name in $set ($n profiles)"
+    if (Test-Path -LiteralPath $PILOT_TOML) {
+        Must -Exe $PY -ArgList @((Join-Path $PSScriptRoot 'helpers\add_marker_set.py'), $PILOT_TOML, $set) -Log $log -What 'add the red algae set to [commands] markers in pilot.toml'
+    }
+    Say '  Re-score finished jobs that hold red algae with: python -m pilot_runner reset --config pilot.toml <job> --from qc, then run (no download)' 'Green'
+}
+
 Add-Step 'host-sketches' 'prep' 'Download and sketch the host genomes and write the [host] tables into pilot.toml (host_filter\hosts\prepare_hosts.py)' {
     $log = Join-Path $LOGS 'host-sketches.log'
     $script = Join-Path $AL 'host_filter\hosts\prepare_hosts.py'
@@ -654,7 +683,8 @@ Add-Step 'genome-ani' 'prep' 'Catalog and sketch the published algal genomes for
     $ani = Join-Path $DB 'genome_ani'
     $env:PYTHONPATH = $src; $env:PYTHONIOENCODING = 'utf-8'
     if (-not (Test-Path -LiteralPath (Join-Path $ani 'catalog.tsv'))) {
-        Must -Exe $PY -ArgList @('-m', 'genome_ani', 'catalog', '--db', $ani) -Log $log -What 'genome_ani catalog'
+        # --extend default: one genome per 95% ANI group of the Cyanidiales on top of one per species name
+        Must -Exe $PY -ArgList @('-m', 'genome_ani', 'catalog', '--db', $ani, '--extend', 'default') -Log $log -What 'genome_ani catalog'
     }
     # fetch resumes: a second pass retries only the genomes that failed (network hiccups).
     # Genomes that still fail (withdrawn assemblies and the like) are left out with a warning,
@@ -681,10 +711,26 @@ Add-Step 'genome-ani' 'prep' 'Catalog and sketch the published algal genomes for
     return @{ ani_failed = $failed }
 }
 
+Add-Step 'ani-cyanidiales' 'prep' 'Add the Cyanidiales 95% ANI group genomes to a genome ANI catalog built before they were listed (genome_ani extend, then fetch: at most 10 NCBI downloads, about 0.15 GB)' {
+    $log = Join-Path $LOGS 'ani-cyanidiales.log'
+    $src = Join-Path $AL 'genome_ani\src'
+    $ani = Join-Path $DB 'genome_ani'
+    if (-not (Test-Path -LiteralPath (Join-Path $ani 'catalog.tsv'))) { throw "no catalog in ${ani}: run step genome-ani first (it now includes these genomes)" }
+    $env:PYTHONPATH = $src; $env:PYTHONIOENCODING = 'utf-8'
+    $a = @('-m', 'genome_ani', 'extend', '--db', $ani)
+    if ($NcbiApiKey) { $a += @('--api-key', $NcbiApiKey) }
+    Must -Exe $PY -ArgList $a -Log $log -What 'genome_ani extend'
+    # one download at a time: a handful of small genomes, no need to press NCBI
+    $c = With-LowPriority { Invoke-Native -Exe $PY -ArgList @('-m', 'genome_ani', 'fetch', '--db', $ani, '--threads', "$PrepThreads", '--downloads', '1') -Log $log }
+    if ($c -ne 0) { throw "genome_ani fetch did not finish (exit code $c); run this step again to retry only what failed. See $log" }
+    Must -Exe $PY -ArgList @('-m', 'genome_ani', 'info', '--db', $ani) -Log $log -What 'genome_ani info'
+    Say '  Re-run the ANI check on finished jobs with: python -m pilot_runner ani --config pilot.toml --redo' 'Green'
+}
+
 # ---------------- pilot track: config, smoke checks, batch 4a, controls, forecast
 Add-Step 'pilot-config' 'pilot' 'Check that every database, sketch and command pilot.toml names exists' {
     $log = Join-Path $LOGS 'pilot-config.log'
-    $pre = @('pilot-toml', 'tools', 'pydeps', 'qc-db', 'pr2-refs', 'rbcl-apply', 'host-sketches', 'genome-ani')
+    $pre = @('pilot-toml', 'tools', 'pydeps', 'qc-db', 'pr2-refs', 'rbcl-apply', 'busco-rhodophyta', 'host-sketches', 'genome-ani')
     if (-not $PilotWithoutWp4) { $pre = @('wp4-merge') + $pre }
     $need = $pre | Where-Object { -not (Test-Done $_) }
     if ($need) { Gate "The pilot needs these steps first: $($need -join ', '). Run them (-Track prep, -Track solver), then this again." }

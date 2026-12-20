@@ -14,7 +14,7 @@ log = logging.getLogger("pilot_runner")
 
 COLUMNS = ["rank", "job", "slice", "runs", "status", "failed_step", "error", "fetch_mode", "fastq_gb",
            "bins", "euk_candidates", "HQ", "MQ", "LQ", "unscored", "rejected", "placed_bins",
-           "assemble_h", "assemble_peak_ram_gb", "bin_h", "bin_peak_ram_gb", "total_h",
+           "assemble_h", "assemble_peak_ram_gb", "read_cap_gbp", "bin_h", "bin_peak_ram_gb", "total_h",
            "dominant_genus", "habitat", "results", "updated"]
 
 
@@ -44,6 +44,8 @@ def job_row(job, st: dict) -> dict:
         "rejected": tiers.get("rejected", "" if not tiers else 0),
         "placed_bins": facts["place"].get("placed_bins", ""),
         "assemble_h": hours("assemble"), "assemble_peak_ram_gb": facts["assemble"].get("peak_ram_gb") or "",
+        # the read cap the assembly actually used; below [run] cap_gbp when the memory cap lowered it
+        "read_cap_gbp": facts["assemble"].get("read_cap_gbp") or "",
         "bin_h": hours("bin"), "bin_peak_ram_gb": facts["bin"].get("peak_ram_gb") or "",
         "total_h": f"{total / 3600:.2f}" if total else "",
         "dominant_genus": job.info.get("dominant_genus", ""), "habitat": job.info.get("habitat", ""),

@@ -57,10 +57,12 @@ def ncbi_zip(acc: str, contigs) -> bytes:
 
 
 class FakeNCBI:
-    """Answers /genome/taxon/<t>/dataset_report (paged) and /genome/accession/<a>/download."""
+    """Answers /genome/taxon/<t>/dataset_report (paged), /genome/accession/<a,b>/dataset_report
+    and /genome/accession/<a>/download."""
 
     def __init__(self):
         self.reports: dict[str, list[dict]] = {}
+        self.assemblies: list[dict] = []        # reports answered by accession only
         self.genomes: dict[str, list[str]] = {}
         self.fail: dict[str, int] = {}          # accession -> HTTP status to answer
         self.calls: list[str] = []
@@ -76,7 +78,14 @@ class FakeNCBI:
                 q = dict(urllib.parse.parse_qsl(u.query))
                 parts = [urllib.parse.unquote(p) for p in u.path.split("/") if p]
                 fake.calls.append(self.path)
-                if parts[-1] == "dataset_report":
+                if parts[-1] == "dataset_report" and parts[-3] == "accession":
+                    want = parts[-2].split(",")
+                    known = fake.assemblies + [r for reps in fake.reports.values() for r in reps]
+                    page = [r for r in known if r["accession"] in want]
+                    data = json.dumps({"reports": page, "total_count": len(page)} if page else {}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                elif parts[-1] == "dataset_report":
                     taxon = parts[-2]
                     reps = fake.reports.get(taxon)
                     if reps is None:
