@@ -37,6 +37,58 @@ from .transfer import export_dir, export_graph, is_exported
 log = logging.getLogger("pilot_runner")
 
 
+def worker_lock_path(cfg: Config, job_name: str) -> Path:
+    """The lock a worker (`run --worker --only JOB`) holds on its one job."""
+    return cfg.data / "locks" / f"{job_name}.lock"
+
+
+def active_workers(cfg: Config) -> list[str]:
+    """Jobs that a worker is on right now (their lock cannot be taken)."""
+    busy = []
+    folder = cfg.data / "locks"
+    if folder.is_dir():
+        for path in sorted(folder.glob("*.lock")):
+            probe = RunnerLock(path)
+            if probe.acquire():
+                probe.release()
+            else:
+                busy.append(path.name[:-len(".lock")])
+    return busy
+
+
+def _acquire_patiently(lock: RunnerLock, seconds: float = 1.0) -> bool:
+    """Take a lock, trying again for a moment.
+
+    Other workers and the supervisor look at these locks by taking and dropping them
+    (active_workers, a starting worker's look at runner.lock). Such a look lasts well under a
+    millisecond, but a worker that starts in that instant must not mistake it for a holder.
+    """
+    end = time.monotonic() + seconds
+    while True:
+        if lock.acquire():
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+
+
+def acquire_batch_lock(cfg: Config) -> tuple[RunnerLock | None, str]:
+    """The lock of the plain runner and of every command that needs the runner stopped.
+
+    Returns (lock, "") or (None, why). It is refused while another holder has it, and while
+    any worker is on a job: a plain runner tidies every job's folders, a worker's included.
+    """
+    lock = RunnerLock(cfg.data / "runner.lock")
+    if not lock.acquire():
+        return None, "another pilot runner is already working on this data folder"
+    busy = active_workers(cfg)
+    if busy:
+        lock.release()
+        return None, ("workers are running (" + ", ".join(busy[:5]) + ("..." if len(busy) > 5 else "")
+                      + "); stop them first (STOP file), or start jobs through the supervisor")
+    return lock, ""
+
+
 def _stamp(stage_state: dict) -> str:
     """Identifies one run of a step: when it finished, and which attempt it was."""
     return f"{stage_state.get('finished', '')}#{stage_state.get('attempts', 0)}"
@@ -44,11 +96,21 @@ def _stamp(stage_state: dict) -> str:
 
 class Runner:
     def __init__(self, cfg: Config, jobs: list[Job], *, retry_failed: bool = False,
-                 all_jobs: list[Job] | None = None, until: str | None = None, export: str | None = None):
-        if until not in (None, "assemble"):
-            raise ValueError(f"--until {until}: only 'assemble' is supported")
+                 all_jobs: list[Job] | None = None, until: str | None = None, export: str | None = None,
+                 worker: bool = False):
+        if until not in (None, "assemble", "fetch"):
+            raise ValueError(f"--until {until}: only 'assemble' and 'fetch' are supported")
+        if until == "fetch" and not worker:
+            raise ValueError("--until fetch is for a worker (--worker)")
+        if worker and len(jobs) != 1:
+            raise ValueError(f"a worker runs exactly one job, not {len(jobs)}")
         self.cfg = cfg
-        self.until = until                    # "assemble": assemble and export, nothing after
+        # A worker is one of several runners sharing the data folder, each on one job, started
+        # by a supervisor. It locks only its job, touches only its job's folders, leaves the
+        # STOP file, the summary and the report to the supervisor.
+        self.worker = worker
+        # "assemble": assemble and export, nothing after. "fetch": download only, reads stay.
+        self.until = until
         self.export = export_dir(cfg, export)
         self.jobs = jobs
         self.all_jobs = all_jobs or jobs      # for the summary table
@@ -256,10 +318,22 @@ class Runner:
             if st["status"] == "failed":
                 failed.append((st.get("updated", ""), j, d))
         for _when, j, d in sorted(failed, key=lambda x: x[0]):
+            guard = None
+            if self.worker:
+                # another worker may be retrying that job right now: only with its lock in hand
+                guard = RunnerLock(worker_lock_path(self.cfg, j.name))
+                if not guard.acquire():
+                    continue
+                if self.store.load(j.name)["status"] != "failed":
+                    guard.release()
+                    continue
             try:
                 remove_tree(d)
             except OSError:
                 continue
+            finally:
+                if guard is not None:
+                    guard.release()
             self.store.note(j.name, "scratch removed to make room; a retry will start from the reads")
             log.info("%s: removed the failed job's scratch to make room", j.name)
             return True
@@ -273,7 +347,8 @@ class Runner:
         if stage == "archive":
             if not r["keep_work"]:
                 remove_tree(c.job_dir)
-            write_summary(self.cfg, self.all_jobs, self.store)
+            if not self.worker:
+                write_summary(self.cfg, self.all_jobs, self.store)
 
     # ------------------------------------------------------------------ fetcher thread
     def _waiting_reads(self) -> int:
@@ -387,7 +462,7 @@ class Runner:
                     log.warning("%s: could not delete its scratch folder (%s); it is left for now", job.name, exc)
             if st["status"] in ("done", "failed", "skipped"):
                 continue
-            if self.until and is_exported(self.export, job):
+            if self.until == "assemble" and is_exported(self.export, job):
                 # already exported, by this machine or (its manifest fetched back) by an earlier one
                 continue
             if self.cfg.run["skip_single_end"] and any(r.layout == "SINGLE" for r in job.runs) \
@@ -397,14 +472,17 @@ class Runner:
                 log.info("%s: skipped (single-end)", job.name)
                 continue
             self.active.append(job)
-        for leftover in self.cfg.work.glob("*/*.partial"):
+        # A worker tidies only its own job: the other folders belong to workers that are running.
+        leftovers = (p for j in self.jobs for p in self.ctx(j).job_dir.glob("*.partial")) if self.worker \
+            else self.cfg.work.glob("*/*.partial")
+        for leftover in leftovers:
             log.info("removing unfinished output %s", leftover)
             try:
                 remove_tree(leftover)
             except OSError as exc:
                 # run_stage deletes it again before the step reuses the name
                 log.warning("could not delete %s (%s); it is left for now", leftover, exc)
-        for job in self.all_jobs:
+        for job in (self.jobs if self.worker else self.all_jobs):
             # an archive moved aside by promote_dir: put back after a crash, or deleted.
             # Only known jobs' own '<job>.old', so another folder is never touched.
             final = self.cfg.results_dir / job.name
@@ -417,12 +495,27 @@ class Runner:
         cfg = self.cfg
         for d in (cfg.work, cfg.data, cfg.state_dir, cfg.logs_dir, cfg.results_dir):
             d.mkdir(parents=True, exist_ok=True)
-        lock = RunnerLock(cfg.data / "runner.lock")
-        if not lock.acquire():
-            log.error("another pilot runner is already working on %s", cfg.data)
-            return 3
-        if cfg.stop_file.exists():
-            cfg.stop_file.unlink()  # a STOP from the previous session must not stop this one
+        if self.worker:
+            lock = RunnerLock(worker_lock_path(cfg, self.jobs[0].name))
+            if not _acquire_patiently(lock):
+                log.error("%s: another worker is already on this job", self.jobs[0].name)
+                return 3
+            # Taken after the job lock: a plain runner starting at the same moment takes
+            # runner.lock first and then looks for job locks, so at least one of the two backs off.
+            batch = RunnerLock(cfg.data / "runner.lock")
+            if not _acquire_patiently(batch):
+                lock.release()
+                log.error("%s: a plain runner (or reset, ani, import-graphs) holds %s; a worker cannot "
+                          "run beside it", self.jobs[0].name, batch.path)
+                return 3
+            batch.release()
+        else:
+            lock, why = acquire_batch_lock(cfg)
+            if lock is None:
+                log.error("%s: %s", cfg.data, why)
+                return 3
+            if cfg.stop_file.exists():
+                cfg.stop_file.unlink()  # a STOP from the previous session must not stop this one
         old_handlers = self._install_signals()
         if cfg.run["prevent_sleep"]:
             prevent_sleep(True)
@@ -468,7 +561,8 @@ class Runner:
                 fetcher.join(timeout=60)    # let it end its tool and record its state first
             log.info("stopped. Run the same command again to carry on where it left off.")
         finally:
-            write_summary(cfg, self.all_jobs, self.store)
+            if not self.worker:
+                write_summary(cfg, self.all_jobs, self.store)
             if cfg.run["prevent_sleep"]:
                 prevent_sleep(False)
             self._restore_signals(old_handlers)
@@ -492,12 +586,15 @@ class Runner:
                     raise Stopped()
                 if self.job_status(job) in ("failed", "skipped", "done"):
                     return
-                if self.until and self.store.load(job.name)["stages"]["assemble"]["status"] == "done":
+                if self.until == "assemble" and \
+                        self.store.load(job.name)["stages"]["assemble"]["status"] == "done":
                     self._export(job)
                     return
                 stage = self.next_stage(job)
                 if stage is None:
                     return
+                if self.until == "fetch" and stage != "fetch":
+                    return      # the reads are down (or no longer needed); the lane takes it from here
                 if stage == "fetch":
                     self._wait_for_fetch(job)
                     st = self.store.load(job.name)

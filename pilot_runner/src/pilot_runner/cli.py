@@ -28,15 +28,15 @@ from .config import Config, ConfigError, load_config
 from .jobs import build_jobs, select_jobs
 from .report import write_summary
 from .results import write_report
-from .runner import Runner
+from .runner import Runner, acquire_batch_lock
 from .stages import fetch_estimate_gb, fetch_mode, run_ani
 from .state import STAGES, StateStore
-from .system import RunnerLock, available_ram_gb, free_gb, network_up
+from .system import available_ram_gb, free_gb, network_up
 
 log = logging.getLogger("pilot_runner")
 
 
-def setup_logging(cfg: Config | None, verbose: bool = False) -> None:
+def setup_logging(cfg: Config | None, verbose: bool = False, worker_job: str | None = None) -> None:
     root = logging.getLogger("pilot_runner")
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
     root.handlers.clear()
@@ -45,8 +45,10 @@ def setup_logging(cfg: Config | None, verbose: bool = False) -> None:
     h.setFormatter(fmt)
     root.addHandler(h)
     if cfg is not None:
-        cfg.logs_dir.mkdir(parents=True, exist_ok=True)
-        fh = logging.FileHandler(cfg.logs_dir / "runner.log", encoding="utf-8")
+        # a worker logs beside its job's tool logs, so workers never share a log file
+        folder = cfg.logs_dir / worker_job if worker_job else cfg.logs_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(folder / "runner.log", encoding="utf-8")
         fh.setFormatter(fmt)
         root.addHandler(fh)
 
@@ -254,9 +256,9 @@ def cmd_reset(cfg: Config, a) -> int:
     jobs = {j.name: j for j in build_jobs(cfg)}
     store = StateStore(cfg.state_dir)
     cfg.data.mkdir(parents=True, exist_ok=True)
-    lock = RunnerLock(cfg.data / "runner.lock")
-    if not lock.acquire():
-        print("the runner is working right now; stop it first (STOP file or Ctrl+C), then reset",
+    lock, why = acquire_batch_lock(cfg)
+    if lock is None:
+        print(f"the runner is working right now ({why}); stop it first (STOP file or Ctrl+C), then reset",
               file=sys.stderr)
         return 3
     for name in a.jobs:
@@ -336,10 +338,10 @@ def cmd_ani(cfg: Config, a) -> int:
     jobs, sel = _jobs(cfg, a)
     store = StateStore(cfg.state_dir)
     cfg.data.mkdir(parents=True, exist_ok=True)
-    lock = RunnerLock(cfg.data / "runner.lock")
-    if not lock.acquire():
+    lock, why = acquire_batch_lock(cfg)
+    if lock is None:
         # it would compete for the CPU and could hold files open that the runner moves
-        print("the runner is working right now; new jobs get the check in their place step. "
+        print(f"the runner is working right now ({why}); new jobs get the check in their place step. "
               "Run this when the runner has stopped (STOP file or Ctrl+C)", file=sys.stderr)
         return 3
     try:
@@ -361,9 +363,9 @@ def cmd_import_graphs(cfg: Config, a) -> int:
     unknown = sorted(set(found) - {j.name for j in jobs})
     store = StateStore(cfg.state_dir)
     cfg.data.mkdir(parents=True, exist_ok=True)
-    lock = RunnerLock(cfg.data / "runner.lock")
-    if not lock.acquire():
-        print("the runner is working right now; stop it first (STOP file or Ctrl+C)", file=sys.stderr)
+    lock, why = acquire_batch_lock(cfg)
+    if lock is None:
+        print(f"the runner is working right now ({why}); stop it first (STOP file or Ctrl+C)", file=sys.stderr)
         return 3
     imported = skipped = bad = 0
     try:
@@ -475,8 +477,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run", help="run or resume")
     common(p)
     p.add_argument("--retry-failed", action="store_true", help="give failed jobs another go from the failed step")
-    p.add_argument("--until", choices=["assemble"],
-                   help="stop each job after this step and export its graph (for a cloud machine)")
+    p.add_argument("--until", choices=["assemble", "fetch"],
+                   help="assemble: stop each job after assembly and export its graph (for a cloud machine). "
+                        "fetch: with --worker, download the reads and stop")
+    p.add_argument("--worker", action="store_true",
+                   help="run exactly one job (--only JOB) beside other workers on the same data folder; "
+                        "started by the supervisor, see README")
     p.add_argument("--export", help="with --until assemble: folder for the graphs (default <data>/graphs)")
     p = sub.add_parser("status", help="where every job stands")
     common(p)
@@ -518,12 +524,24 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, OSError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
-    setup_logging(cfg if a.cmd == "run" else None, a.verbose)
+    worker = a.cmd == "run" and a.worker
+    if worker and (not a.only or len(a.only) != 1 or a.slice or a.limit or a.export):
+        print("--worker takes exactly one job: --worker --only JOB (no --slice, --limit or --export)",
+              file=sys.stderr)
+        return 2
+    if a.cmd == "run" and a.until == "fetch" and not worker:
+        print("--until fetch is for a worker: add --worker --only JOB", file=sys.stderr)
+        return 2
     try:
         if a.cmd == "run":
             jobs, sel = _jobs(cfg, a)
+            if worker and len(sel) != 1:
+                print(f"--worker: {a.only[0]} is not a job in the shortlist or co-assembly sets", file=sys.stderr)
+                return 2
+            setup_logging(cfg, a.verbose, worker_job=sel[0].name if worker else None)
             return Runner(cfg, sel, retry_failed=a.retry_failed, all_jobs=jobs,
-                          until=a.until, export=a.export).run()
+                          until=a.until, export=a.export, worker=worker).run()
+        setup_logging(None, a.verbose)
         return {"check": cmd_check, "plan": cmd_plan, "status": cmd_status, "reset": cmd_reset,
                 "report": cmd_report, "controls": cmd_controls, "ani": cmd_ani, "sightings": cmd_sightings,
                 "autostart": cmd_autostart, "import-graphs": cmd_import_graphs}[a.cmd](cfg, a)

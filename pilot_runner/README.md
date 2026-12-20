@@ -69,6 +69,24 @@ python -m pilot_runner sightings --config pilot.toml                    # sighti
 
 To start again automatically after a restart, `python -m pilot_runner autostart --config pilot.toml` prints a one-line `schtasks` command that starts the runner when you log on. It only prints it; nothing is changed until you run that line.
 
+## Worker mode: several runners on one data folder
+
+`python -m pilot_runner run --worker --config pilot.toml --only JOB` runs exactly one job and is meant to be started by a supervisor, which keeps the queue and decides how many workers run at once. Without `--worker` the runner behaves as described above. A worker differs from the plain runner in these ways only:
+
+| A worker | The plain runner |
+|---|---|
+| Locks `<data>\locks\JOB.lock`, for as long as it lives | Locks `<data>\runner.lock` |
+| Exits with code 3 if another worker is on the job, or if a plain runner (or `reset`, `ani`, `import-graphs`) holds `runner.lock` | Exits with code 3 if another plain runner holds the lock, or if any worker is running. `reset`, `ani` and `import-graphs` refuse in the same cases |
+| Obeys the `STOP` file and leaves it in place, so one `STOP` stops every worker; whoever started them clears it | Deletes a `STOP` left from the last session when it starts |
+| Tidies unfinished output (`*.partial`, `<job>.old`) of its own job only | Tidies it for every job |
+| Writes `logs\JOB\runner.log` | Writes `logs\runner.log` |
+| Does not write `pilot_summary.tsv` or the report (run `status` and `report` for those) | Refreshes both after every job |
+| When scratch is short, removes a failed job's leftovers only while holding that job's lock | Removes the oldest failed job's leftovers |
+
+The outcome of a worker is read from the job's state file, as always: its exit code is 0 whether the job finished or failed, 3 when a lock was held, 130 when it was stopped. `--retry-failed` works as usual.
+
+`--until fetch` (workers only) downloads the job's reads and stops, leaving them on scratch for the worker that assembles the job later. It does nothing if the reads are already down or no longer needed, and downloads them again if they have gone missing. This is how a supervisor downloads ahead: the plain runner's own download-ahead needs the next job in the same process.
+
 ## The sightings log: what a job saw but could not finish
 
 Organisms outside the pipeline's scope (giant genomes such as dinoflagellates, *Euglena* or kelps at low depth, non-algal eukaryotes, algae too incomplete to keep) are written down from outputs the job already has, with no extra tool runs, so the find can be handed to later work or to other groups. When a job is archived, `results\<job>\sightings\sightings.tsv` gets one row per sighting:
