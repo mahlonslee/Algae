@@ -19,6 +19,11 @@
 //      tuple lists must be equal; any difference aborts the run with the first differing tuple.
 //   2  commit tuples in key order instead of local-map order (what a backend with sorted output would do).
 //   4  self-test of the check: flip one edge bit in the production tuples of each non-empty bucket; the run must abort.
+//   8  substitute: a stand-in backend (the reference counter) produces the tuples that are committed, in key order,
+//      through the same shard buffers and insert_batch as the production tuples. The production counter still runs
+//      (its candidate count feeds a log statistic) but its tuples are not committed.
+//  16  with 8: the stand-in "fails" on every 7th bucket and that bucket falls back to the production tuples, as a
+//      real backend would on an out-of-memory or device error.
 // BM_SEAM_DUMP=<file>: append every bucket (header + records) to <file>, as fixtures for other backends.
 use crate::kmer::{Kctx, Km, Okm};
 use crate::table::{COUNT_MASK, FORCED, JUNC};
@@ -42,6 +47,32 @@ pub fn check() -> bool {
 #[inline]
 pub fn sorted_commit() -> bool {
     flags() & 2 != 0
+}
+
+#[inline]
+pub fn substitute() -> bool {
+    flags() & 8 != 0
+}
+
+pub static SUB_BUCKETS: AtomicU64 = AtomicU64::new(0);
+pub static SUB_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+
+/// The backend side of the seam. `None` means the backend could not do this bucket and the caller must commit the
+/// production tuples instead. The stand-in is the reference counter; a device backend replaces this body.
+pub fn backend_count_bucket<const N: usize>(
+    chunks: &[Vec<u8>],
+    k: usize,
+    c: &Kctx,
+    min_c: u16,
+    has_junc: bool,
+    bucket: usize,
+) -> Option<Vec<(Km<N>, u16, u8)>> {
+    if flags() & 16 != 0 && (bucket + k) % 7 == 0 {
+        SUB_FALLBACKS.fetch_add(1, Relaxed);
+        return None;
+    }
+    SUB_BUCKETS.fetch_add(1, Relaxed);
+    Some(ref_count_bucket::<N>(chunks, k, c, min_c, has_junc))
 }
 
 fn dump_file() -> Option<&'static Mutex<std::fs::File>> {
@@ -174,6 +205,13 @@ pub fn compare_bucket<const N: usize>(k: usize, bucket: usize, got: &mut Vec<(Km
 }
 
 pub fn report() {
+    if substitute() {
+        eprintln!(
+            "[seam] stand-in backend committed {} buckets, {} fell back to the production counter",
+            SUB_BUCKETS.load(Relaxed),
+            SUB_FALLBACKS.load(Relaxed)
+        );
+    }
     if check() {
         eprintln!(
             "[seam] reference counter agreed on {} buckets, {} tuples{}",

@@ -2559,6 +2559,12 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     } else {
                         None
                     };
+                    // Stand-in backend: its tuples (when it returns any) are committed in place of the production ones.
+                    let seam_sub = if crate::seam::substitute() {
+                        crate::seam::backend_count_bucket::<N>(&chunks, k, &c, min_c, has_junc, b_lo + bi)
+                    } else {
+                        None
+                    };
                     let tot_bytes: usize = chunks.iter().map(|ch| ch.len()).sum();
                     lmap.clear(max_keep_lmap);
                     #[cfg(test)]
@@ -2898,7 +2904,27 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     *cand_acc += lmap.len;
 
                     // Counter seam output: one fully reduced tuple (key, value, edge bits) per kept k-mer of the bucket.
-                    if seam_ref.is_some() || crate::seam::sorted_commit() {
+                    if let Some(sub) = &seam_sub {
+                        for (key, out_v, ob) in sub {
+                            let (s, h) = mode.shard_hash(key);
+                            unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, *out_v, *ob));
+                        }
+                        if let Some(want) = &seam_ref {
+                            let mut tuples: Vec<(Km<N>, u16, u8)> = Vec::new();
+                            for (i, key) in lmap.keys.iter().enumerate() {
+                                if key.is_empty() {
+                                    continue;
+                                }
+                                let v = unsafe { *lmap.cnt.get_unchecked(i) };
+                                let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
+                                if keep {
+                                    let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                                    tuples.push((*key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                                }
+                            }
+                            crate::seam::compare_bucket::<N>(k, b_lo + bi, &mut tuples, want);
+                        }
+                    } else if seam_ref.is_some() || crate::seam::sorted_commit() {
                         let mut tuples: Vec<(Km<N>, u16, u8)> = Vec::new();
                         for (i, key) in lmap.keys.iter().enumerate() {
                             if key.is_empty() {
