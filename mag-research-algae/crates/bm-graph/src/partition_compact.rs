@@ -1828,6 +1828,63 @@ fn add_mercy_to_graph<const N: usize>(
     n_added_km
 }
 
+/// Puts a freshly built graph into the form `build_unitigs` + `build_graph` give for the same unitigs:
+/// each linear node on its lexicographically smaller strand, nodes in ascending sequence order, each adjacency
+/// list in order of the base that leads to the neighbour, and the unitig bookkeeping reset to one unitig per node.
+/// Nodes that are isolated cycles (a self-loop between their own two ends) keep their sequence as built.
+fn canonicalize_like_flat(g: &mut Graph) {
+    let n = g.nodes.len();
+    let k = g.k;
+    let is_cycle = |u: usize| g.adj[2 * u].len() == 1 && g.adj[2 * u][0] as usize == 2 * u + 1 && g.adj[2 * u + 1].len() == 1 && g.adj[2 * u + 1][0] as usize == 2 * u;
+    let flip: Vec<bool> = (0..n).map(|u| !is_cycle(u) && rc_less(&g.nodes[u].seq)).collect();
+    for u in 0..n {
+        if flip[u] {
+            let nd = &mut g.nodes[u];
+            nd.seq.reverse();
+            for x in nd.seq.iter_mut() {
+                *x = 3 - *x;
+            }
+            nd.prof.reverse();
+        }
+    }
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_by(|&a, &b| g.nodes[a as usize].seq.cmp(&g.nodes[b as usize].seq).then(a.cmp(&b)));
+    let mut newid = vec![0u32; n];
+    for (i, &o) in order.iter().enumerate() {
+        newid[o as usize] = i as u32;
+    }
+    // old end 2u+s -> new end 2*newid[u] + (s ^ flip[u])
+    let map_end = |e: u32| -> u32 {
+        let (u, sd) = ((e >> 1) as usize, e & 1);
+        2 * newid[u] + (sd ^ flip[u] as u32)
+    };
+    let mut old_nodes: Vec<Option<Node>> = std::mem::take(&mut g.nodes).into_iter().map(Some).collect();
+    let old_adj = std::mem::take(&mut g.adj);
+    let nodes: Vec<Node> = order.iter().map(|&o| old_nodes[o as usize].take().unwrap()).collect();
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); 2 * n];
+    for (e, lst) in old_adj.into_iter().enumerate() {
+        adj[map_end(e as u32) as usize] = lst.into_iter().map(map_end).collect();
+    }
+    // The base that follows when leaving through an end and entering the neighbour at end b.
+    let entry_base = |b: u32| -> u8 {
+        let nd = &nodes[(b >> 1) as usize];
+        if b & 1 == 0 {
+            nd.seq[k - 1]
+        } else {
+            3 - nd.seq[nd.seq.len() - k]
+        }
+    };
+    for lst in adj.iter_mut() {
+        if lst.len() > 1 {
+            lst.sort_by_key(|&b| (entry_base(b), b));
+        }
+    }
+    g.unk = nodes.iter().map(|nd| nd.nk).collect();
+    g.uloc = (0..n).map(|i| (i as u32, 0u32, false)).collect();
+    g.nodes = nodes;
+    g.adj = adj;
+}
+
 // --- Public Entry Point ---
 
 pub fn build_graph_partitioned<const N: usize>(
@@ -2397,6 +2454,12 @@ fn build_graph_partitioned_inner<const N: usize>(
         let added = add_mercy_to_graph::<N>(&mut g, reads, threads, mercy_llr_min, mercy_abstain);
         n_solid_all += added;
     }
+
+    // The flat route builds its unitigs after mercy, in one canonical form (see build_unitigs / build_graph). Here
+    // mercy is spliced in afterwards and Graph::compact leaves merged nodes in chain order and chain orientation.
+    // Later stages (cleaning ties, pseudo-reads and junction candidates, output numbering) depend on node order and
+    // strand, so hand over the same canonical form as the flat route.
+    canonicalize_like_flat(&mut g);
 
     eprintln!(
         "[part k={}] done: {} nodes, {} edges, {} solid kmers ({:.1}s)",
