@@ -41,7 +41,9 @@ from .stages import StageError, log
 PACKAGE_VERSION = 1
 # what the cloud returns; anything else in a result package is ignored
 RESULT_MEMBERS = ("diamond.tsv", "markers.out", "rrna.out", "euk_qc", "organelles", "cloud_qc.log",
-                  "host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out")
+                  "host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out",
+                  "reference_markers.out", "eukcc")
+DEFAULT_REFERENCE_LINEAGE = "eukaryota_odb12.2"
 # the PC's own files that the cloud needs and hands back unchanged
 REQUEST_FILES = ("host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out")
 
@@ -89,6 +91,15 @@ def _lineage_names(cmd: list[str]) -> list[str]:
     return names
 
 
+def _reference_lineage(cmd: list[str]) -> str:
+    """The marker set named in commands.reference_markers (compleasm/BUSCO -l or --lineage,
+    or euk_qc --lineage); the cloud runs compleasm with it. Default eukaryota_odb12.2."""
+    for i, a in enumerate(cmd[:-1]):
+        if a in ("-l", "--lineage"):
+            return Path(str(cmd[i + 1]).replace("\\", "/")).name
+    return DEFAULT_REFERENCE_LINEAGE
+
+
 def check_supported(cfg: Config) -> None:
     """The commands a remote run can reproduce in the cloud; raises StageError otherwise."""
     c = cfg.raw["commands"]
@@ -132,6 +143,10 @@ def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str],
         "markers_lineages": _lineage_names(c["markers"]) if c.get("markers") else [],
         "rrna": bool(c.get("rrna")),
         "markers_format": q["markers_format"],
+        # reported beside the grade, never graded: the cloud runs compleasm and EukCC 2 itself
+        "reference_markers": _reference_lineage(c["reference_markers"]) if c.get("reference_markers") else "",
+        "reference_markers_format": q.get("reference_markers_format", "busco"),
+        "eukcc": bool(c.get("eukcc")),
         "extra_args": [str(a) for a in q["extra_args"]],
         "extra_files": extra,
         "evidence": [k for k in ("taxdump", "lineages", "organelle_subjects") if q[k]],

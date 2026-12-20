@@ -264,3 +264,96 @@ def test_damaged_part_fails_the_step(tmp, monkeypatch):
     assert not tar.exists() and first.exists(), "parts kept so the bad one can be copied again"
     assert not list((tmp / "inbox").glob("*.joining"))
 
+
+
+FAKE_COMPLEASM = """import sys, pathlib
+a = sys.argv[1:]
+assert a[0] == "run" and pathlib.Path(a[a.index("-a") + 1]).is_file()
+lin = a[a.index("-l") + 1]
+assert (pathlib.Path(a[a.index("-L") + 1]) / lin).is_dir()
+out = pathlib.Path(a[a.index("-o") + 1]) / lin.split(".")[0]
+out.mkdir(parents=True)
+(out / "full_table.tsv").write_text("# Busco id\\tStatus\\n1at2759\\tSingle\\n")
+"""
+FAKE_EUKCC = """import sys, pathlib
+a = sys.argv[1:]
+assert a[0] == "folder" and pathlib.Path(a[a.index("--db") + 1]).is_dir()
+out = pathlib.Path(a[a.index("--out") + 1]); out.mkdir(parents=True)
+assert "--no_merge" in a
+suf = ".fa"
+rows = ["bin\\tcompleteness\\tcontamination\\tncbi_lng\\tncbi_lng_names"]
+rows += [f"{p.name}\\t90.0\\t1.0\\t2759\\tEukaryota" for p in sorted(pathlib.Path(a[-1]).glob("*" + suf))]
+(out / "eukcc.tsv").write_text("\\n".join(rows) + "\\n")
+"""
+
+
+def _scripts(tmp):
+    tools = tmp / "euktools"
+    tools.mkdir(exist_ok=True)
+    (tools / "compleasm.py").write_text(FAKE_COMPLEASM)
+    (tools / "eukcc.py").write_text(FAKE_EUKCC)
+    (tmp / "busco_lib" / "eukaryota_odb12.2").mkdir(parents=True, exist_ok=True)
+    (tmp / "eukcc_db").mkdir(exist_ok=True)
+    return tools
+
+
+@pytest.fixture
+def score_settings(monkeypatch):
+    """The settings the field-standards change adds to pilot_runner's config."""
+    from pilot_runner import config
+    cmds = dict(config.DEFAULTS["commands"], reference_markers=[], eukcc=[])
+    monkeypatch.setitem(config.DEFAULTS, "commands", cmds)
+    monkeypatch.setitem(config.DEFAULTS, "qc", dict(config.DEFAULTS["qc"], reference_markers_format="busco"))
+
+
+def _with_scores(tmp):
+    raw_over = {"commands__reference_markers": ["compleasm", "run", "-l", "eukaryota_odb12.2"],
+                "commands__eukcc": ["eukcc", "folder"]}
+    return make(tmp, **raw_over)
+
+
+def test_reported_scores_run_in_the_cloud(tmp, monkeypatch, score_settings):
+    cfg = _with_scores(tmp)
+    run(cfg, only=["SRR0000001"])
+    spec = json.loads((tmp / "outbox" / "SRR0000001.qcreq.json").read_text())
+    assert spec["reference_markers"] == "eukaryota_odb12.2" and spec["eukcc"] is True
+    tools = _scripts(tmp)
+    # the fake programs are python scripts, made runnable with this interpreter
+    for name in ("compleasm", "eukcc"):
+        w = tools / name
+        w.write_text(f"#!{sys.executable}\n" + (tools / (name + ".py")).read_text())
+        w.chmod(0o755)
+    assert cloud(tmp, "SRR0000001", monkeypatch, extra=[
+        "--compleasm", str(tools / "compleasm"), "--reference-library", str(tmp / "busco_lib"),
+        "--eukcc", str(tools / "eukcc"), "--eukcc-db", str(tmp / "eukcc_db")]) == 0
+    argv = json.loads((tmp / "cloud" / "SRR0000001" / "euk_qc" / "argv.json").read_text())
+    ref = argv[argv.index("--reference-markers") + 1]
+    assert (Path(ref) / "bin.1" / "eukaryota_odb12" / "full_table.tsv").is_file()
+    assert argv[argv.index("--reference-markers-format") + 1] == "busco"
+    assert argv[argv.index("--eukcc") + 1].endswith("eukcc.tsv")
+    assert run(cfg, only=["SRR0000001"]) == 0
+    out = cfg.results_dir / "SRR0000001" / "qc"
+    assert (out / "eukcc" / "eukcc.tsv").is_file()
+    assert (out / "reference_markers.out" / "bin.2" / "eukaryota_odb12" / "full_table.tsv").is_file()
+
+
+def test_missing_score_tools_skip_the_score_not_the_job(tmp, monkeypatch, score_settings):
+    cfg = _with_scores(tmp)
+    run(cfg, only=["SRR0000001"])
+    assert cloud(tmp, "SRR0000001", monkeypatch) == 0
+    argv = json.loads((tmp / "cloud" / "SRR0000001" / "euk_qc" / "argv.json").read_text())
+    assert "--eukcc" not in argv and "--reference-markers" not in argv
+    log = (tmp / "cloud" / "SRR0000001" / "cloud_qc.log").read_text()
+    assert "eukcc skipped" in log and "reference_markers skipped" in log
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert state(cfg, "SRR0000001")["status"] == "done"
+
+
+def test_no_score_commands_no_scores(tmp, monkeypatch):
+    cfg = make(tmp)
+    run(cfg, only=["SRR0000001"])
+    spec = json.loads((tmp / "outbox" / "SRR0000001.qcreq.json").read_text())
+    assert spec["reference_markers"] == "" and spec["eukcc"] is False
+    cloud(tmp, "SRR0000001", monkeypatch)
+    log = (tmp / "cloud" / "SRR0000001" / "cloud_qc.log").read_text()
+    assert "compleasm" not in log and "eukcc" not in log.lower()
