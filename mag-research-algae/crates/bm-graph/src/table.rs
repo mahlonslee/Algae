@@ -1902,7 +1902,7 @@ impl<const N: usize> LocalMap<N> {
         }
     }
     #[inline(always)]
-    fn add_w(&mut self, k: &Km<N>, h: u64, w: u16, adj_bits: u8) {
+    pub(crate) fn add_w(&mut self, k: &Km<N>, h: u64, w: u16, adj_bits: u8) {
         if (self.len + 1) * 10 > (self.mask + 1) * 7 {
             self.grow();
         }

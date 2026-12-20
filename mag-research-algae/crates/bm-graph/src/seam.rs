@@ -108,7 +108,11 @@ pub fn dump_bucket(k: usize, words: usize, min_c: u16, has_junc: bool, bucket: u
 /// Reference counter: decode every record, list every k-mer occurrence, sort by key, reduce runs.
 /// Deliberately shares no data structure with the production path (no hash table, no Bloom prefilter).
 pub fn ref_count_bucket<const N: usize>(chunks: &[Vec<u8>], k: usize, c: &Kctx, min_c: u16, has_junc: bool) -> Vec<(Km<N>, u16, u8)> {
-    // (key, tag, weight, edge bits)
+    reduce(occurrences::<N>(chunks, k, c), min_c, has_junc)
+}
+
+/// Decodes the records of one bucket into one (key, tag, weight, edge bits) entry per k-mer occurrence.
+pub fn occurrences<const N: usize>(chunks: &[Vec<u8>], k: usize, c: &Kctx) -> Vec<(Km<N>, u8, u16, u8)> {
     let mut occ: Vec<(Km<N>, u8, u16, u8)> = Vec::new();
     let mut seq: Vec<u8> = Vec::new();
     for ch in chunks {
@@ -154,6 +158,12 @@ pub fn ref_count_bucket<const N: usize>(chunks: &[Vec<u8>], k: usize, c: &Kctx, 
             }
         }
     }
+    occ
+}
+
+/// Sorts occurrences by key and reduces each run to one tuple. Counts combine as min(COUNT_SAT, a + b); flags and
+/// edge bits are OR-ed independently of the count, so the result does not depend on the order of the occurrences.
+pub fn reduce<const N: usize>(mut occ: Vec<(Km<N>, u8, u16, u8)>, min_c: u16, has_junc: bool) -> Vec<(Km<N>, u16, u8)> {
     occ.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -219,5 +229,288 @@ pub fn report() {
             CHECKED_TUPLES.load(Relaxed),
             if sorted_commit() { " (tuples committed in key order)" } else { "" }
         );
+    }
+}
+
+// Conformance group B (reduction) of the port plan: hand-worked values for the reference counter, and the same
+// occurrences through the production LocalMap (single pass). Group A's multi-word ordering rule is pinned here too.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table::LocalMap;
+
+    const A: u8 = 0;
+    const C: u8 = 1;
+    const G: u8 = 2;
+    const T: u8 = 3;
+    const NONE: u8 = 4;
+
+    /// One record: bases as codes, tag, left and right flank (NONE = absent), weight (written only for tag 3).
+    fn rec(seq: &[u8], tag: u8, lb: u8, rb: u8, w: u16) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&(seq.len() as u16).to_le_bytes());
+        v.push(tag | (lb << 2) | (rb << 5));
+        if tag == 3 {
+            v.extend_from_slice(&w.to_le_bytes());
+        }
+        let mut bytes = vec![0u8; (seq.len() + 3) / 4];
+        for (j, b) in seq.iter().enumerate() {
+            bytes[j >> 2] |= b << (2 * (j & 3));
+        }
+        v.extend_from_slice(&bytes);
+        v
+    }
+
+    fn rng_seq(seed: &mut u64, n: usize) -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((*seed >> 62) & 3) as u8
+            })
+            .collect()
+    }
+
+    fn key_of<const N: usize>(seq: &[u8], c: &Kctx) -> Km<N> {
+        Okm::<N>::from_codes(seq, c).canon().0
+    }
+
+    /// The production single-pass reduction: every occurrence into LocalMap, then the builder's keep rule.
+    fn production_one_pass<const N: usize>(occ: &[(Km<N>, u8, u16, u8)], min_c: u16, has_junc: bool) -> Vec<(Km<N>, u16, u8)> {
+        let mut lm = LocalMap::<N>::new(1024);
+        for (key, tag, w, ob) in occ {
+            let h = key.hash();
+            if *tag == 3 {
+                lm.add_w(key, h, *w, *ob);
+            } else {
+                lm.add(key, h, *tag, *ob);
+            }
+        }
+        let mut out = Vec::new();
+        for (i, key) in lm.keys.iter().enumerate() {
+            if key.is_empty() {
+                continue;
+            }
+            let v = lm.cnt[i];
+            let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
+            if keep {
+                out.push((*key, if has_junc { v } else { (v & COUNT_MASK).max(1) }, lm.obs[i]));
+            }
+        }
+        out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Reference and production on the same records; returns the agreed tuples.
+    fn both<const N: usize>(chunks: &[Vec<u8>], k: usize, min_c: u16, has_junc: bool) -> Vec<(Km<N>, u16, u8)> {
+        let c = Kctx::new(k);
+        let occ = occurrences::<N>(chunks, k, &c);
+        let want = reduce(occ.clone(), min_c, has_junc);
+        let mut rev = occ.clone();
+        rev.reverse();
+        assert_eq!(reduce(rev.clone(), min_c, has_junc), want, "reference depends on occurrence order");
+        assert_eq!(production_one_pass(&occ, min_c, has_junc), want, "production differs from reference");
+        assert_eq!(production_one_pass(&rev, min_c, has_junc), want, "production depends on occurrence order");
+        want
+    }
+
+    /// A random k-mer whose forward strand is the canonical one (and is not its own reverse complement).
+    fn fwd_kmer<const N: usize>(k: usize, seed: u64) -> Vec<u8> {
+        let c = Kctx::new(k);
+        let mut s = seed;
+        loop {
+            let v = rng_seq(&mut s, k);
+            let o = Okm::<N>::from_codes(&v, &c);
+            if o.f < o.r {
+                return v;
+            }
+        }
+    }
+    fn revcomp(s: &[u8]) -> Vec<u8> {
+        s.iter().rev().map(|b| 3 - b).collect()
+    }
+    fn n_recs(seq: &[u8], tag: u8, n: usize) -> Vec<u8> {
+        let one = rec(seq, tag, NONE, NONE, 0);
+        let mut v = Vec::with_capacity(one.len() * n);
+        for _ in 0..n {
+            v.extend_from_slice(&one);
+        }
+        v
+    }
+
+    fn reduction_cases<const N: usize>(k: usize) {
+        let c = Kctx::new(k);
+        let x = fwd_kmer::<N>(k, 1);
+        let kx = key_of::<N>(&x, &c);
+
+        // All four tags on one key: 3 reads + weight 5, FORCED and JUNC set.
+        let mut ch = n_recs(&x, 0, 3);
+        ch.extend(rec(&x, 1, NONE, NONE, 0));
+        ch.extend(rec(&x, 2, NONE, NONE, 0));
+        ch.extend(rec(&x, 3, NONE, NONE, 5));
+        assert_eq!(both::<N>(&[ch.clone()], k, 2, true), vec![(kx, FORCED | JUNC | 8, 0)]);
+        // Without junction mode the flags are stripped.
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![(kx, 8, 0)]);
+
+        // FORCED only: kept with a zero count in junction mode, floored to 1 otherwise.
+        let ch = rec(&x, 1, NONE, NONE, 0);
+        assert_eq!(both::<N>(&[ch.clone()], k, 2, true), vec![(kx, FORCED, 0)]);
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![(kx, 1, 0)]);
+
+        // JUNC only: kept with a zero count in junction mode, dropped otherwise.
+        let ch = rec(&x, 2, NONE, NONE, 0);
+        assert_eq!(both::<N>(&[ch.clone()], k, 2, true), vec![(kx, JUNC, 0)]);
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![]);
+
+        // A bucket with no tag-2 record under junction mode: counts keep their value, nothing is floored.
+        assert_eq!(both::<N>(&[n_recs(&x, 0, 2)], k, 2, true), vec![(kx, 2, 0)]);
+
+        // Read counts around the threshold and at 15/16 and 511/512/513.
+        assert_eq!(both::<N>(&[n_recs(&x, 0, 1)], k, 2, false), vec![]);
+        for n in [2usize, 15, 16, 511, 512, 513] {
+            assert_eq!(both::<N>(&[n_recs(&x, 0, n)], k, 2, false), vec![(kx, n as u16, 0)]);
+        }
+
+        // Weights 0, 1, threshold - 1, threshold, threshold + 1 with threshold 4.
+        for (w, kept) in [(0u16, false), (1, false), (3, false), (4, true), (5, true)] {
+            let got = both::<N>(&[rec(&x, 3, NONE, NONE, w)], k, 4, false);
+            assert_eq!(got, if kept { vec![(kx, w, 0)] } else { vec![] }, "weight {}", w);
+        }
+        // Two partial weights of 2 and 3 are one total of 5, never the last writer.
+        let mut ch = rec(&x, 3, NONE, NONE, 2);
+        ch.extend(rec(&x, 3, NONE, NONE, 3));
+        assert_eq!(both::<N>(&[ch], k, 5, false), vec![(kx, 5, 0)]);
+
+        // The cap: COUNT_SAT - 1, COUNT_SAT, and one past it by a read and by a weight.
+        let sat = COUNT_SAT as u16;
+        assert_eq!(both::<N>(&[rec(&x, 3, NONE, NONE, sat - 1)], k, 2, false), vec![(kx, sat - 1, 0)]);
+        assert_eq!(both::<N>(&[rec(&x, 3, NONE, NONE, sat)], k, 2, false), vec![(kx, sat, 0)]);
+        let mut ch = rec(&x, 3, NONE, NONE, sat);
+        ch.extend(rec(&x, 0, NONE, NONE, 0));
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![(kx, sat, 0)]);
+        let mut ch = rec(&x, 3, NONE, NONE, sat - 1);
+        ch.extend(rec(&x, 3, NONE, NONE, 2));
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![(kx, sat, 0)]);
+        // A weight above the cap in a single record is clamped.
+        assert_eq!(both::<N>(&[rec(&x, 3, NONE, NONE, u16::MAX)], k, 2, false), vec![(kx, sat, 0)]);
+        // Flags survive saturation, and edge bits are still OR-ed after it.
+        let mut ch = rec(&x, 3, NONE, NONE, sat);
+        ch.extend(rec(&x, 1, NONE, NONE, 0));
+        ch.extend(rec(&x, 0, A, NONE, 0));
+        assert_eq!(both::<N>(&[ch], k, 2, true), vec![(kx, FORCED | sat, 1 << 4)]);
+
+        // Edge bits. Forward occurrence with left flank A and right flank C: next C is bit 1, previous A is bit 4.
+        let fw = rec(&x, 0, A, C, 0);
+        // The same site read from the other strand: the record is the reverse complement, flanks G (left) and T (right).
+        let rv = rec(&revcomp(&x), 0, G, T, 0);
+        let mut ch = fw.clone();
+        ch.extend(fw.clone());
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![(kx, 2, 0x12)]);
+        let mut ch = fw.clone();
+        ch.extend(rv.clone());
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![(kx, 2, 0x12)]);
+        // Asymmetric flanks: only a left flank T on the forward strand is bit 4 + 3.
+        let mut ch = rec(&x, 0, T, NONE, 0);
+        ch.extend(rec(&x, 0, NONE, NONE, 0));
+        assert_eq!(both::<N>(&[ch], k, 2, false), vec![(kx, 2, 0x80)]);
+        // Internal neighbours override the header flanks: x followed by G inside one record, header right flank T.
+        let mut xg = x.clone();
+        xg.push(G);
+        let ky = key_of::<N>(&xg[1..], &c);
+        let mut ch = rec(&xg, 0, NONE, T, 0);
+        ch.extend(rec(&xg, 0, NONE, T, 0));
+        let got = both::<N>(&[ch], k, 2, false);
+        let ex = got.iter().find(|t| t.0 == kx).unwrap();
+        assert_eq!((ex.1, ex.2), (2, 1 << G));
+        assert!(got.iter().any(|t| t.0 == ky && t.1 == 2));
+        assert_eq!(got.len(), if kx == ky { 1 } else { 2 });
+
+        // Records split across chunks reduce the same as in one chunk.
+        let one = n_recs(&x, 0, 4);
+        let half = n_recs(&x, 0, 2);
+        assert_eq!(both::<N>(&[half.clone(), half], k, 2, false), both::<N>(&[one], k, 2, false));
+    }
+
+    #[test]
+    fn reduction_hand_values_all_widths() {
+        reduction_cases::<1>(19);
+        reduction_cases::<1>(21);
+        reduction_cases::<1>(31);
+        reduction_cases::<2>(49);
+        reduction_cases::<3>(73);
+        reduction_cases::<3>(95);
+        reduction_cases::<4>(119);
+    }
+
+    /// 266,306 records of weight 16,128 sum to 4,294,983,168, past u32. The count must stay at the cap.
+    #[test]
+    fn overflow_example_stays_at_cap() {
+        let k = 21;
+        let c = Kctx::new(k);
+        let x = fwd_kmer::<1>(k, 7);
+        let one = rec(&x, 3, NONE, NONE, COUNT_SAT as u16);
+        let mut ch = Vec::with_capacity(one.len() * 266_306);
+        for _ in 0..266_306 {
+            ch.extend_from_slice(&one);
+        }
+        let occ = occurrences::<1>(&[ch], k, &c);
+        assert_eq!(occ.len(), 266_306);
+        let want = vec![(key_of::<1>(&x, &c), COUNT_SAT as u16, 0)];
+        assert_eq!(reduce(occ.clone(), 2, false), want);
+        assert_eq!(production_one_pass(&occ, 2, false), want);
+    }
+
+    /// Multi-word keys order by word 0 first (the low 32 bases), not by the most significant word. The canonical
+    /// strand and the key order of every backend must follow this rule.
+    #[test]
+    fn multiword_order_is_word0_first() {
+        assert!(Km::<2>([1, 0]) > Km::<2>([0, 1]));
+        for (k, words) in [(49usize, 2usize), (73, 3), (95, 3), (119, 4)] {
+            let mut seed = 0xC0FFEE ^ k as u64;
+            let mut disagreements = 0;
+            for _ in 0..2000 {
+                let s = rng_seq(&mut seed, k);
+                macro_rules! go {
+                    ($n:literal) => {{
+                        let c = Kctx::new(k);
+                        let o = Okm::<$n>::from_codes(&s, &c);
+                        let (f, r) = (o.f.0, o.r.0);
+                        let word0_first = f <= r;
+                        let mut fm = f;
+                        let mut rm = r;
+                        fm.reverse();
+                        rm.reverse();
+                        let msw_first = fm <= rm;
+                        let (key, orient) = o.canon();
+                        assert_eq!(orient == 0, word0_first);
+                        assert_eq!(key.0, if word0_first { f } else { r });
+                        if word0_first != msw_first {
+                            disagreements += 1;
+                        }
+                    }};
+                }
+                match words {
+                    2 => go!(2),
+                    3 => go!(3),
+                    _ => go!(4),
+                }
+            }
+            assert!(disagreements > 0, "k={}: the two orders never disagreed, the test proves nothing", k);
+        }
+    }
+
+    /// The reference output is in ascending key order, for a bucket of many distinct multi-word keys.
+    #[test]
+    fn reference_output_is_key_sorted() {
+        let k = 73;
+        let mut seed = 99;
+        let mut ch = Vec::new();
+        for _ in 0..300 {
+            let s = rng_seq(&mut seed, k + 20);
+            ch.extend(rec(&s, 0, NONE, NONE, 0));
+            ch.extend(rec(&s, 0, NONE, NONE, 0));
+        }
+        let got = both::<3>(&[ch], k, 2, false);
+        assert!(got.len() > 1000);
+        assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
     }
 }
