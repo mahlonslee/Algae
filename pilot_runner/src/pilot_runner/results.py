@@ -355,6 +355,10 @@ REVIEW_FLAGS = ("nuclear_plastid_disagree", "multiple_18S_lineages", "marker_nov
                 "tree_disagrees_with_best_hit", "weak_tree_support", "best_hit_unnamed", "partial_query",
                 "may_hold_two_eukaryotes", "chimera warning", "dominated by", "marker_set_mismatch")
 HOST_FLAGS = ("host_animal", "host_land_plant", "host_fungus")
+# The names algae_markers' host veto matches (its taxonomy.HOST_TAXA), used when it cannot be imported
+HOST_TAXA = {"Metazoa": "animal", "Embryophyceae": "land_plant", "Fungi": "fungus"}
+HOST_18S_OVERRULED = "host_18S_overruled_by_genome"
+HOST_18S_UNCONFIRMED = "host_18S_but_genome_algal"
 ALGAL_CALLS = ("alga", "algal_lineage_no_plastid", "plastid_bearing_unplaced")   # euk_qc alga_call
 ORGANELLE_TYPES = ("plastid", "mitochondrion", "organelle_untyped")                # euk_qc organelles
 ORGANELLE_KINDS = ("organelle_circle", "organelle_fragment")
@@ -512,6 +516,43 @@ ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
 
 
+def _host_of(lineage: str, tax=None) -> str:
+    """The host category (animal, land_plant, fungus) a lineage names, or ''."""
+    names = tuple(x for x in (lineage or "").split(";") if x)
+    fn = getattr(tax, "host_category", None) if tax is not None else None
+    if fn is not None:
+        return fn(names) or ""
+    return next((HOST_TAXA[n] for n in names if n in HOST_TAXA), "")
+
+
+def _p_lineage(p: dict) -> str:
+    return p.get("blast_lineage") or p.get("tree_lineage") or ""
+
+
+def host_18s_overruled(host: str, tier: str, alga: str, pls: list[dict], ani: dict, plastid_seen: bool,
+                       tax=None) -> tuple[bool, list[str]]:
+    """Whether algae_markers' host veto (its chosen 18S names Metazoa, Embryophyceae or Fungi)
+    should stand down because the genome says alga. algae_markers picks one 18S per bin, the
+    longest-scoring locus, so a single full-length fungal rDNA contig binned with an alga
+    whose own 18S copies are partial or a little shorter names the whole bin (SRR12886061
+    and SRR29605939, 2026-12-17). The veto stands down only when euk_qc's genome-wide vote
+    calls the bin algal and something independent agrees: a genome ANI match to a catalog
+    alga, an 18S on another contig of the bin outside the host clades, or a plastid marker.
+    Returns (overruled, the evidence used)."""
+    if not host or tier == "rejected" or alga not in ALGAL_CALLS:
+        return False, []
+    why = []
+    if ani.get("call") == "known_species" and ani.get("best_group"):
+        why.append(f"genome ANI {ani.get('ani', '')}% to {ani.get('best_organism') or ani.get('best_ref', '')}")
+    algal_18s = [p for p in pls if p.get("marker") == "18S" and _p_lineage(p) and not _host_of(_p_lineage(p), tax)]
+    if algal_18s:
+        n18 = sum(1 for p in pls if p.get("marker") == "18S")
+        why.append(f"{len(algal_18s)} of {n18} 18S loci outside the host clades")
+    if plastid_seen:
+        why.append("plastid marker found")
+    return bool(why), why
+
+
 def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[dict],
             rules: NoveltyRules, circular: bool, count_tiers, org: dict | None = None,
             paired: dict | None = None, ani: dict | None = None, nuclear_18s: int | None = None,
@@ -546,6 +587,21 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     pla_id = _f(summ.get("plastid_best_identity"))
     pn = _primary(pls, ("18S",), nuc_id)
     pp = _primary(pls, PLASTID_MARKERS, pla_id)
+    nuc_lin = summ.get("nuclear_lineage", "")
+    nuc_recorded = summ.get("nuclear_novelty", "")
+    p_flags = _flags(summ.get("flags", ""), ",")
+    host = next((f for f in p_flags if f in HOST_FLAGS), "")
+    alga = qc.get("alga_call", "")
+    plastid_seen = _i(summ.get("n_rbcL")) + _i(summ.get("n_16S_plastid")) > 0
+    host_overruled, host_why = host_18s_overruled(host, tier, alga, pls, ani, plastid_seen, rules.tax)
+    if host_overruled:
+        # The host 18S is a contaminant contig in an algal bin: name the bin from its own 18S
+        # copies (the best of those outside the host clades), or from no 18S if it has none.
+        own = [p for p in pls if p.get("marker") == "18S" and _p_lineage(p) and not _host_of(_p_lineage(p), rules.tax)]
+        pn = max(own, key=lambda p: (_f(p.get("best_identity")) or 0, _f(p.get("query_length")) or 0)) if own else None
+        nuc_lin = _p_lineage(pn) if pn else ""
+        nuc_id = _f(pn.get("best_identity")) if pn else None
+        nuc_recorded = pn.get("novelty", "") if pn else ""
 
     def call_for(p, recorded):
         if p is None:
@@ -553,7 +609,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         return rules.call(p["marker"], _f(p.get("best_identity")),
                           p.get("best_ref_lineage") or p.get("blast_lineage", ""),
                           recorded or p.get("novelty", ""))
-    nuc_call, nuc_src = call_for(pn, summ.get("nuclear_novelty", ""))
+    nuc_call, nuc_src = call_for(pn, nuc_recorded)
     pla_call, pla_src = call_for(pp, summ.get("plastid_novelty", ""))
     org_review = []
     if kind in ORGANELLE_KINDS and org_type == "mitochondrion" and pp and pp.get("marker") == "16S_plastid" \
@@ -578,13 +634,10 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     else:
         novelty, basis = "", ""
 
-    p_flags = _flags(summ.get("flags", ""), ",")
     q_flags = _flags(qc.get("flags", ""), "|")
-    host = next((f for f in p_flags if f in HOST_FLAGS), "")
-    alga = qc.get("alga_call", "")
     if tier == "rejected":
         call = "rejected"
-    elif host:
+    elif host and not host_overruled:
         call = "host"
     elif alga == "not_algal":
         call = "not_algal"
@@ -596,6 +649,10 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         call = "organelle:" + call
 
     review = sorted({f for f in p_flags + q_flags for key in REVIEW_FLAGS if key in f})
+    if host_overruled:
+        review.append(HOST_18S_OVERRULED)
+    elif host and alga in ALGAL_CALLS and tier != "rejected":
+        review.append(HOST_18S_UNCONFIRMED)    # euk_qc says alga, nothing else to back it: kept as host
     # Genome-level check (genome_ani): a bin at 95% ANI or more over 25% of its nuclear
     # contigs to a published genome is that species, whatever the markers say (a marker gap
     # is a gap in the marker references, which lack many sequenced species).
@@ -639,10 +696,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     if call.startswith("new_") and not has_18s:
         review = sorted(review + ["plastid_only_novelty"])
     # plastid contigs alone count only through euk_qc's own threshold (plastid_bearing_unplaced)
-    plastid_seen = _i(summ.get("n_rbcL")) + _i(summ.get("n_16S_plastid")) > 0
     group = None
     if rules.tax is not None and hasattr(rules.tax, "algal_group"):
-        for lin in (summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", "")):
+        for lin in (nuc_lin, summ.get("plastid_lineage", "")):
             group = group or rules.tax.algal_group([x for x in (lin or "").split(";") if x])
     algal = (call not in ("host", "not_algal", "rejected")
              and (alga in ALGAL_CALLS or plastid_seen or group is not None))
@@ -650,7 +706,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     first_genome = (algal and tier in count_tiers and kind == "nuclear_bin" and ani_call in FIRST_GENOME_CALLS
                     and "partial_match_at_species_level" not in a_flags)
     expected = (job.info.get("dominant_genus") or "").strip()
-    lineages = [summ.get("nuclear_lineage", ""), summ.get("plastid_lineage", ""), qc.get("lineage", "")]
+    lineages = [nuc_lin, summ.get("plastid_lineage", ""), qc.get("lineage", "")]
+    if ani_call == "known_species":
+        lineages.append(ani_org)        # 'Coccomyxa subellipsoidea C-169': the genome is that species
     seen = bool(expected) and any(g in (l or "").replace(";", " ").split()
                                   for g in genus_names(expected) for l in lineages)
 
@@ -693,10 +751,10 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "qc_lineage": qc.get("lineage", ""),
         "n_18S": summ.get("n_18S", ""), "n_rbcL": summ.get("n_rbcL", ""),
         "n_16S_plastid": summ.get("n_16S_plastid", ""),
-        "nuclear_taxon": _short(summ.get("nuclear_lineage", "")),
-        "nuclear_identity": summ.get("nuclear_best_identity", ""),
+        "nuclear_taxon": _short(nuc_lin),
+        "nuclear_identity": (pn or {}).get("best_identity", "") if host_overruled else summ.get("nuclear_best_identity", ""),
         "nuclear_best_ref": (pn or {}).get("best_ref", ""),
-        "nuclear_novelty": nuc_call, "nuclear_novelty_recorded": summ.get("nuclear_novelty", ""),
+        "nuclear_novelty": nuc_call, "nuclear_novelty_recorded": nuc_recorded,
         "nuclear_tree": _short((pn or {}).get("tree_lineage", "")),
         "nuclear_tree_support": (pn or {}).get("tree_support", ""),
         "linked_18S_taxon": _short(linked.get("nuclear_lineage", "")),
@@ -719,8 +777,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "novel_candidate": "yes" if novel else "",
         "matches_expected_genus": ("yes" if seen else "no") if expected else "",
         "needs_review": "; ".join(review),
-        "class": _rank(summ.get("nuclear_lineage", ""), 4) or _rank(summ.get("plastid_lineage", ""), 4),
-        "flags": "; ".join(p_flags + q_flags),
+        "class": _rank(nuc_lin, 4) or _rank(summ.get("plastid_lineage", ""), 4),
+        "flags": "; ".join(p_flags + q_flags + ([f"{HOST_18S_OVERRULED}: {host} 18S set aside, "
+                                                  + ", ".join(host_why)] if host_overruled else [])),
         "reasons": qc_reasons,
         # full 9-rank lineages, for the dashboard's tree view (JSON only, not in pilot_bins.tsv)
         "lineage_18S": summ.get("nuclear_lineage", "") or "",
