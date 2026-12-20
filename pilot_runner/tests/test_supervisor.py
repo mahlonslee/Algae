@@ -385,3 +385,40 @@ def test_adopt_never_overwrites(tmp):
         assert p.returncode == 3, out
     finally:
         held.release()
+
+
+# --------------------------------------------------------------------------- files busy for a moment (Windows)
+
+def test_state_file_being_replaced_is_read_again(tmp, monkeypatch):
+    """On Windows, reading a state file in the instant a worker replaces it is refused."""
+    cfg, _ = setup(tmp, n=1)
+    store = StateStore(cfg.state_dir)
+    store.update(NAMES[0], lambda st: st.update(status="failed", error="bin: x"))
+    real = Path.read_text
+    refusals = {"left": 3}
+
+    def read_text(self, *a, **kw):
+        if self.name == f"{NAMES[0]}.json" and refusals["left"]:
+            refusals["left"] -= 1
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert store.load(NAMES[0])["status"] == "failed"
+    assert refusals["left"] == 0
+    assert list(cfg.state_dir.glob("*.corrupt-*")) == []        # never mistaken for a damaged file
+
+
+def test_a_look_that_fails_does_not_end_the_supervisor(tmp, monkeypatch):
+    cfg, _ = setup(tmp, n=2)
+    s = make(cfg, cls=Supervisor)
+    real = s.tick
+    n = {"calls": 0}
+
+    def tick():
+        n["calls"] += 1
+        if n["calls"] in (2, 3):
+            raise PermissionError(13, "Permission denied", "state file")
+        return real()
+    monkeypatch.setattr(s, "tick", tick)
+    assert s.run() == 0
+    all_done_once(cfg, NAMES[:2], tmp)

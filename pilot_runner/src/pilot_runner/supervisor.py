@@ -322,7 +322,19 @@ class Supervisor:
                 log.info("found %d worker(s) already running: %s", len(found), ", ".join(found))
             log.info("%d jobs in the list; %d lane(s), %d download slot(s), up to %d downloaded ahead",
                      len(self.jobs), self.lanes, self.fetch_slots, self.fetch_ahead)
-            while self.tick():
+            trouble = 0
+            while True:
+                try:
+                    if not self.tick():
+                        break
+                    trouble = 0
+                except OSError as exc:
+                    # A file held for a moment by a worker, antivirus or Excel must not end the
+                    # supervisor: the workers do not need it, and the next look starts afresh.
+                    trouble += 1
+                    if trouble >= 20:
+                        raise
+                    log.warning("could not complete a look at the jobs (%s); trying again", exc)
                 time.sleep(self.poll_s)
             self._refresh_report()
         except KeyboardInterrupt:
