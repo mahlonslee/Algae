@@ -147,7 +147,20 @@ class Params:
     mq_duplication: float = 10.0
     hq_completeness: float = 90.0
     hq_duplication: float = 5.0
-    hq_requires_rrna: bool = True       # as in Xu's bm-qc eukaryote HQ tier (18S or 28S)
+    # The completeness and contamination lines are MIMAG's (Bowers et al. 2017), as the
+    # MOSAiC catalogue applies them to eukaryotes (Boulton et al. 2025). See
+    # research/field-standards/euk-mag-quality-standards.md.
+    # Which duplication sets the tier: "raw" (every duplicated marker, the measure EukCC,
+    # BUSCO and published eukaryotic MAG studies use) or "effective" (raw minus identical and
+    # haplotig-like copies). Both are always reported.
+    tier_duplication: str = "raw"
+    # HQ also needs nuclear rRNA. hq_rrna_rule "any": a nuclear 18S or 28S (Xu's bm-qc rule;
+    # a 5.8S alone is not enough). "all": every one of hq_rrna_types, which with the default
+    # types is the GSC MIMAG checklist's eukaryote high-quality draft (MIxS assembly_qual:
+    # LSU, SSU and 5.8S rRNA). "any" stays the default until Dan decides (18 Dec 2026).
+    hq_requires_rrna: bool = True
+    hq_rrna_rule: str = "any"
+    hq_rrna_types: list = field(default_factory=lambda: ["18S", "28S", "5.8S"])
     hq_accepts_linked_rrna: bool = True  # an 18S/28S array link-rrna tied to the bin through the graph counts
     two_eukaryote_cross_taxon_dup: float = 2.0  # % duplicated markers on contigs of different taxa
 
@@ -166,6 +179,12 @@ class Params:
 
     min_contig_len: int = 1000          # shorter pieces are dropped from outputs (Xu's post-hoc fix)
     algal_clades: list = field(default_factory=lambda: list(DEFAULT_ALGAL_CLADES))
+
+    def __post_init__(self):
+        if self.tier_duplication not in ("raw", "effective"):
+            raise ValueError(f"tier_duplication must be 'raw' or 'effective', not {self.tier_duplication!r}")
+        if self.hq_rrna_rule not in ("any", "all"):
+            raise ValueError(f"hq_rrna_rule must be 'any' or 'all', not {self.hq_rrna_rule!r}")
 
     @classmethod
     def from_json(cls, path: str | Path) -> "Params":

@@ -302,6 +302,7 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
         ploidy_like = sum(1 for m in surplus if m not in cross_markers)
     pct = lambda x: round(100.0 * x / n, 2) if n else 0.0
     comp = pct(single + dup)
+    tier_dup = pct(dup) if params.tier_duplication == "raw" else pct(eff_dup)
     return {
         "markers_total": n,
         "single": single,
@@ -317,7 +318,8 @@ def completeness(table: MarkerTable | None, calls, nuclear_depth, keep_categorie
         "duplication_ploidy_like": pct(ploidy_like),
         "ploidy_check": ploidy,
         "fragmented_pct": pct(frag),
-        "strict_score": round(comp - 5 * pct(eff_dup), 2),
+        "duplication_tier": tier_dup,               # the one the tier uses (params.tier_duplication)
+        "strict_score": round(comp - 5 * tier_dup, 2),
         "hits_total": len(table.hits),
         "hits_on_bin": on_bin,
         "lineage_set": table.lineage,
@@ -596,11 +598,19 @@ def purge_foreign(calls, chim: dict, params: Params) -> int:
 
 # --------------------------------------------------------------------------- whole bin
 
+NO_RRNA_REASON_ANY = "HQ markers, but no nuclear 18S/28S found in the bin"
+NO_RRNA_PREFIX = "HQ markers, but nuclear rRNA missing: "
+
+
 def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular_ids=None,
                  markers: MarkerTable | None = None, marker_subset=None, rrna=None,
-                 host_screen=None, rrna_linked=None, params: Params | None = None) -> BinResult:
+                 host_screen=None, rrna_linked=None, params: Params | None = None,
+                 reference_markers: MarkerTable | None = None, eukcc: dict | None = None) -> BinResult:
     """rrna: contig -> rRNA types found on it (barrnap or scan-rrna). rrna_linked: the
-    rDNA components link-rrna tied to this bin from outside it (rows of rrna_links.tsv)."""
+    rDNA components link-rrna tied to this bin from outside it (rows of rrna_links.tsv).
+    reference_markers: a second marker table (eukaryota_odb12) scored the same way after
+    cleaning, for comparison with other catalogues; it never sets the tier. eukcc: the bin's
+    EukCC row (readers.read_eukcc), reported as given; EukCC runs on the uncleaned bin."""
     params = params or Params()
     tiara, votes, depths = tiara or {}, votes or {}, depths or {}
     circular_ids, rrna = circular_ids or set(), rrna or {}
@@ -619,6 +629,8 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
                         params.chimera_ranks[-1] if params.chimera_ranks else "phylum")
     comp_before = completeness(markers, calls, nuclear_depth, CATEGORIES, params, marker_subset)
     rel = relative_completeness(markers, calls, nuclear_depth, marker_subset, params)
+    comp_ref = (completeness(reference_markers, calls, nuclear_depth, NUCLEAR_KEEP, params)
+                if reference_markers is not None else {})
 
     nuclear_bp = bp(NUCLEAR_KEEP)
     euk_bp, unk_bp = bp(("eukaryote",)), bp(("unknown",))
@@ -667,11 +679,15 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     flags.extend(chim.get("flags", []))
     if rel.get("flag"):
         flags.append(rel["flag"])
+    if eukcc and eukcc.get("bad_quality"):
+        flags.append("eukcc_bad_quality: EukCC's marker set is supported by under half of the alignments")
     red = comp.get("duplication_identical_copies") or 0.0
     if params.redundant_copies_flag and red >= params.redundant_copies_flag:
+        effect = ("counted in the raw duplication that sets the tier" if params.tier_duplication == "raw"
+                  else "grade unchanged (tier on effective duplication)")
         flags.append(f"redundant_copies: {red}% of markers have identical copies on two contigs, so much of "
-                     f"the genome was written twice and bp and contig count are inflated. Grade unchanged; "
-                     f"remove the redundant contigs before release (dedup_bin.py)")
+                     f"the genome was written twice and bp and contig count are inflated; {effect}. "
+                     f"Remove the redundant contigs before release (dedup_bin.py)")
     pc = comp.get("ploidy_check") or {}
     if comp.get("duplication_ploidy_like"):
         flags.append(f"possible_ploidy: {comp['duplication_ploidy_like']}% of markers duplicated with "
@@ -690,9 +706,15 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     rrna_linked = list(rrna_linked or [])
     linked_types = sorted({t for row in rrna_linked for t in str(row.get("rrna_types", "")).split(",")
                            if t in ("18S", "28S", "5.8S")})
-    # HQ needs a nuclear 18S or 28S (as in Xu's bm-qc); a 5.8S alone is listed but not enough
-    hq_rrna = any(t in ("18S", "28S") for t in rrna_nuclear) or (
-        params.hq_accepts_linked_rrna and any(t in ("18S", "28S") for t in linked_types))
+    # rule "any": a nuclear 18S or 28S (as in Xu's bm-qc); a 5.8S alone is listed but not enough.
+    # rule "all": every type in hq_rrna_types (the GSC MIMAG checklist's eukaryote HQ draft).
+    found_rrna = set(rrna_nuclear) | (set(linked_types) if params.hq_accepts_linked_rrna else set())
+    missing_rrna = []
+    if params.hq_requires_rrna:
+        if params.hq_rrna_rule == "all":
+            missing_rrna = [t for t in params.hq_rrna_types if t not in found_rrna]
+        elif not found_rrna & {"18S", "28S"}:
+            missing_rrna = ["18S", "28S"]
 
     if plastid_bp >= params.min_organelle_bp and lineage_algal:
         alga = "alga"
@@ -724,7 +746,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         reasons.append("chimera: " + "; ".join(chim["reasons"]))
 
     c = comp.get("completeness")
-    d = comp.get("duplication_effective")
+    d = comp.get("duplication_tier")
     tier_basis = "raw"
     if c is not None and rel.get("calibrated") and params.relative_tiering:
         c = rel["completeness"]
@@ -737,17 +759,20 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     elif c is None:
         tier = "unscored"
         reasons.append("no marker table")
-    elif c >= params.hq_completeness and d < params.hq_duplication and (hq_rrna or not params.hq_requires_rrna):
+    elif c >= params.hq_completeness and d < params.hq_duplication and not missing_rrna:
         tier = "HQ"
     elif c >= params.mq_completeness and d <= params.mq_duplication:
         tier = "MQ"
         if c >= params.hq_completeness and d < params.hq_duplication:
-            reasons.append("HQ markers, but no nuclear 18S/28S found in the bin"
-                           + (" or linked to it" if params.hq_accepts_linked_rrna else ""))
+            if params.hq_rrna_rule == "all":
+                reasons.append(NO_RRNA_PREFIX + ", ".join(missing_rrna))
+            else:
+                reasons.append(NO_RRNA_REASON_ANY
+                               + (" or linked to it" if params.hq_accepts_linked_rrna else ""))
     else:
         tier = "LQ"
         reasons.append(f"completeness {c}%{' (relative)' if tier_basis == 'relative' else ''} "
-                       f"/ duplication {d}% below MQ")
+                       f"/ {params.tier_duplication} duplication {d}% below MQ")
 
     result.summary = {
         "bin": name,
@@ -775,6 +800,12 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
         "nuclear_rrna": rrna_nuclear,
         "nuclear_rrna_linked": linked_types,
         "rrna_links": rrna_linked,
+        "hq_markers": c is not None and c >= params.hq_completeness and d < params.hq_duplication,
+        "missing_rrna": missing_rrna,
+        "hq_rrna_rule": params.hq_rrna_rule if params.hq_requires_rrna else "off",
+        "tier_duplication_basis": params.tier_duplication,
+        "reference_markers": comp_ref,
+        "eukcc": dict(eukcc or {}),
         "host_veto": veto,
         "flags": flags,
         "chimera": chim,

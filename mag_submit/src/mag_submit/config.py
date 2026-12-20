@@ -54,6 +54,10 @@ DEFAULTS: dict = {
         "dereplicate": "biome",            # one MAG per species per habitat (ENA's rule); "all", or "none"
         "derep_min_ani": 95.0,
         "derep_min_af": 25.0,
+        # also report which MAGs group together at these ANI lines (same AF); selection still uses
+        # derep_min_ani. 98% is Delmont et al. 2022's line for eukaryotic MAGs; no eukaryote
+        # species ANI standard exists, so both are reported.
+        "derep_report_ani": [98.0],
     },
     "fetch": {
         "eutils": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils",
@@ -127,6 +131,9 @@ def load_config(path: Path | None, **paths) -> Config:
               "ena_max_contamination", "derep_min_ani", "derep_min_af"):
         if not isinstance(s[k], (int, float)):
             raise ConfigError(f"[select] {k} must be a number")
+    if not isinstance(s["derep_report_ani"], list) or not all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x <= 100 for x in s["derep_report_ani"]):
+        raise ConfigError("[select] derep_report_ani must be a list of ANI percentages")
     for k in ("approve", "exclude", "exclude_slices", "tiers"):
         if not isinstance(s[k], list):
             raise ConfigError(f"[select] {k} must be a list")

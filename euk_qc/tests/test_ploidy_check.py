@@ -99,5 +99,6 @@ def test_too_few_duplicated_markers_do_not_run(tmp_root):
 def test_summary_column_is_appended(tmp_root):
     r = diploid().run(tmp_root, *config(tmp_root))
     row, = csv.DictReader(open(r["_out"] / "summary.tsv"), delimiter="\t")
-    assert list(row)[-1] == "duplication_ploidy_like"
+    cols = list(row)                    # appended after the older columns, before the field-standards ones
+    assert cols.index("duplication_ploidy_like") == cols.index("duplication_tier") - 1
     assert row["duplication_ploidy_like"] == "16.0"

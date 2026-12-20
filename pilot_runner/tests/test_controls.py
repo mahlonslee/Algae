@@ -454,11 +454,14 @@ def test_organelles_only_job_is_reported(tmp):
 
 # --------------------------------------------------------------------------- review fixes
 
-NO_RRNA = "HQ markers, but no nuclear 18S/28S found"
+NO_RRNA = "HQ markers, but no nuclear 18S/28S found in the bin or linked to it"   # default "any" rule
+NO_RRNA_ALL = "HQ markers, but nuclear rRNA missing: 18S, 28S, 5.8S"  # "all" rule, none found
+NO_RRNA_18S = "HQ markers, but nuclear rRNA missing: 18S"            # "all" rule, 28S and 5.8S found
+OLD_NO_RRNA = "HQ markers, but no nuclear 18S/28S found"            # tables from before 18 Dec 2026
 
 
-def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA, nuclear=("c1", "c2"), partial=False):
-    """The Phaeodactylum control as euk_qc grades it without an rRNA finder: HQ markers, MQ tier.
+def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA, nuclear=("c1", "c2"), partial=False, rule="any"):
+    """The Phaeodactylum control as euk_qc grades it for want of nuclear rRNA: HQ markers, MQ tier.
     The 18S locus is on contig c1; `nuclear` are the contigs euk_qc kept (<bin>.nuclear.fa),
     None for no such file."""
     qc_dir = cfg.results_dir / "SRR37784535" / "qc" / "euk_qc"
@@ -469,7 +472,8 @@ def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA, nuclear=("c1", "c2"),
     loc18 = dict(locus("bin.1:18S_x:1", "bin.1", "18S"), partial=partial, touches_contig_end=partial)
     write_job(cfg.results_dir / "SRR37784535",
               [qc("bin.1", "MQ", 93.4, 1.5, lineage="Bacillariophyceae", nuclear_bp=26_800_000,
-                  plastid_bp=117_300, mitochondrion_bp=77_100, reasons=reasons)],
+                  plastid_bp=117_300, mitochondrion_bp=77_100, reasons=reasons,
+                  **({"hq_rrna_rule": rule} if rule else {}))],
               [{"bin": "bin.1", "n_18S": n18s, "n_16S_plastid": 1, "nuclear_lineage": PHAEO if n18s else "",
                 "nuclear_novelty": "known_species" if n18s else "", "nuclear_best_identity": 100.0 if n18s else None,
                 "plastid_lineage": PHAEO, "plastid_novelty": "known_species", "plastid_best_identity": 100.0,
@@ -482,7 +486,7 @@ def _phaeo_mq_no_rrna(cfg, store, n18s=1, reasons=NO_RRNA, nuclear=("c1", "c2"),
 
 
 def test_mq_only_for_missing_rrna_is_hq_when_placement_found_18s(tmp):
-    # euk_qc F3: QC has no rRNA finder, placement found the 18S: the bin is HQ everywhere
+    # euk_qc found no nuclear rRNA, placement found the 18S: the bin is HQ everywhere
     cfg, store = make_cfg(tmp)
     _phaeo_mq_no_rrna(cfg, store)
     out, cc, by = run(cfg, store)
@@ -498,6 +502,19 @@ def test_mq_only_for_missing_rrna_is_hq_when_placement_found_18s(tmp):
         row = next(r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR37784535")
     assert (row["tier"], row["qc_tier"]) == ("HQ", "MQ")
     assert '"tier":"HQ"' in (out / "pilot_dashboard.html").read_text(encoding="utf-8").replace(" ", "")
+
+
+@pytest.mark.parametrize("reasons, rule, tier", [
+    (OLD_NO_RRNA, "", "HQ"),          # a table from before 18 Dec 2026 ("any" rule, no rule column)
+    (NO_RRNA_18S, "all", "HQ"),       # checklist rule, only the 18S missing
+    (NO_RRNA, "any", "HQ"),           # current reason under the default rule
+    (NO_RRNA_ALL, "all", "MQ"),       # checklist rule, 28S and 5.8S missing too: an 18S is not enough
+])
+def test_placement_18s_and_the_rrna_rule(tmp, reasons, rule, tier):
+    cfg, store = make_cfg(tmp)
+    _phaeo_mq_no_rrna(cfg, store, reasons=reasons, rule=rule)
+    _, cc, by = run(cfg, store)
+    assert by["SRR37784535"]["tier"] == tier
 
 
 def test_partial_18s_on_a_nuclear_contig_counts(tmp):

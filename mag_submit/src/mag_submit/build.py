@@ -38,7 +38,7 @@ MAG_COLUMNS = [
     "organism_proposed", "organism_ncbi", "organism_ena", "ena_taxid", "name_rank", "name_basis", "lineage",
     "metagenome", "collection_date", "geo_loc_name", "lat_lon", "depth", "isolation_source",
     "env_broad_scale", "env_local_scale", "env_medium", "platform", "instrument_model",
-    "derep_group", "same_species_as", "needs_review", "provenance",
+    "derep_group", "same_species_as", "derep_report", "needs_review", "provenance",
 ]
 CHECK_COLUMNS = ["isolate", "job", "bin", "archive", "level", "check", "detail"]
 OVERRIDE_COLUMNS = ["job", "bin", "isolate", "status", "organism_ncbi", "organism_ena", "ena_taxid",
@@ -76,6 +76,7 @@ class Mag:
     checks: list = field(default_factory=list)
     derep_group: str = ""
     same_as: str = ""
+    derep_report: dict = field(default_factory=dict)   # ANI line -> isolates grouped with this MAG
 
     def check(self, archive: str, level: str, name: str, detail: str = "") -> None:
         self.checks.append({"isolate": self.isolate, "job": self.job, "bin": self.bin, "archive": archive,
@@ -346,9 +347,13 @@ def _dereplicate(mags: list[Mag], cfg: Config, log) -> None:
         return
     fastas = {m.key: m.files.nuclear for m in pool}
     same_ref = {m.key: m.row.get("ani_ref", "") for m in pool if m.row.get("ani_call") == "known_species"}
-    pairs = derep_mod.pairwise(fastas, min_ani=s["derep_min_ani"], min_af=s["derep_min_af"],
+    lines = sorted(set(s["derep_report_ani"]))
+    pairs = derep_mod.pairwise(fastas, min_ani=min([s["derep_min_ani"]] + lines), min_af=s["derep_min_af"],
                                genome_ani_src=cfg.path("genome_ani_src"),
                                log=log)
+    if pairs is not None:
+        _derep_report(pool, pairs, sorted(set(lines + [s["derep_min_ani"]])), s, log)
+        pairs = [p for p in pairs if p[2] >= s["derep_min_ani"]]
     if pairs is None:
         log("dereplication: genome_ani is not importable; MAGs are grouped only by a shared published genome")
         for m in pool:
@@ -375,6 +380,31 @@ def _dereplicate(mags: list[Mag], cfg: Config, log) -> None:
             why = f"ANI {ani[0]}% over {ani[1]}%" if ani else "same published genome by ANI"
             m.status, m.same_as = "skip", best.isolate
             m.reason = f"same species as {best.isolate} ({why}), which has the better quality score"
+
+
+def _derep_report(pool: list[Mag], pairs, lines, s, log) -> None:
+    """Which MAGs group together at each reporting ANI line, within the same habitat when
+    dereplicating by biome. Pairwise ANI only (no catalog grouping): it is a report, not a choice."""
+    if not lines:
+        return
+    by_key = {m.key: m for m in pool}
+    for line in lines:
+        gid = derep_mod.groups([m.key for m in pool], [p for p in pairs if p[2] >= line], {})
+        buckets: dict[tuple, list[Mag]] = {}
+        for m in pool:
+            biome = (m.jobinfo.habitat or m.row.get("habitat", "")) if s["dereplicate"] == "biome" else ""
+            buckets.setdefault((gid[m.key], biome), []).append(m)
+        n_groups = len(buckets)
+        for ms in buckets.values():
+            for m in ms:
+                others = sorted(x.isolate for x in ms if x is not m)
+                m.derep_report[line] = others
+        log(f"dereplication report: {len(by_key)} MAGs form {n_groups} group(s) at {line:g}% ANI")
+
+
+def _derep_report_text(m: Mag) -> str:
+    return "; ".join(f"{line:g}%: " + (",".join(o) if o else "alone")
+                     for line, o in sorted(m.derep_report.items()))
 
 
 # --------------------------------------------------------------------------- outputs
@@ -584,7 +614,8 @@ def _mag_row(m: Mag) -> dict:
         **{k: me.get(k, "") for k in ("metagenome", "collection_date", "geo_loc_name", "lat_lon", "depth",
                                       "isolation_source", "env_broad_scale", "env_local_scale", "env_medium",
                                       "platform", "instrument_model")},
-        "derep_group": m.derep_group, "same_species_as": m.same_as, "needs_review": r.get("needs_review", ""),
+        "derep_group": m.derep_group, "same_species_as": m.same_as, "derep_report": _derep_report_text(m),
+        "needs_review": r.get("needs_review", ""),
         "provenance": "; ".join(f"{k}: {v}" for k, v in m.prov.items() if v),
     }
 
@@ -757,6 +788,22 @@ def summary_md(res: BuildResult, cfg: Config, wrote_fasta: bool) -> str:
          f"- Taken: **{len(inc)}** · held for review: **{len(hold)}** · left out: **{len(skip)}**",
          f"- Ready for **NCBI**: {len(res.ncbi)} (MAGs at least {cfg.select['ncbi_min_completeness']:g}% complete)",
          f"- Ready for **ENA**: {len(res.ena)} (MIMAG medium quality or better)", ""]
+    compared = [m for m in mags if m.derep_report]
+    rep_lines = sorted({line for m in compared for line in m.derep_report})
+    if rep_lines:
+        def n_groups(line):
+            seen, n = set(), 0
+            for m in compared:
+                if m.isolate in seen:
+                    continue
+                n += 1
+                seen.add(m.isolate)
+                seen.update(m.derep_report.get(line, []))
+            return n
+        L += [f"- Dereplication: {len(compared)} MAGs compared by pairwise ANI form "
+              + ", ".join(f"{n_groups(line)} groups at {line:g}%" for line in rep_lines)
+              + f". One MAG per group at {cfg.select['derep_min_ani']:g}% is taken. No ANI species line is "
+              "established for eukaryotes, so each line is reported (`derep_report` in mags.tsv).", ""]
     if not wrote_fasta:
         L += ["FASTA files were not written (--dry-run).", ""]
     if reasons:

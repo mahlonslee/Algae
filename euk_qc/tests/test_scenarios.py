@@ -3,10 +3,16 @@
 from conftest import Scenario, clean_alga
 
 
-def _rrna(root, contig="alg_0"):
+def _rrna(root, contig="alg_0", kinds=("18S", "5_8S", "28S")):
+    """An rDNA unit on one contig: 18S, 5.8S and 28S by default (the HQ checklist rule)."""
     p = root / "rrna.gff"
-    p.write_text("##gff-version 3\n"
-                 f"{contig}\tbarrnap:0.9\trRNA\t100\t1900\t1e-50\t+\t.\tName=18S_rRNA;product=18S ribosomal RNA\n")
+    pos = {"18S": (100, 1900), "5_8S": (2200, 2355), "28S": (2600, 6000)}
+    lines = ["##gff-version 3"]
+    for k in kinds:
+        s, e = pos[k]
+        prod = k.replace("_", ".") + " ribosomal RNA"
+        lines.append(f"{contig}\tbarrnap:0.9\trRNA\t{s}\t{e}\t1e-50\t+\t.\tName={k}_rRNA;product={prod}")
+    p.write_text("\n".join(lines) + "\n")
     return p
 
 
@@ -26,7 +32,75 @@ def test_clean_alga_is_hq_with_plastid_separated(tmp_root):
 def test_hq_needs_nuclear_rrna(tmp_root):
     r = clean_alga(completeness=95).run(tmp_root)
     assert r["tier"] == "MQ"
-    assert any("18S" in x for x in r["reasons"])
+    assert r["hq_markers"] is True
+    assert r["missing_rrna"] == ["18S", "28S"]
+    assert any(x.startswith("HQ markers, but no nuclear 18S/28S found in the bin") for x in r["reasons"])
+
+
+def test_hq_default_rule_any_nuclear_rrna(tmp_root):
+    # default hq_rrna_rule "any": one nuclear 18S or 28S is enough, as in Xu's bm-qc; a 5.8S alone is not
+    r = clean_alga(completeness=95).run(tmp_root, "--rrna", str(_rrna(tmp_root, kinds=("18S",))))
+    assert r["tier"] == "HQ", r["reasons"]
+    assert r["hq_rrna_rule"] == "any" and r["missing_rrna"] == []
+    (tmp_root / "b").mkdir()
+    r = clean_alga(completeness=95).run(tmp_root / "b", "--rrna", str(_rrna(tmp_root / "b", kinds=("5_8S",))))
+    assert r["tier"] == "MQ" and r["missing_rrna"] == ["18S", "28S"]
+
+
+def _cfg(root, text):
+    root.mkdir(parents=True, exist_ok=True)
+    p = root / "p.json"
+    p.write_text(text)
+    return str(p)
+
+
+def test_hq_rule_all_needs_18s_28s_and_5_8s(tmp_root):
+    # hq_rrna_rule "all": the GSC MIMAG checklist's eukaryote HQ (SSU, LSU, 5.8S)
+    cfg = _cfg(tmp_root, '{"hq_rrna_rule": "all"}')
+    r = clean_alga(completeness=95).run(tmp_root / "a", "--rrna", str(_rrna(tmp_root, kinds=("18S",))),
+                                        "--config", cfg)
+    assert r["tier"] == "MQ"
+    assert r["missing_rrna"] == ["28S", "5.8S"] and r["hq_rrna_rule"] == "all"
+    assert r["reasons"] == ["HQ markers, but nuclear rRNA missing: 28S, 5.8S"]
+    r = clean_alga(completeness=95).run(tmp_root / "b", "--rrna", str(_rrna(tmp_root)), "--config", cfg)
+    assert r["tier"] == "HQ"
+
+
+def test_rrna_types_can_sit_on_different_contigs_and_files(tmp_root):
+    a = _rrna(tmp_root, "alg_0", ("18S", "5_8S"))
+    b = a.with_name("rrna2.gff")
+    a.rename(b)
+    c = _rrna(tmp_root, "alg_3", ("28S",))
+    cfg = _cfg(tmp_root, '{"hq_rrna_rule": "all"}')
+    r = clean_alga(completeness=95).run(tmp_root, "--rrna", str(b), str(c), "--config", cfg)
+    assert r["tier"] == "HQ", r["reasons"]
+
+
+def test_bad_hq_rrna_rule_rejected():
+    import pytest
+    from euk_qc.params import Params
+    with pytest.raises(ValueError):
+        Params(hq_rrna_rule="most")
+
+
+def test_rrna_on_removed_contig_does_not_count(tmp_root):
+    s = clean_alga(completeness=95)
+    s.contig("bac_0", 400_000, 12.0, taxon="ecoli", tiara=("bacteria", "n/a"), pident=90.0)
+    r = s.run(tmp_root, "--rrna", str(_rrna(tmp_root, "bac_0")))
+    assert r["tier"] == "MQ"
+    assert r["nuclear_rrna"] == []
+
+
+def test_rrna_rule_configurable(tmp_root):
+    cfg = tmp_root / "p.json"
+    cfg.write_text('{"hq_rrna_types": ["18S"]}')
+    r = clean_alga(completeness=95).run(tmp_root, "--rrna", str(_rrna(tmp_root, kinds=("18S",))),
+                                        "--config", str(cfg))
+    assert r["tier"] == "HQ"
+    cfg.write_text('{"hq_requires_rrna": false}')
+    r = clean_alga(completeness=95).run(tmp_root / "b", "--config", str(cfg))
+    assert r["tier"] == "HQ"
+    assert r["missing_rrna"] == []
 
 
 def test_bacterial_contamination_removed_and_completeness_recomputed(tmp_root):
@@ -191,7 +265,13 @@ def test_identical_marker_copies_count_once(tmp_root):
     assert m["duplication_identical_copies"] == 8.0
     assert m["duplication_haplotig_like"] == 0.0        # full depth: not haplotigs
     assert m["duplication_effective"] == 0.0
-    assert r["tier"] == "HQ", r["reasons"]
+    # the tier uses raw duplication (8%): MQ until the copies are removed; on effective, HQ
+    assert r["tier"] == "MQ", r["reasons"]
+    eff = tmp_root / "eff" / "p.json"
+    eff.parent.mkdir(parents=True)
+    eff.write_text('{"tier_duplication": "effective"}')
+    assert _redundant_scenario(0.0).run(tmp_root / "eff", "--rrna", str(_rrna(tmp_root / "eff", "c_0")),
+                                        "--config", str(eff))["tier"] == "HQ"
     with open(r["_out"] / "summary.tsv") as fh:
         row = dict(zip(*(line.rstrip("\n").split("\t") for line in fh)))
     assert row["duplication_identical_copies"] == "8.0" and row["duplication_effective"] == "0.0"
@@ -226,6 +306,84 @@ def test_marker_on_two_unrelated_contigs_stays_duplicated(tmp_root):
     assert m["duplicated"] == 6
     assert m["duplication_identical_copies"] == 0.0
     assert m["duplication_effective"] == 6.0
+def _haplotig_bin(n_hap):
+    s = Scenario()
+    for i in range(30):
+        s.contig(f"c_{i}", 300_000, 40.0, taxon="diatom", tiara=("eukarya", "n/a"), markers=31)
+    for i in range(n_hap):
+        ids = [f"m{950 + i:04d}"]
+        s.contig(f"hapA_{i}", 50_000, 20.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids)
+        s.contig(f"hapB_{i}", 50_000, 19.0, taxon="diatom", tiara=("eukarya", "n/a"), marker_ids=ids)
+    s.n_markers = 1000
+    return s
+
+
+def test_tier_uses_raw_duplication_by_default(tmp_root):
+    # over 90% complete, about 7% duplicated, all of it haplotig-like: effective 0%
+    s = _haplotig_bin(70)
+    r = s.run(tmp_root, "--rrna", str(_rrna(tmp_root, "c_0")))
+    m = r["markers"]
+    assert m["completeness"] >= 90 and 5 < m["duplication"] < 10 and m["duplication_effective"] == 0.0
+    assert m["duplication_tier"] == m["duplication"]
+    assert r["tier_duplication_basis"] == "raw"
+    assert r["tier"] == "MQ"                     # raw 7% is over the 5% HQ line
+    assert r["hq_markers"] is False
+    assert m["strict_score"] == round(m["completeness"] - 5 * m["duplication"], 2)
+
+    cfg = tmp_root / "eff.json"
+    cfg.write_text('{"tier_duplication": "effective"}')
+    r2 = s.run(tmp_root / "eff", "--rrna", str(_rrna(tmp_root, "c_0")), "--config", str(cfg))
+    assert r2["markers"]["duplication_tier"] == 0.0
+    assert r2["tier"] == "HQ"
+
+
+def test_bad_tier_duplication_value_rejected(tmp_root):
+    import pytest
+    from euk_qc.params import Params
+    with pytest.raises(ValueError):
+        Params(tier_duplication="smallest")
+
+
+def test_reference_markers_and_eukcc_reported_not_graded(tmp_root):
+    s = clean_alga(completeness=95)
+    root = tmp_root
+    s.write(root)
+    # a eukaryota_odb12-like table: 10 of 20 markers on bin contigs, one on two contigs
+    ref = root / "ref_table.tsv"
+    rows = ["# BUSCO-like", ]
+    for i in range(20):
+        m = f"e{i:03d}"
+        if i < 10:
+            rows.append(f"{m}\tComplete\talg_{i}\t10\t900\t+\t50\t300")
+        else:
+            rows.append(f"{m}\tMissing")
+    rows.append("e000\tDuplicated\talg_20\t10\t900\t+\t50\t300")
+    rows[1] = rows[1].replace("Complete", "Duplicated")
+    ref.write_text("\n".join(rows) + "\n")
+    ek = root / "eukcc.tsv"
+    ek.write_text("bin\tcompleteness\tcontamination\tncbi_lng\tncbi_lng_names\n"
+                  "bin1.fa\t88.1\t1.5\t1-2759-3041\tEukaryota-Chlorophyta\n")
+    r = s.run(root, "--rrna", str(_rrna(root)), "--reference-markers", str(ref), "--eukcc", str(ek))
+    assert r["tier"] == "HQ"
+    assert r["reference_markers"]["completeness"] == 50.0
+    assert r["reference_markers"]["duplication"] == 5.0
+    assert r["eukcc"]["completeness"] == 88.1 and r["eukcc"]["contamination"] == 1.5
+    assert r["eukcc"]["lineage"] == "Eukaryota-Chlorophyta"
+    summary = (root / "out" / "summary.tsv").read_text().splitlines()
+    head, row = summary[0].split("\t"), summary[1].split("\t")
+    rec = dict(zip(head, row))
+    assert rec["eukcc_completeness"] == "88.1" and rec["reference_completeness"] == "50.0"
+    assert rec["missing_rrna"] == "" and rec["hq_markers"] == "True"
+    assert rec["duplication_tier"] == rec["duplication"]
+
+
+def test_eukcc_bad_quality_flagged(tmp_root):
+    ek = tmp_root / "bad_quality.tsv"
+    ek.write_text("bin\tcompleteness\tcontamination\tncbi_lng\tncbi_lng_names\n"
+                  "bin1\t40\t0\tNA\tNA\n")
+    r = clean_alga(completeness=95).run(tmp_root, "--eukcc", str(ek))
+    assert r["eukcc"]["bad_quality"] is True and r["eukcc"]["lineage"] == ""
+    assert any(f.startswith("eukcc_bad_quality") for f in r["flags"])
 
 
 def test_bacterial_bin_rejected_as_not_eukaryote(tmp_root):
@@ -425,4 +583,4 @@ def test_redundant_copies_are_flagged_not_regraded(tmp_root):
     cfg.write_text('{"redundant_copies_flag": 5}')
     r = _redundant_scenario(0.0).run(tmp_root / "b", "--rrna", str(_rrna(tmp_root, "c_0")), "--config", str(cfg))
     assert any(f.startswith("redundant_copies: 8.0%") for f in r["flags"])
-    assert r["tier"] == "HQ"
+    assert r["tier"] == "MQ"            # raw duplication 8%: the copies count until removed

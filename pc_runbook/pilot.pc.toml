@@ -73,6 +73,11 @@ bin = ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{ou
 markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "--out", "{out}", "--threads", "{threads}",
            "--lineage", 'D:\Algae_Data\busco\x_chlorophyta\chlorophyta_odb12.2', 'D:\Algae_Data\busco\x_stramenopiles\stramenopiles_odb12.2',
            'D:\Algae_Data\busco\x_rhodophyta\rhodophyta_odb12.2']
+# eukaryota_odb12, reported beside the grade for comparison with other catalogues; never sets the tier. The solver
+# bins with this set, so it reads high on our bins.
+# reference_markers = ["{python}", "-m", "euk_qc", "scan-markers", "--bins", "{bins_dir}", "--out", "{out}",
+#                      "--threads", "{threads}", "--lineage", 'D:\Algae_Data\busco\x_eukaryota\eukaryota_odb12.2']
+# EukCC 2 needs Linux and more than about 16 GB of RAM (`eukcc folder --no_merge`); it runs in the cloud QC step on the same bins, not here.
 
 [qc]
 min_bin_mb = 2.0          # smaller bins skip the eukaryote check (organelle circles are placed regardless)

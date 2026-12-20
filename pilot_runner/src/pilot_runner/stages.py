@@ -702,7 +702,8 @@ def stage_qc(ctx: Context, out: Path) -> dict:
     if candidates:
         args = list(evidence)
         graph = ctx.stage_dir("assemble")
-        for name, flag in (("markers", "--markers"), ("rrna", "--rrna"), ("rrna_links", "--rrna-links")):
+        for name, flag in (("markers", "--markers"), ("rrna", "--rrna"), ("rrna_links", "--rrna-links"),
+                           ("reference_markers", "--reference-markers"), ("eukcc", "--eukcc")):
             if not cfg.has_command(name):
                 continue
             if name == "rrna_links":
@@ -722,6 +723,8 @@ def stage_qc(ctx: Context, out: Path) -> dict:
             args += ["--markers-format", _markers_format(ctx, out)]
             if q["marker_list"]:
                 args += ["--marker-list", q["marker_list"]]
+        if cfg.has_command("reference_markers"):
+            args += ["--reference-markers-format", q["reference_markers_format"]]
         args += [str(a) for a in q["extra_args"]]
         cmd = [cfg.tool("python"), "-m", "euk_qc", "run", "--bins", str(bins_dir), "--out", str(qc_out)] + args
         res = ctx.run("qc", cmd)
