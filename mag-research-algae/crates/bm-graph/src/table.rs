@@ -1727,7 +1727,7 @@ fn push_superkmer_weighted(dst: &mut Vec<u8>, seq: &[u8], lb: u8, rb: u8, w: u16
 
 /// Partition one retired unitig `s` with per-32bp-block base-coverage `cov_blk` and average retired
 /// read length `avg_rlen` into weighted (tag=3) super-k-mers routed by canonical minimizer.
-fn emit_weighted_superkmers(
+pub(crate) fn emit_weighted_superkmers(
     s: &[u8],
     cov_blk: &[u16],
     k: usize,

@@ -38,8 +38,14 @@ pub static CHECKED_TUPLES: AtomicU64 = AtomicU64::new(0);
 
 fn flags() -> u8 {
     static F: OnceLock<u8> = OnceLock::new();
-    *F.get_or_init(|| std::env::var("BM_SEAM").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0))
+    let f = *F.get_or_init(|| std::env::var("BM_SEAM").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0));
+    #[cfg(test)]
+    let f = f | TEST_FLAGS.load(Relaxed);
+    f
 }
+/// Test builds only: extra seam flags switched on by a unit test (the environment is read once per process).
+#[cfg(test)]
+pub static TEST_FLAGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 #[inline]
 pub fn check() -> bool {
     flags() & 1 != 0
@@ -109,6 +115,38 @@ pub fn dump_bucket(k: usize, words: usize, min_c: u16, has_junc: bool, bucket: u
 /// Deliberately shares no data structure with the production path (no hash table, no Bloom prefilter).
 pub fn ref_count_bucket<const N: usize>(chunks: &[Vec<u8>], k: usize, c: &Kctx, min_c: u16, has_junc: bool) -> Vec<(Km<N>, u16, u8)> {
     reduce(occurrences::<N>(chunks, k, c), min_c, has_junc)
+}
+
+/// Walks the record frames of one chunk without decoding bases. Returns the number of records, or an error for a
+/// truncated or malformed frame (a record shorter than k, or a header or payload that runs past the end). A device
+/// backend must run this (or its equivalent) before trusting lengths read from the chunk.
+pub fn check_frames(ch: &[u8], k: usize) -> Result<usize, String> {
+    let mut off = 0usize;
+    let mut n = 0usize;
+    while off < ch.len() {
+        if off + 3 > ch.len() {
+            return Err(format!("record {}: header truncated at byte {}", n, off));
+        }
+        let slen = (ch[off] as usize) | ((ch[off + 1] as usize) << 8);
+        let tag = ch[off + 2] & 3;
+        off += 3;
+        if tag == 3 {
+            if off + 2 > ch.len() {
+                return Err(format!("record {}: weight truncated", n));
+            }
+            off += 2;
+        }
+        if slen < k {
+            return Err(format!("record {}: {} bases, fewer than k = {}", n, slen, k));
+        }
+        let nbytes = (slen + 3) >> 2;
+        if off + nbytes > ch.len() {
+            return Err(format!("record {}: bases truncated ({} of {} bytes)", n, ch.len() - off, nbytes));
+        }
+        off += nbytes;
+        n += 1;
+    }
+    Ok(n)
 }
 
 /// Decodes the records of one bucket into one (key, tag, weight, edge bits) entry per k-mer occurrence.
@@ -512,5 +550,394 @@ mod tests {
         let got = both::<3>(&[ch], k, 2, false);
         assert!(got.len() > 1000);
         assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    // ---- Conformance group A: producer and decoder against an independent ledger ----
+
+    use crate::table::{emit_seq_superkmers, emit_weighted_superkmers, SK_BUCKS, SK_MAX_LEN};
+    use std::collections::BTreeMap;
+
+    /// Packs k bases by the documented layout (base i at bit 2*(k-1-i)) without using Km's own code.
+    fn pack_naive<const N: usize>(s: &[u8]) -> [u64; N] {
+        let k = s.len();
+        let mut w = [0u64; N];
+        for (i, b) in s.iter().enumerate() {
+            let bit = 2 * (k - 1 - i);
+            w[bit / 64] |= (*b as u64) << (bit % 64);
+        }
+        w
+    }
+
+    /// (count, flags, edge bits) per canonical key, by naive enumeration of every k-mer of every read.
+    /// `weights`: None for tags 0..2; Some(per-read block weights) for the weighted producer.
+    type Ledger<const N: usize> = BTreeMap<[u64; N], (u32, u16, u8)>;
+    fn ledger_add<const N: usize>(led: &mut Ledger<N>, read: &[u8], k: usize, tag: u8, cov_blk: Option<&[u16]>) {
+        let mut st = 0usize;
+        while st < read.len() {
+            while st < read.len() && read[st] > 3 {
+                st += 1;
+            }
+            let mut en = st;
+            while en < read.len() && read[en] <= 3 {
+                en += 1;
+            }
+            let seg = &read[st..en];
+            if seg.len() >= k {
+                for p in 0..=seg.len() - k {
+                    let km = &seg[p..p + k];
+                    let f = pack_naive::<N>(km);
+                    let r = pack_naive::<N>(&revcomp(km));
+                    let fwd = f <= r;
+                    let w = match cov_blk {
+                        Some(cb) => cb[(p >> 5).min(cb.len() - 1)].min(COUNT_SAT as u16),
+                        None => 0,
+                    };
+                    if cov_blk.is_some() && w == 0 {
+                        continue;
+                    }
+                    let mut ob = 0u8;
+                    if p + k < seg.len() {
+                        let nx = seg[p + k];
+                        ob |= if fwd { 1 << nx } else { 1 << (4 + (3 - nx)) };
+                    }
+                    if p > 0 {
+                        let pv = seg[p - 1];
+                        ob |= if fwd { 1 << (4 + pv) } else { 1 << (3 - pv) };
+                    }
+                    let e = led.entry(if fwd { f } else { r }).or_insert((0, 0, 0));
+                    match tag {
+                        0 => e.0 += 1,
+                        1 => e.1 |= FORCED,
+                        2 => e.1 |= JUNC,
+                        _ => e.0 += w as u32,
+                    }
+                    e.2 |= ob;
+                }
+            }
+            st = en;
+        }
+    }
+    fn ledger_tuples<const N: usize>(led: &Ledger<N>) -> Vec<(Km<N>, u16, u8)> {
+        // Junction mode with threshold 0 keeps every key with its flags and its true (possibly zero) count.
+        let mut v: Vec<(Km<N>, u16, u8)> =
+            led.iter().map(|(key, (cnt, fl, ob))| (Km(*key), fl | (*cnt).min(COUNT_SAT) as u16, *ob)).collect();
+        v.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    /// One input: bases (4 = ambiguous), tag, and block weights when the weighted producer is used.
+    type Input = (Vec<u8>, u8, Option<Vec<u16>>);
+
+    fn produce<const N: usize>(inputs: &[Input], k: usize, b_lo: usize, b_hi: usize) -> Vec<Vec<u8>> {
+        let mut bucks: Vec<Vec<u8>> = vec![Vec::new(); b_hi - b_lo];
+        let (mut mh, mut deq) = (Vec::new(), Vec::new());
+        for (read, tag, cov) in inputs {
+            match cov {
+                Some(cb) => emit_weighted_superkmers(read, cb, k, b_lo, b_hi, &mut bucks, &mut mh, &mut deq),
+                None => emit_seq_superkmers(read, k, *tag, b_lo, b_hi, &mut bucks, &mut mh, &mut deq),
+            }
+        }
+        bucks
+    }
+
+    /// Producer + decoder + reduce over all buckets must equal the ledger, each key must live in one bucket, every
+    /// frame must be well formed, and producing the buckets in ranges must give the same bytes as in one pass.
+    fn producer_matches_ledger<const N: usize>(inputs: &[Input], k: usize) -> usize {
+        let c = Kctx::new(k);
+        let mut led: Ledger<N> = BTreeMap::new();
+        for (read, tag, cov) in inputs {
+            ledger_add(&mut led, read, k, if cov.is_some() { 3 } else { *tag }, cov.as_deref());
+        }
+        let bucks = produce::<N>(inputs, k, 0, SK_BUCKS);
+        let mut all: Vec<(Km<N>, u16, u8)> = Vec::new();
+        let mut owner: BTreeMap<[u64; N], usize> = BTreeMap::new();
+        let mut n_occ = 0usize;
+        for (b, ch) in bucks.iter().enumerate() {
+            if ch.is_empty() {
+                continue;
+            }
+            let nrec = check_frames(ch, k).expect("malformed frame from the producer");
+            assert!(nrec > 0);
+            let mut off = 0;
+            while off < ch.len() {
+                let slen = (ch[off] as usize) | ((ch[off + 1] as usize) << 8);
+                assert!(slen >= k && slen <= SK_MAX_LEN, "record length {} outside k..=SK_MAX_LEN", slen);
+                off += 3 + if ch[off + 2] & 3 == 3 { 2 } else { 0 } + ((slen + 3) >> 2);
+            }
+            let occ = occurrences::<N>(std::slice::from_ref(ch), k, &c);
+            n_occ += occ.len();
+            for o in &occ {
+                let prev = owner.insert(o.0 .0, b);
+                assert!(prev.is_none() || prev == Some(b), "one key in two buckets");
+            }
+            all.extend(reduce(occ, 0, true));
+        }
+        all.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(all, ledger_tuples(&led), "producer and decoder differ from the ledger at k={}", k);
+        // Bucket ranges (what a RAM-capped build does) give byte-identical buckets.
+        for (lo, hi) in [(0usize, 1000usize), (1000, 1001), (1001, SK_BUCKS)] {
+            let part = produce::<N>(inputs, k, lo, hi);
+            for (i, ch) in part.iter().enumerate() {
+                assert_eq!(ch, &bucks[lo + i], "bucket {} differs between range and full production", lo + i);
+            }
+        }
+        n_occ
+    }
+
+    fn producer_inputs(k: usize) -> Vec<Input> {
+        let mut seed = 0xA11CE ^ (k as u64) << 8;
+        let mut v: Vec<Input> = Vec::new();
+        // Lengths around k, a typical read, and both strands of each (paired strands).
+        for len in [k - 1, k, k + 1, k + 2, k + 3, k + 4, 2 * k, 150.max(k + 31), 151.max(k + 32)] {
+            let r = rng_seq(&mut seed, len);
+            v.push((revcomp(&r), 0, None));
+            v.push((r, 0, None));
+        }
+        // Ambiguous bases: at the ends, splitting into a segment of exactly k and one of k - 1, and runs of them.
+        let mut r = rng_seq(&mut seed, 3 * k + 5);
+        r[0] = 4;
+        r[k + 1] = 4;
+        r[2 * k + 1] = 4;
+        let last = r.len() - 1;
+        r[last] = 4;
+        v.push((r.clone(), 0, None));
+        v.push((r, 1, None));
+        v.push((vec![4u8; k + 5], 0, None));
+        // Equal minimizers everywhere: homopolymers and short repeats, on every tag.
+        for unit in [vec![A], vec![T], vec![A, C], vec![A, T], vec![G, A, T, C], vec![A, A, C]] {
+            let r: Vec<u8> = unit.iter().cycle().take(3 * k + 7).cloned().collect();
+            for tag in 0..3u8 {
+                v.push((r.clone(), tag, None));
+            }
+        }
+        // A reverse-complement palindrome (even k only exists for even length; use an even-length read anyway).
+        let half = rng_seq(&mut seed, k);
+        let mut pal = half.clone();
+        pal.extend(revcomp(&half));
+        v.push((pal, 0, None));
+        // Zero keys: all-A and all-T reads are the same canonical all-zero k-mer.
+        v.push((vec![A; k + 40], 2, None));
+        // The run limit: one bucket's run longer than SK_MAX_LEN, at the limit and one either side.
+        for extra in [0usize, 1, 2] {
+            v.push((vec![C; SK_MAX_LEN - 1 + extra], 0, None));
+        }
+        let long: Vec<u8> = [A, C, G].iter().cycle().take(2 * SK_MAX_LEN + 17).cloned().collect();
+        v.push((long, 0, None));
+        // Weighted records: weight changes at k-mer starts 31/32, zero weights (inactive), weights above the cap.
+        let r = rng_seq(&mut seed, 64 + k + 40);
+        v.push((r.clone(), 3, Some(vec![3, 0, 7, 7])));
+        v.push((r.clone(), 3, Some(vec![1])));
+        v.push((r.clone(), 3, Some(vec![0, 0])));
+        v.push((r.clone(), 3, Some(vec![u16::MAX, 16_128, 16_127, 2])));
+        v.push((r, 0, None));
+        v.push((vec![G; 200], 3, Some(vec![5, 6, 5, 6, 5, 6, 5])));
+        v
+    }
+
+    #[test]
+    fn producer_and_decoder_match_ledger_all_widths() {
+        assert!(producer_matches_ledger::<1>(&producer_inputs(19), 19) > 10_000);
+        assert!(producer_matches_ledger::<1>(&producer_inputs(21), 21) > 10_000);
+        assert!(producer_matches_ledger::<1>(&producer_inputs(31), 31) > 10_000);
+        assert!(producer_matches_ledger::<2>(&producer_inputs(49), 49) > 10_000);
+        assert!(producer_matches_ledger::<3>(&producer_inputs(73), 73) > 10_000);
+        assert!(producer_matches_ledger::<3>(&producer_inputs(95), 95) > 10_000);
+        assert!(producer_matches_ledger::<4>(&producer_inputs(119), 119) > 10_000);
+    }
+
+    /// The ledger test can fail: a producer that drops flanks, or a decoder that mis-orients edges, is caught.
+    #[test]
+    fn ledger_detects_a_dropped_flank() {
+        let k = 31;
+        let c = Kctx::new(k);
+        // One random read, so each k-mer occurs once and no other record can supply the erased edge.
+        let mut seed = 5;
+        let inputs: Vec<Input> = vec![(rng_seq(&mut seed, 400), 0, None)];
+        let mut led: Ledger<1> = BTreeMap::new();
+        for (read, tag, cov) in &inputs {
+            ledger_add(&mut led, read, k, if cov.is_some() { 3 } else { *tag }, cov.as_deref());
+        }
+        let mut bucks = produce::<1>(&inputs, k, 0, SK_BUCKS);
+        {
+            let mut all = Vec::new();
+            for ch in &bucks {
+                all.extend(reduce(occurrences::<1>(std::slice::from_ref(ch), k, &c), 0, true));
+            }
+            all.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(all, ledger_tuples(&led));
+        }
+        // Erase the flanks of the first record of the first non-empty bucket that has one.
+        let mut changed = false;
+        for ch in bucks.iter_mut() {
+            if !ch.is_empty() && ch[2] >> 2 != 0b100_100 {
+                ch[2] = (ch[2] & 3) | (4 << 2) | (4 << 5);
+                changed = true;
+                break;
+            }
+        }
+        assert!(changed);
+        let mut all = Vec::new();
+        for ch in &bucks {
+            all.extend(reduce(occurrences::<1>(std::slice::from_ref(ch), k, &c), 0, true));
+        }
+        all.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        assert_ne!(all, ledger_tuples(&led));
+    }
+
+    #[test]
+    fn truncated_frames_are_rejected() {
+        let k = 21;
+        let x = fwd_kmer::<1>(k, 3);
+        let good = rec(&x, 0, A, C, 0);
+        assert_eq!(check_frames(&good, k), Ok(1));
+        let mut two = good.clone();
+        two.extend(rec(&x, 3, NONE, NONE, 9));
+        assert_eq!(check_frames(&two, k), Ok(2));
+        for cut in 1..two.len() {
+            if cut == good.len() {
+                continue;
+            }
+            assert!(check_frames(&two[..cut], k).is_err(), "cut at {} accepted", cut);
+        }
+        // A record shorter than k is malformed even when complete.
+        assert!(check_frames(&rec(&x[..k - 1], 0, NONE, NONE, 0), k).is_err());
+        assert_eq!(check_frames(&[], k), Ok(0));
+    }
+
+    // ---- The real builder, with the cross-check on, on inputs whose buckets take the two-pass path ----
+    // In test builds the two-pass prefilter starts at 64 bytes per bucket (4,096 or 65,536 in release builds), so
+    // these small inputs exercise the same code a real sample does.
+
+    use crate::io::Reads;
+
+    fn pack_reads(seqs: &[Vec<u8>]) -> Reads {
+        let mut seq = Vec::new();
+        let mut off = Vec::new();
+        let mut lens = Vec::new();
+        let mut nb = 0usize;
+        for s in seqs {
+            off.push(nb as u64);
+            for &b in s {
+                if nb & 31 == 0 {
+                    seq.push(0u64);
+                }
+                *seq.last_mut().unwrap() |= (b as u64) << (2 * (nb & 31));
+                nb += 1;
+            }
+            lens.push(s.len() as u16);
+        }
+        Reads {
+            seq,
+            q2: Vec::new(),
+            off,
+            lens,
+            nmask: vec![0u64; (nb + 63) / 64 + 1],
+            has_n: false,
+            pair_sample: vec![0u16; seqs.len() / 2],
+            nsamples: 1,
+            read_len: seqs[0].len(),
+            nbases: nb,
+            active_pair: Vec::new(),
+            retired_read: Vec::new(),
+            q2_file: None,
+            q2_words: 0,
+        }
+    }
+
+    /// Reads tiling a random genome on both strands, with one error read, a low-complexity pair and a singleton.
+    fn builder_reads(seed0: u64) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut seed = seed0;
+        let gen = rng_seq(&mut seed, 700);
+        let mut seqs: Vec<Vec<u8>> = Vec::new();
+        for st in (0..=550).step_by(25) {
+            let r = gen[st..st + 150].to_vec();
+            seqs.push(revcomp(&r));
+            seqs.push(r);
+        }
+        let mut err = gen[100..250].to_vec();
+        err[75] = (err[75] + 1) & 3;
+        seqs.push(err);
+        seqs.push(rng_seq(&mut seed, 150));
+        seqs.push([A, C].iter().cycle().take(150).cloned().collect());
+        seqs.push([A, C].iter().cycle().take(150).cloned().collect());
+        (gen, seqs)
+    }
+
+    fn build_checked<const N: usize>(k: usize, prev_k: usize, with_contigs: bool, flags: u8) -> usize {
+        let (gen, mut seqs) = builder_reads(0xB01D ^ k as u64);
+        let (pseudo, junc) = if with_contigs {
+            // A previous-k contig over the first part, and a junction candidate into a tail covered by one read.
+            let j = gen[560..700].to_vec();
+            seqs.push(j.clone());
+            seqs.push(gen[0..150].to_vec());
+            (vec![gen[0..400].to_vec()], vec![j])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        // Some bucket must be at least 64 bytes, or the two-pass path is not reached.
+        let inputs: Vec<Input> = seqs.iter().map(|s| (s.clone(), 0u8, None)).collect();
+        assert!(produce::<N>(&inputs, k, 0, SK_BUCKS).iter().any(|b| b.len() >= 64));
+        let reads = pack_reads(&seqs);
+        TEST_FLAGS.store(flags, Relaxed);
+        let before = CHECKED_BUCKETS.load(Relaxed);
+        let t = crate::table::build_table::<N>(&reads, pseudo, junc, &[], prev_k, k, 2, 2, false, 2, 0);
+        TEST_FLAGS.store(0, Relaxed);
+        if flags & 1 != 0 {
+            assert!(CHECKED_BUCKETS.load(Relaxed) > before, "the cross-check did not run");
+        }
+        t.n_kmers()
+    }
+
+    /// Serialises the builder tests, which share TEST_FLAGS.
+    static BUILDER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn builder_case<const N: usize>(k: usize, prev_k: usize, with_contigs: bool) {
+        let _g = BUILDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let plain = build_checked::<N>(k, prev_k, with_contigs, 0);
+        assert!(plain > 0);
+        // Cross-check on: any difference between the production counter (two-pass path) and the reference panics.
+        assert_eq!(build_checked::<N>(k, prev_k, with_contigs, 1), plain);
+        // Sorted commit, and the stand-in backend with simulated failures, give the same table size.
+        assert_eq!(build_checked::<N>(k, prev_k, with_contigs, 3), plain);
+        assert_eq!(build_checked::<N>(k, prev_k, with_contigs, 25), plain);
+    }
+
+    #[test]
+    fn builder_two_pass_agrees_with_reference_reads_only() {
+        builder_case::<1>(19, 19, false);
+        builder_case::<1>(21, 21, false);
+        builder_case::<1>(31, 31, false);
+        builder_case::<2>(49, 49, false);
+        builder_case::<3>(73, 73, false);
+        builder_case::<3>(95, 95, false);
+        builder_case::<4>(119, 119, false);
+    }
+
+    #[test]
+    fn builder_two_pass_agrees_with_reference_contigs_and_junctions() {
+        builder_case::<1>(31, 21, true);
+        builder_case::<2>(49, 31, true);
+        builder_case::<2>(63, 27, true);
+        builder_case::<3>(73, 49, true);
+        builder_case::<3>(95, 73, true);
+        builder_case::<4>(119, 95, true);
+    }
+
+    /// The builder-level check can fail: with the deliberate-fault flag the build must panic.
+    /// Ignored by default because the fault flag is process-wide and would also break table builds that other
+    /// tests run at the same moment. Run it alone: `cargo test --release builder_cross_check -- --ignored`.
+    #[test]
+    #[ignore]
+    #[should_panic]
+    fn builder_cross_check_detects_a_fault() {
+        let _g = BUILDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_FLAGS.store(0, Relaxed);
+            }
+        }
+        let _r = Reset;
+        build_checked::<1>(31, 31, false, 5);
     }
 }
