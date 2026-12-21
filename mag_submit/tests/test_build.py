@@ -1,6 +1,8 @@
 import gzip
 import random
 
+import pytest
+
 
 from conftest import mutate, rand_seq
 from mag_submit.cli import main
@@ -195,6 +197,33 @@ def test_dereplicate_options(pilot):
     res = run_build(pilot.write(dereplicate="none"))
     b = {m.key: m for m in res.mags}
     assert b["SRR1000002:bin.4"].status == "include"
+
+
+def test_derep_reported_at_95_and_98(pilot):
+    # two copies of genome A about 97% identical: one species at 95%, two genomes at 98%
+    rng = random.Random(13)
+    pilot.run("SRR7000001")
+    pilot.run("SRR7000002")
+    pilot.add_bin("SRR7000001", "bin.1", pilot.genome("A"))
+    pilot.add_bin("SRR7000002", "bin.1", mutate(pilot.genome("A"), 0.03, rng), completeness="91.0")
+    res = run_build(pilot.write())
+    b = {m.job: m for m in res.mags}
+    a, c = b["SRR7000001"], b["SRR7000002"]
+    assert {a.status, c.status} == {"include", "skip"}            # selection at 95%
+    assert a.derep_report[95.0] == [c.isolate] and a.derep_report[98.0] == []
+    row = {r["isolate"]: r for r in read_tsv(res.out / "mags.tsv")}[a.isolate]
+    assert row["derep_report"] == f"95%: {c.isolate}; 98%: alone"
+    text = (res.out / "SUMMARY.md").read_text(encoding="utf-8") if (res.out / "SUMMARY.md").exists() else ""
+    if text:
+        assert "1 groups at 95%, 2 groups at 98%" in text
+
+
+def test_derep_report_ani_validated(tmp_path):
+    from mag_submit.config import ConfigError, load_config
+    p = tmp_path / "s.toml"
+    p.write_text("[select]\nderep_report_ani = 98\n")
+    with pytest.raises(ConfigError):
+        load_config(p)
 
 
 def test_derep_ignores_a_not_assessed_bin(tmp_path):

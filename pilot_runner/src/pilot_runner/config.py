@@ -108,6 +108,10 @@ DEFAULTS: dict = {
         "markers": [],                # optional, must write marker<TAB>contig<TAB>start<TAB>end to {out}
         "rrna": [],                   # optional, GFF3, contig<TAB>type or a euk_qc scan-rrna folder to {out}
         "rrna_links": [],             # optional, euk_qc link-rrna to {out}; also gets {graph} and {solver_dir}
+        "reference_markers": [],      # optional, a eukaryota_odb12 marker table (or folder of them) to {out}:
+                                      # reported beside the grade for comparison with other catalogues
+        "eukcc": [],                  # optional, EukCC 2 eukcc.tsv to {out} (Linux, over ~16 GB RAM;
+                                      # `eukcc folder --no_merge`); reported, not graded
     },
     "stage_env": {"bin": {}, "qc": {}, "place": {}, "assemble": {}, "fetch": {}},
     "qc": {
@@ -120,6 +124,7 @@ DEFAULTS: dict = {
         "organelle_subjects": "",
         "marker_list": "",
         "markers_format": "busco",    # euk_qc scan-markers writes BUSCO-style tables; "generic" for marker<TAB>contig lists
+        "reference_markers_format": "busco",
         "euk_qc_config": "",
         "extra_args": [],
         "place_tiers": ["HQ", "MQ", "LQ", "unscored"],
@@ -348,6 +353,9 @@ def validate(cfg: Config) -> None:
         if not cfg.raw["commands"].get(name):
             raise ConfigError(f"commands.{name} must not be empty")
     q = cfg.raw["qc"]
+    for k in ("markers_format", "reference_markers_format"):
+        if q[k] not in ("busco", "generic"):
+            raise ConfigError(f"[qc] {k} must be \"busco\" or \"generic\"")
     if q["remote"]:
         if not q["remote_outbox"] or not q["remote_inbox"]:
             raise ConfigError("[qc] remote = true needs remote_outbox and remote_inbox")

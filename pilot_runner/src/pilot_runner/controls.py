@@ -7,7 +7,7 @@ report compares what the workflow recovered with what the reference says it shou
 * a bin of the expected genus came out, not rejected, called host or called non-algal. Its
   genus can come from its 18S or plastid marker, from a 95% whole-genome (ANI) match to a
   published genome, or from an 18S left outside the bin and linked to it;
-* its QC tier, completeness, contamination (effective duplication) and nuclear size;
+* its QC tier, completeness, contamination (the duplication euk_qc's tier uses: raw by default) and nuclear size;
 * its 18S and plastid naming, and that neither makes it a novelty candidate
   (a known alga must come out as a known species);
 * its plastid and mitochondrion, in the bin or as a closed circle.
@@ -42,8 +42,8 @@ GENUS_SYNONYMS = {
 
 # Reference values: nuclear assembly size, plastid and mitochondrial genome length.
 # Ranges: "pass" is the target, "warn" the tolerance; outside "warn" fails.
-# Completeness and contamination are euk_qc's marker completeness and effective
-# duplication (%), after cleaning.
+# Completeness and contamination are euk_qc's marker completeness and the duplication its
+# tier uses (raw by default since 18 Dec 2026, effective before), after cleaning.
 CONTROLS: dict[str, dict] = {
     "SRR37784535": {
         "organism": "Phaeodactylum tricornutum",

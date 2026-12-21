@@ -34,6 +34,7 @@ exclude_slices = ["E_positive_control"]
 organelles = true                  # in-bin plastid and mitochondrion contigs go in, labelled
 paired_organelles = false          # also organelles the pilot paired with a bin from outside it
 dereplicate = "biome"              # one MAG per species per habitat; "all" across habitats; "none"
+# derep_report_ani = [98.0]         # also report the groups at these ANI lines (Delmont 2022: 98%); selection uses derep_min_ani
 
 # Your own environment terms for a habitat, used when the source BioSample has none:
 # [habitat_env.acid_hot]

@@ -314,3 +314,53 @@ def _int(text: str) -> int:
         return int(float(text))
     except ValueError:
         return 0
+
+
+# --------------------------------------------------------------------------- EukCC
+
+_FASTA_EXT = re.compile(r"\.(fa|fna|fasta|fas|fsa)(\.gz)?$", re.IGNORECASE)
+
+
+def _na(text: str):
+    t = (text or "").strip()
+    if not t or t.upper() == "NA":
+        return None
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def read_eukcc(path: str | Path) -> dict[str, dict]:
+    """EukCC 2 results: `eukcc folder` writes eukcc.tsv and bad_quality.tsv with columns
+    bin, completeness, contamination, ncbi_lng, ncbi_lng_names; `eukcc single` writes the
+    same with `fasta` for `bin`. Keyed by bin name (file name without the FASTA suffix).
+    Rows from bad_quality.tsv carry bad_quality=True (EukCC: the chosen marker set is
+    supported by less than half of the alignments)."""
+    out: dict[str, dict] = {}
+    bad = Path(path).name.lower().startswith("bad_quality")
+    with open_text(path) as fh:
+        header = None
+        for line in fh:
+            line = line.rstrip("\r\n")
+            if not line.strip():
+                continue
+            row = line.split("\t")
+            if header is None:
+                header = [h.strip().lower() for h in row]
+                if "completeness" not in header:
+                    raise ValueError(f"{path}: not a EukCC table (no completeness column)")
+                continue
+            rec = dict(zip(header, row))
+            name = Path((rec.get("bin") or rec.get("fasta") or "").strip()).name
+            if not name:
+                continue
+            name = _FASTA_EXT.sub("", name)
+            out[name] = {
+                "completeness": _na(rec.get("completeness", "")),
+                "contamination": _na(rec.get("contamination", "")),
+                "lineage": (rec.get("ncbi_lng_names") or "").strip() if (rec.get("ncbi_lng_names") or "").strip() != "NA" else "",
+                "bad_quality": bad,
+                "source": str(path),
+            }
+    return out

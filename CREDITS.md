@@ -76,7 +76,8 @@ Several packages rebuild a published method in plain Python so it runs on Window
 | MEGAHIT multi-k assembly | `mag-research-algae/crates/bm-graph`, Xu's replacement for MEGAHIT | Li et al. 2015, *Bioinformatics* 31:1674, doi:10.1093/bioinformatics/btv033 |
 | minimap2 short-read scoring | `bm-graph`'s in-graph read mapper | Li 2018, *Bioinformatics* 34:3094, doi:10.1093/bioinformatics/bty191 |
 | CheckM2 completeness and contamination | Xu's QC thresholds, carried over (CheckM2 is not run here) | Chklovski et al. 2023, *Nat. Methods* 20:1203, doi:10.1038/s41592-023-01940-w |
-| MIMAG standard and GSC MIxS checklists (ENA ERC000047) | Quality tiers and `mag_submit` metadata | Bowers et al. 2017, *Nat. Biotechnol.* 35:725, doi:10.1038/nbt.3893 |
+| MIMAG standard and GSC MIxS checklists (ENA ERC000047) | Quality tiers (completeness and contamination lines; the MIxS checklist's eukaryote HQ rRNA rule, SSU, LSU and 5.8S, as an option) and `mag_submit` metadata | Bowers et al. 2017, *Nat. Biotechnol.* 35:725, doi:10.1038/nbt.3893; GSC MIxS, [github.com/GenomicsStandardsConsortium/mixs](https://github.com/GenomicsStandardsConsortium/mixs) |
+| MIMAG lines applied to eukaryotic MAGs; 98% ANI dereplication line for eukaryotes | `euk_qc` tiers; `mag_submit` dereplication report | Boulton et al. 2025, *Sci. Data* 12:204, doi:10.1038/s41597-025-04525-8 (MOSAiC); Delmont et al. 2022, *Cell Genomics*, doi:10.1016/j.xgen.2022.100123 |
 | EMBL-EBI genome_uploader 3.1.1 (Apache-2.0) | `mag_submit`: ENA's accepted metagenome list, field names and upload table format | [github.com/EBI-Metagenomics/genome_uploader](https://github.com/EBI-Metagenomics/genome_uploader) |
 
 ## Tools the pipeline runs
@@ -86,6 +87,7 @@ Several packages rebuild a published method in plain Python so it runs on Window
 | Tiara | Karlicki et al. 2022, *Bioinformatics* 38:344, doi:10.1093/bioinformatics/btab672 |
 | compleasm | Huang & Li 2023, *Bioinformatics* 39:btad595, doi:10.1093/bioinformatics/btad595 |
 | BUSCO | Manni et al. 2021, *Mol. Biol. Evol.* 38:4647, doi:10.1093/molbev/msab199 |
+| EukCC 2 (optional, Linux; reported beside the grade) | Saary et al. 2020, *Genome Biol.* 21:244, doi:10.1186/s13059-020-02155-4 |
 | DIAMOND | Buchfink et al. 2021, *Nat. Methods* 18:366, doi:10.1038/s41592-021-01101-x |
 | MetaEuk | Levy Karin et al. 2020, *Microbiome* 8:48, doi:10.1186/s40168-020-00808-x |
 | Prodigal / Pyrodigal | Hyatt et al. 2010, *BMC Bioinformatics* 11:119, doi:10.1186/1471-2105-11-119; Larralde 2022, *JOSS* 7:4296, doi:10.21105/joss.04296 |

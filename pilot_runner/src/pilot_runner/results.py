@@ -448,8 +448,13 @@ def _kb(v) -> str:
     return f"{x / 1e3:.1f}" if x else ""
 
 
-# euk_qc's only reason for MQ when a bin meets the HQ marker targets but has no nuclear rRNA
+# euk_qc's only reason for MQ when a bin meets the HQ marker targets but lacks nuclear rRNA.
+# Under its default hq_rrna_rule "any" (an 18S or 28S) the reason starts with NO_RRNA_REASON,
+# followed by " in the bin" and " or linked to it" in newer versions. Under "all" (the GSC MIMAG
+# checklist's eukaryote rule: 18S, 28S and 5.8S, held for Dan's decision) it is NO_RRNA_PREFIX
+# followed by the missing types, comma-separated.
 NO_RRNA_REASON = "HQ markers, but no nuclear 18S/28S found"
+NO_RRNA_PREFIX = "HQ markers, but nuclear rRNA missing: "
 RRNA_AT_PLACEMENT = "HQ: nuclear 18S found at placement"
 
 
@@ -476,9 +481,30 @@ def nuclear_18s_loci(qc_dir: Path | None, bin_name: str, loci: list[dict]) -> in
                and (r.get("contig") or "").split(maxsplit=1)[0] in ids)
 
 
+def missing_rrna(qc: dict | None) -> list[str] | None:
+    """The rRNA types that alone kept the bin from HQ (euk_qc graded it MQ with that one reason),
+    or None when the bin was graded MQ (or anything else) for any other reason."""
+    if not qc or qc.get("tier") != "MQ":
+        return None
+    reasons = _flags(qc.get("reasons", ""), "|")
+    if len(reasons) != 1:
+        return None
+    if reasons[0].startswith(NO_RRNA_REASON):
+        return ["18S", "28S"]
+    if reasons[0].startswith(NO_RRNA_PREFIX):
+        return [x.strip() for x in reasons[0][len(NO_RRNA_PREFIX):].split(",") if x.strip()]
+    return None
+
+
 def held_back_only_by_rrna(qc: dict | None) -> bool:
-    """euk_qc graded the bin MQ only because it found no nuclear 18S/28S."""
-    return bool(qc) and qc.get("tier") == "MQ" and _flags(qc.get("reasons", ""), "|") == [NO_RRNA_REASON]
+    """euk_qc graded the bin MQ only for want of nuclear rRNA, and an 18S would complete its rule:
+    under "any" (the default, and every table from before the rule was configurable) an 18S is
+    enough; under "all" only when the 18S is the one type missing."""
+    missing = missing_rrna(qc)
+    if not missing or "18S" not in missing:
+        return False
+    rule = (qc.get("hq_rrna_rule") or "any").strip()
+    return rule == "any" or missing == ["18S"]
 
 
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
@@ -500,8 +526,8 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     tier = qc.get("tier", "")
     qc_reasons = qc.get("reasons", "")
     if held_back_only_by_rrna(qc) and (nuclear_18s or 0) >= 1:
-        # euk_qc held the bin at MQ only because QC has no rRNA finder; placement found an 18S
-        # on a contig euk_qc kept as nuclear, which is what euk_qc asks for, so the bin is HQ
+        # euk_qc held the bin at MQ for want of nuclear rRNA and an 18S completes its rule;
+        # placement found one on a contig euk_qc kept as nuclear, so the bin is HQ
         tier = "HQ"
         qc_reasons = qc_reasons + " | " + RRNA_AT_PLACEMENT
     org_type = org.get("category", "") if org.get("category") in ORGANELLE_TYPES else ""
@@ -636,7 +662,17 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "expected_genus": expected, "bin": bin_name, "kind": kind,
         "tier": tier, "qc_tier": qc.get("tier", ""), "alga_call": alga,
         "completeness": qc.get("completeness", ""),
-        "contamination": qc.get("duplication_effective", ""),
+        # the duplication the tier used (raw by default: euk_qc params.tier_duplication); older
+        # summaries have no duplication_tier and graded on the effective value
+        "contamination": qc.get("duplication_tier") or qc.get("duplication_effective", ""),
+        "duplication_raw": qc.get("duplication", ""),
+        "duplication_effective": qc.get("duplication_effective", ""),
+        "nuclear_rrna": qc.get("nuclear_rrna", ""),
+        "missing_rrna": qc.get("missing_rrna", ""),
+        "reference_completeness": qc.get("reference_completeness", ""),
+        "reference_duplication": qc.get("reference_duplication", ""),
+        "eukcc_completeness": qc.get("eukcc_completeness", ""),
+        "eukcc_contamination": qc.get("eukcc_contamination", ""),
         "removed_pct": f"{100 * removed / in_bp:.1f}" if in_bp else "",
         "strict_score": qc.get("strict_score", ""),
         "chimera": qc.get("chimera", ""), "host_veto": qc.get("host_veto", ""),
@@ -777,7 +813,10 @@ SAMPLE_COLUMNS = ["rank", "job", "slice", "habitat", "expected_genus", "status",
                   "best_contamination", "best_taxon", "best_call", "expected_genus_found", "total_h",
                   "peak_ram_gb", "outputs"]
 BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind", "tier", "qc_tier", "alga_call",
-               "completeness", "contamination", "removed_pct", "strict_score", "chimera", "host_veto",
+               "completeness", "contamination", "duplication_raw", "duplication_effective",
+               "nuclear_rrna", "missing_rrna", "reference_completeness", "reference_duplication",
+               "eukcc_completeness", "eukcc_contamination",
+               "removed_pct", "strict_score", "chimera", "host_veto",
                "nuclear_mb", "plastid_kb", "plastid_circular", "mito_kb", "mito_circular",
                "organelle_type", "organelle_kb", "paired_bin", "pair_basis", "paired_plastid_kb", "paired_mito_kb",
                "paired_organelles", "qc_lineage", "n_18S", "n_rbcL", "n_16S_plastid",
@@ -913,8 +952,8 @@ def _sections(r: dict) -> list[tuple[str, list[str], list[str], list[dict]]]:
     sec.append((f"{ct} bins by novelty call", [] if r["calls"] else ["No HQ or MQ bins yet."],
                 ["call"] + r["count_tiers"] + ["total"], r["calls"]))
     sec.append((f"Novelty candidates ({ct})",
-                (["Completeness and contamination are euk_qc's marker completeness and effective "
-                  "duplication (%) after cleaning. Identities are to the closest reference; the tree "
+                (["Completeness and contamination are euk_qc's marker completeness and the "
+                  "duplication its tier uses (raw by default, %) after cleaning. Identities are to the closest reference; the tree "
                   "columns give the 18S sister group and its support."] if r["novel"] else ["None yet."]),
                 ["job", "bin", "tier", "completeness", "contamination", "nuclear_taxon", "nuclear_identity",
                  "plastid_taxon", "plastid_identity", "novelty", "novelty_basis", "nuclear_tree",

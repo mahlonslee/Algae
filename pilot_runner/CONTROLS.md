@@ -47,7 +47,7 @@ The report finds, in each control's results, the best bin named as the expected 
 | Reference genome | CCAP 1055/1: 27.4 Mb | *N. gaditana* about 29 Mb; *N. oceanica* about 29 to 31 Mb, about 30 chromosomes | CC-503 v5 / CC-4532 v6: about 111 to 114 Mb, 64% GC | NC64A: 46.2 Mb, 67% GC |
 | QC tier | HQ (MQ warns) | HQ (MQ warns) | HQ (MQ warns) | HQ (MQ warns) |
 | Completeness, % | target 85, fail below 60 | target 90, fail below 70 | target 90, fail below 70 | target 90, fail below 70 |
-| Contamination (effective duplication), % | target 5, fail above 10 | target 5, fail above 10 | target 5, fail above 10 | target 5, fail above 10 |
+| Contamination (raw marker duplication, the tier's measure since 18 Dec 2026), % | target 5, fail above 10 | target 5, fail above 10 | target 5, fail above 10 | target 5, fail above 10 |
 | Nuclear size, Mb | target 22 to 32, fail outside 16 to 40 | target 24 to 36, fail outside 18 to 42 | target 95 to 125, fail outside 70 to 150 | target 38 to 52, fail outside 30 to 60 |
 | 18S name | *Phaeodactylum* | *Nannochloropsis* or *Microchloropsis*; stopping at Eustigmatophyceae also passes | *Chlamydomonas* | *Chlorella* |
 | 18S novelty call | known species (new species warns, deeper fails) | known species | known species | known species |
@@ -73,7 +73,7 @@ Checks on every control:
 | Mitochondrion recovered | in the bin plus what the organelle track paired with it, within ±25% | missing or the wrong size | |
 | Other novelty candidates in the sample | listed for a look (INFO), never a failure | | |
 
-The QC step has no rRNA finder, so euk_qc grades a bin that meets the HQ marker targets as MQ ("HQ markers, but no nuclear 18S/28S found"). When that is its only reason and placement found an 18S on a contig euk_qc kept as nuclear (in its `<bin>.nuclear.fa`; a partial 18S counts, as a partial barrnap hit does in euk_qc), the report grades it HQ and adds the reason "HQ: nuclear 18S found at placement". An 18S on a contig euk_qc removed does not count, and without `<bin>.nuclear.fa` the bin stays MQ. The QC tier check uses the report's tier; euk_qc's own tier is in the `qc_tier` column.
+euk_qc's HQ needs nuclear rRNA on a kept contig or linked to the bin, found by the `rrna` and `rrna_links` commands (`euk_qc scan-rrna` and `link-rrna`, or barrnap): an 18S or 28S by default (a 5.8S alone is not enough), or 18S, 28S and 5.8S with `hq_rrna_rule = "all"` (the GSC MIMAG checklist's eukaryote rule, held for decision). A bin that meets the HQ marker targets without it is MQ, with the reason "HQ markers, but no nuclear 18S/28S found in the bin …" (default rule) or "HQ markers, but nuclear rRNA missing: …" (with the missing types, rule "all"). When that is its only reason, an 18S would complete the rule, and placement found an 18S on a contig euk_qc kept as nuclear (in its `<bin>.nuclear.fa`; a partial 18S counts), the report grades it HQ and adds the reason "HQ: nuclear 18S found at placement". An 18S on a contig euk_qc removed does not count, and without `<bin>.nuclear.fa` the bin stays MQ. The QC tier check uses the report's tier; euk_qc's own tier is in the `qc_tier` column.
 
 A control is **FAIL** if any check fails, **WARN** if any warns, **PASS** otherwise, and **NOT_RUN** until its job finishes. The batch is FAIL if any control failed, otherwise PASS (with warnings, if any), counting only the controls that finished. A failed job is a failed control.
 

@@ -16,7 +16,7 @@ from pathlib import Path
 from . import __version__, refdb
 from .core import NUCLEAR_KEEP, evaluate_bin
 from .params import Params
-from .readers import (read_busco_table, read_depth_table, read_fasta, read_generic_markers,
+from .readers import (read_busco_table, read_depth_table, read_eukcc, read_fasta, read_generic_markers,
                       read_host_screen, read_id_list, read_rrna, read_tiara, write_fasta)
 from .taxonomy import Taxonomy
 from .votes import DEFAULT_COLUMNS, build_votes, read_diamond, read_organelle_subjects
@@ -41,6 +41,11 @@ SUMMARY_COLUMNS = [
     "relative_completeness", "relative_list", "relative_refs", "tier_basis",
     # ploidy check (added after the above): duplicated markers labelled possible ploidy (label only)
     "duplication_ploidy_like",
+    # field standards (added after the above): the duplication the tier used and its basis, the
+    # rRNA types an HQ-by-markers bin lacks and the rule, and scores reported for comparison
+    "duplication_tier", "tier_duplication_basis", "hq_markers", "missing_rrna", "hq_rrna_rule",
+    "reference_completeness", "reference_duplication", "reference_markers_total",
+    "eukcc_completeness", "eukcc_contamination", "eukcc_lineage",
 ]
 
 
@@ -104,6 +109,14 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--marker-subset", help="grade with only these marker ids (the hold-out half)")
     r.add_argument("--rrna", nargs="*", default=[],
                    help="barrnap GFF3, scan-rrna's rrna.tsv, or a contig<tab>type TSV")
+    r.add_argument("--reference-markers",
+                   help="a second marker table (same forms as --markers), normally eukaryota_odb12, scored "
+                        "after cleaning and reported beside the grade for comparison with other catalogues; "
+                        "it does not set the tier")
+    r.add_argument("--reference-markers-format", choices=["busco", "generic"], default="busco")
+    r.add_argument("--eukcc", nargs="*", default=[],
+                   help="EukCC 2 eukcc.tsv (and bad_quality.tsv), reported beside the grade; EukCC needs "
+                        "over ~16 GB RAM, and `eukcc folder --no_merge` to score bins as they are")
     r.add_argument("--rrna-links", nargs="*", default=[],
                    help="link-rrna's rrna_links.tsv: rRNA arrays outside the bins, tied to a bin "
                         "through the assembly graph")
@@ -266,6 +279,15 @@ def cmd_run(args) -> int:
             for b, rows in read_links(f).items():
                 rrna_links.setdefault(b, []).extend(rows)
     try:
+        eukcc = {}
+        for f in args.eukcc:            # eukcc.tsv first, so a bad_quality.tsv row does not replace it
+            for k, v in read_eukcc(f).items():
+                if k not in eukcc or not v["bad_quality"]:
+                    eukcc[k] = v
+    except (ValueError, OSError) as exc:
+        print(f"--eukcc: {exc}", file=sys.stderr)
+        return 2
+    try:
         host_screen = _merge(read_host_screen, args.host_screen)
     except (ValueError, OSError) as exc:
         print(f"--host-screen: {exc}", file=sys.stderr)
@@ -330,15 +352,25 @@ def cmd_run(args) -> int:
             else:
                 table = (read_busco_table(mpath) if args.markers_format == "busco"
                          else read_generic_markers(mpath, marker_list))
+        ref_table = None
+        if args.reference_markers:
+            rpath = find_marker_table(Path(args.reference_markers), name)
+            if rpath is None:
+                print(f"warning: no reference marker table found for bin {name}", file=sys.stderr)
+            else:
+                ref_table = (read_busco_table(rpath) if args.reference_markers_format == "busco"
+                             else read_generic_markers(rpath, marker_list))
+        if args.eukcc and name not in eukcc:
+            print(f"warning: no EukCC row for bin {name}", file=sys.stderr)
         result = evaluate_bin(name, contigs, tiara=tiara, votes=votes, depths=depths,
                               circular_ids=circular, markers=table, marker_subset=subset,
                               rrna=rrna, rrna_linked=rrna_links.get(name), host_screen=host_screen,
-                              params=params)
+                              params=params, reference_markers=ref_table, eukcc=eukcc.get(name))
         write_bin_outputs(out, result, not args.no_fasta)
         rows.append(result.summary)
         s = result.summary
         print(f"{name}\t{s['tier']}\t{s['alga_call']}\t"
-              f"C={s['markers'].get('completeness', 'NA')}\tD={s['markers'].get('duplication_effective', 'NA')}")
+              f"C={s['markers'].get('completeness', 'NA')}\tD={s['markers'].get('duplication_tier', 'NA')}")
 
     write_summary(out / "summary.tsv", rows)
     run_info = {"version": __version__, "params": params.to_dict(), "argv": sys.argv[1:]}
@@ -375,12 +407,21 @@ def write_summary(path: Path, rows) -> None:
         fh.write("\t".join(SUMMARY_COLUMNS) + "\n")
         for s in rows:
             m, mb = s["markers"], s["markers_before_cleaning"]
+            ref, ek = s.get("reference_markers") or {}, s.get("eukcc") or {}
             vals = {
                 **{k: s.get(k) for k in SUMMARY_COLUMNS},
                 **{k: m.get(k) for k in ("completeness", "duplication", "duplication_effective",
                                          "duplication_haplotig_like", "duplication_cross_taxon",
                                          "duplication_identical_copies", "duplication_ploidy_like",
-                                         "fragmented_pct", "strict_score", "markers_total")},
+                                         "duplication_tier", "fragmented_pct", "strict_score",
+                                         "markers_total")},
+                "missing_rrna": ",".join(s.get("missing_rrna", [])),
+                "reference_completeness": ref.get("completeness"),
+                "reference_duplication": ref.get("duplication"),
+                "reference_markers_total": ref.get("markers_total"),
+                "eukcc_completeness": ek.get("completeness"),
+                "eukcc_contamination": ek.get("contamination"),
+                "eukcc_lineage": ek.get("lineage"),
                 "completeness_before": mb.get("completeness"),
                 "duplication_before": mb.get("duplication"),
                 "chimera": s["chimera"]["status"],
