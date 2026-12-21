@@ -12,7 +12,7 @@ use crate::io::{par_fold, par_sort_by, FlatSeqs, Reads};
 use crate::kmer::{Kctx, Km, Okm};
 use crate::table::{
     bridge_poisson_phred_llr, emit_seq_superkmers, for_kmers, mix32, FTable, LocalMap, Shard,
-    TableMode, COUNT_MASK, FORCED, L2_BLOOM_BITS, L2_BLOOM_MASK, SK_BMASK, SK_BUCKS, SK_MAX_LEN,
+    quant10_decode, quant10_encode, TableMode, COUNT_MASK, COUNT_SAT, FORCED, L2_BLOOM_BITS, L2_BLOOM_MASK, SK_BMASK, SK_BUCKS, SK_MAX_LEN,
 };
 use crate::unitig::{build_unitigs, least_rotation, rc_less};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
@@ -1286,6 +1286,30 @@ fn add_mercy_to_graph<const N: usize>(
         }
     };
 
+    // Read occurrences of every dead-end k-mer, counted in the scan below. The flat route gates each bridge on its
+    // anchors' own table counts (`lookup_count`), not on the mean coverage of the unitig the anchor ends, so the
+    // gate needs the same per-k-mer numbers here to accept the same bridges.
+    let dead_cnt: Vec<Vec<AtomicU32>> = sh_dead.iter().map(|(tbl, _)| (0..tbl.len()).map(|_| AtomicU32::new(0)).collect()).collect();
+    let lookup_dead_slot = |key: &Km<N>| -> Option<(usize, usize)> {
+        let h = key.hash();
+        let s = (h as usize) & (NSH - 1);
+        let (ref tbl, mask) = sh_dead[s];
+        if tbl.is_empty() {
+            return None;
+        }
+        let mut slot = (h as usize) & mask;
+        loop {
+            let e = unsafe { tbl.get_unchecked(slot) };
+            if e.mask == 0 {
+                return None;
+            }
+            if e.key == *key {
+                return Some((s, slot));
+            }
+            slot = (slot + 1) & mask;
+        }
+    };
+
     // 2. Scan reads for candidate bridges
     type BridgeRec<const M: usize> = ((Km<M>, u8), (Km<M>, u8), Vec<u8>, u8);
     let thread_res: Vec<Vec<BridgeRec<N>>> = par_fold(
@@ -1315,7 +1339,7 @@ fn add_mercy_to_graph<const N: usize>(
                     }
                     let s = &rb[st..pos];
                     let slen = s.len();
-                    if slen < k + 2 {
+                    if slen < k {
                         continue;
                     }
                     cands.clear();
@@ -1333,11 +1357,14 @@ fn add_mercy_to_graph<const N: usize>(
                                     & 1
                             };
                             if hit != 0 {
+                                if let Some((ds, dslot)) = lookup_dead_slot(key) {
+                                    dead_cnt[ds][dslot].fetch_add(1, Relaxed);
+                                }
                                 cands.push((idx + 1 - k, x));
                             }
                         }
                     }
-                    if cands.len() < 2 || cands.last().unwrap().0 <= cands[0].0 + 1 {
+                    if slen < k + 2 || cands.len() < 2 || cands.last().unwrap().0 <= cands[0].0 + 1 {
                         continue;
                     }
                     true_out.clear();
@@ -1419,6 +1446,18 @@ fn add_mercy_to_graph<const N: usize>(
     }
     all_br.sort_unstable_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
 
+    // The count the flat table would report for an anchor: read occurrences capped at COUNT_SAT, passed through
+    // the table's 10-bit count code when that k uses it (TableMode::Wide(4)).
+    let quantized = matches!(TableMode::for_k::<N>(k, false), TableMode::Wide(4));
+    let anchor_cnt = |key: &Km<N>| -> f64 {
+        let raw = match lookup_dead_slot(key) {
+            Some((ds, dslot)) => dead_cnt[ds][dslot].load(Relaxed).min(COUNT_SAT as u32) as u16,
+            None => 0,
+        };
+        let v = if quantized { quant10_decode(quant10_encode(raw)) & COUNT_MASK } else { raw };
+        v as f64
+    };
+
     // 3. Group & LLR filter (identical to table.rs)
     let mut uniq_br: Vec<((Km<N>, u8), (Km<N>, u8), Vec<u8>, u32)> = Vec::new();
     let mut n_llr_gated = 0usize;
@@ -1462,8 +1501,8 @@ fn add_mercy_to_graph<const N: usize>(
             if max_len - min_len <= 2 {
                 let ext = std::mem::take(&mut all_br[best_ext_idx].2);
                 let pass = if llr_min > -1e8 {
-                    let ci = lookup_dead(&ea.0).map(|d| if ea.1 == 0 { d.cov0 } else { d.cov1 }).unwrap_or(1.0) as f64;
-                    let cj = lookup_dead(&eb.0).map(|d| if eb.1 == 0 { d.cov0 } else { d.cov1 }).unwrap_or(1.0) as f64;
+                    let ci = anchor_cnt(&ea.0);
+                    let cj = anchor_cnt(&eb.0);
                     let span_bp = k + ext.len();
                     bridge_poisson_phred_llr(total_cnt, ci, cj, span_bp, eff_rl, k, best_q_all) >= llr_min
                 } else {

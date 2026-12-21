@@ -16,7 +16,7 @@ pub const FORCED: u16 = 1 << 15;
 pub const JUNC: u16 = 1 << 14;
 pub const FLAGS: u16 = FORCED | JUNC;
 pub const COUNT_MASK: u16 = 0x3FFF;
-const COUNT_SAT: u16 = 0x3F00;
+pub(crate) const COUNT_SAT: u16 = 0x3F00;
 
 /// 10-bit exact+log2 quantized k-mer count for Wide(4) (`18 <= free < 24`, i.e. k=119 in [u64; 4]):
 ///   - `0`         : empty slot sentinel
