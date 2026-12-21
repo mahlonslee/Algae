@@ -31,10 +31,10 @@ python -m algae_markers check
 
 ## Building the references (once)
 
-**18S and plastid 16S from PR2.** Download `pr2_version_5.1.0_SSU_taxo_long.fasta.gz` (about 60 MB) from the PR2 releases on GitHub (github.com/pr2database/pr2database/releases). Then:
+**18S and plastid 16S from PR2.** Download `pr2_version_5.1.1_SSU_taxo_long.fasta.gz` (about 60 MB) from the PR2 releases on GitHub (github.com/pr2database/pr2database/releases). Then:
 
 ```
-python -m algae_markers build-ref --pr2 pr2_version_5.1.0_SSU_taxo_long.fasta.gz --out refs --threads 8
+python -m algae_markers build-ref --pr2 pr2_version_5.1.1_SSU_taxo_long.fasta.gz --out refs --threads 8
 ```
 
 This takes about 2.5 minutes, most of it the one-off backbone alignment, and gives 134,157 nuclear 18S references with a 235-class backbone, and 5,757 plastid 16S references with a 49-class backbone. It uses about 330 MB of disk.
@@ -93,7 +93,7 @@ Outputs:
 
 **Naming and novelty** (`place.py`). The lineage is the lowest common ancestor of all hits within 0.5% of the best identity. It is then cut back to the finest rank the best identity supports, so near-identical 18S across sister genera gives a family-level name, as it should. One exception: when the best identity is at least 99.5% and at least 90% of the tied hits agree down to a *named* genus (not a placeholder such as `Dinophyceae_XXX`), that majority lineage is used, because a few synonym or mislabelled references would otherwise cut a known alga back to its subdivision. `--tie-consensus 1.0` turns this off. On 376 held-out calibration species (1,120 leave-out tests) it named 19 more genera correctly and 2 wrongly, both sister genera whose 18S is identical (*Reticulofenestra* called *Gephyrocapsa*, *Microchloropsis* called *Nannochloropsis*). It never fired when the query's genus was absent from the references. Without the 99.5% gate it made 14 wrong names. Only hits covering at least 70% of the query count, which keeps short V4 clones from producing inflated identities.
 
-**Novelty thresholds (calibrated).** The novelty call comes from the percent identity to the closest reference. The 18S and plastid 16S cut-offs were measured against PR2 5.1.0 by leave-one-taxon-out tests: 1,174 algal species for 18S and 487 for plastid 16S. Each species was searched with its own record, species, genus, family, order and class hidden in turn. `calibration/README.md` has the method and every result. The marker-wide values are:
+**Novelty thresholds (calibrated).** The novelty call comes from the percent identity to the closest reference. The 18S and plastid 16S cut-offs were measured against PR2 5.1.1 by leave-one-taxon-out tests: 1,174 algal species for 18S and 487 for plastid 16S. Each species was searched with its own record, species, genus, family, order and class hidden in turn. `calibration/README.md` has the method and every result. The marker-wide values are:
 
 | Marker | species | genus | family | order | class |
 |---|---|---|---|---|---|

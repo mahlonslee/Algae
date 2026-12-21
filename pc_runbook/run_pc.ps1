@@ -581,10 +581,10 @@ Add-Step 'qc-db' 'prep' 'Build the QC protein database: DIAMOND .dmnd, taxdump, 
     }
 }
 
-Add-Step 'pr2-refs' 'prep' 'Download PR2 5.1.0 and build the 18S and plastid 16S references (a few minutes)' {
+Add-Step 'pr2-refs' 'prep' 'Download PR2 5.1.1 and build the 18S and plastid 16S references (a few minutes)' {
     $log = Join-Path $LOGS 'pr2-refs.log'
-    $pr2 = Join-Path $DB 'pr2\pr2_version_5.1.0_SSU_taxo_long.fasta.gz'
-    Download 'https://github.com/pr2database/pr2database/releases/download/v5.1.0.0/pr2_version_5.1.0_SSU_taxo_long.fasta.gz' $pr2 $log
+    $pr2 = Join-Path $DB 'pr2\pr2_version_5.1.1_SSU_taxo_long.fasta.gz'
+    Download 'https://github.com/pr2database/pr2database/releases/download/v5.1.1/pr2_version_5.1.1_SSU_taxo_long.fasta.gz' $pr2 $log
     Set-AlgaeEnv (Join-Path $AL 'marker_placement\src')
     With-LowPriority {
         Must -Exe $PY -ArgList @('-m', 'algae_markers', '--tool-dir', $BIOBIN, 'build-ref', '--pr2', $pr2, '--out', $REFS, '--threads', "$PrepThreads") -Log $log -What 'algae_markers build-ref'
