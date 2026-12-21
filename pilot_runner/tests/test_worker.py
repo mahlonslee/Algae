@@ -253,3 +253,35 @@ def test_worker_arguments(tmp):
         Runner(cfg, select_jobs(jobs, cfg, only=[A, B]), all_jobs=jobs, worker=True)
     with pytest.raises(ValueError):
         Runner(cfg, select_jobs(jobs, cfg, only=[A]), all_jobs=jobs, until="fetch")
+
+
+def test_download_only_worker_puts_off_a_download_that_does_not_fit(tmp, monkeypatch):
+    """It neither waits for hours nor fails the job: the supervisor tries again later."""
+    cfg = make(tmp, run__disk_wait_hours=1.0)
+    monkeypatch.setattr(stages, "free_gb", lambda path: 0.0)
+    t0 = time.monotonic()
+    assert worker(cfg, A, until="fetch").run() == 0
+    assert time.monotonic() - t0 < 30
+    st = state(cfg, A)
+    assert st["status"] == "pending" and st["stages"]["fetch"]["status"] == "pending"
+
+
+def test_reclaim_writes_its_note_under_the_jobs_lock(tmp, monkeypatch):
+    cfg = make(tmp)
+    store = StateStore(cfg.state_dir)
+    store.update(B, lambda st: st.update(status="failed", error="bin: test"))
+    (cfg.work / B / "assemble").mkdir(parents=True)
+    w = worker(cfg, A)
+    held = []
+    real = w.store.note
+
+    def note(job, text):
+        probe = RunnerLock(worker_lock_path(cfg, job))
+        got = probe.acquire()
+        if got:
+            probe.release()
+        held.append(not got)
+        return real(job, text)
+    monkeypatch.setattr(w.store, "note", note)
+    assert w.reclaim_scratch() is True
+    assert held == [True]                   # a retry of B cannot start between the delete and the note

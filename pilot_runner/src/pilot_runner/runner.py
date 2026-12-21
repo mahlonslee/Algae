@@ -72,15 +72,33 @@ def _acquire_patiently(lock: RunnerLock, seconds: float = 1.0) -> bool:
         time.sleep(0.05)
 
 
-def acquire_batch_lock(cfg: Config) -> tuple[RunnerLock | None, str]:
+def adopt_marker(cfg: Config) -> Path:
+    """Present while `supervisor adopt` is moving another runner's jobs into this data folder."""
+    return cfg.data / "supervisor" / "adopt.incomplete"
+
+
+def acquire_batch_lock(cfg: Config, for_adopt: bool = False) -> tuple[RunnerLock | None, str]:
     """The lock of the plain runner and of every command that needs the runner stopped.
 
-    Returns (lock, "") or (None, why). It is refused while another holder has it, and while
-    any worker is on a job: a plain runner tidies every job's folders, a worker's included.
+    Returns (lock, "") or (None, why). It is refused while another holder has it, while any
+    worker is on a job (a plain runner tidies every job's folders, a worker's included), while
+    a supervisor runs (between two workers it holds no job lock, and would go on starting
+    workers), and after an interrupted `supervisor adopt`. for_adopt: the caller is adopt
+    itself, which holds the supervisor's lock.
     """
     lock = RunnerLock(cfg.data / "runner.lock")
     if not lock.acquire():
         return None, "another pilot runner is already working on this data folder"
+    if not for_adopt:
+        sup = RunnerLock(cfg.data / "supervisor.lock")
+        if not sup.acquire():
+            lock.release()
+            return None, "a supervisor is running on this data folder; stop it first (supervisor stop)"
+        sup.release()
+        if adopt_marker(cfg).exists():
+            lock.release()
+            return None, (f"a 'supervisor adopt' into this data folder was interrupted ({adopt_marker(cfg)}); "
+                          "run the same adopt command again to finish it")
     busy = active_workers(cfg)
     if busy:
         lock.release()
@@ -329,12 +347,14 @@ class Runner:
                     continue
             try:
                 remove_tree(d)
+                # still under the job's lock: a retry starting now must not have its first state
+                # write overwritten by this note
+                self.store.note(j.name, "scratch removed to make room; a retry will start from the reads")
             except OSError:
                 continue
             finally:
                 if guard is not None:
                     guard.release()
-            self.store.note(j.name, "scratch removed to make room; a retry will start from the reads")
             log.info("%s: removed the failed job's scratch to make room", j.name)
             return True
         return False
@@ -385,7 +405,7 @@ class Runner:
                                 st["stages"]["fetch"]["status"] == "done" or \
                                 st["stages"]["assemble"]["status"] == "done":
                             break
-                        ahead_of_other = self.current_main != job.name
+                        ahead_of_other = self.current_main != job.name or self.until == "fetch"
                         if self._waiting_reads() < ahead and \
                                 (not ahead_of_other or self._room_to_fetch_ahead(job)):
                             self.claims[job.name] = "fetcher"
@@ -605,7 +625,9 @@ class Runner:
                         with self.cond:
                             self.claims.pop(job.name, None)
                         return
-                    ok = self.run_stage(job, "fetch")
+                    # A download-only worker never waits hours for room or fails the job for it:
+                    # it puts the download off, and the supervisor tries again later.
+                    ok = self.run_stage(job, "fetch", ahead_of_other_job=self.until == "fetch")
                     with self.cond:
                         self.claims.pop(job.name, None)
                         self.cond.notify_all()

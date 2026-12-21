@@ -55,7 +55,8 @@ class Watched(Supervisor):
 
 def make(cfg, cls=Watched, only=None, **kw):
     jobs = build_jobs(cfg)
-    kw = {"lanes": 2, "fetch_slots": 1, "fetch_ahead": 2, "poll_s": 0.05, "cooldown_s": 0.2, **kw}
+    kw = {"lanes": 2, "fetch_slots": 1, "fetch_ahead": 2, "poll_s": 0.05, "cooldown_s": 0.2,
+          "start_grace_s": 0, **kw}
     return cls(cfg, select_jobs(jobs, cfg, only=only), jobs, **kw)
 
 
@@ -422,3 +423,127 @@ def test_a_look_that_fails_does_not_end_the_supervisor(tmp, monkeypatch):
     monkeypatch.setattr(s, "tick", tick)
     assert s.run() == 0
     all_done_once(cfg, NAMES[:2], tmp)
+
+
+# --------------------------------------------------------------------------- from the independent review
+
+def test_plain_runner_and_reset_refuse_while_a_supervisor_runs(tmp):
+    """Between two workers a supervisor holds no job lock; its own lock must keep the others out."""
+    cfg, _ = setup(tmp, n=1)
+    cfg.data.mkdir(parents=True)
+    held = RunnerLock(cfg.data / "supervisor.lock")
+    assert held.acquire()
+    try:
+        jobs = build_jobs(cfg)
+        assert Runner(cfg, jobs, all_jobs=jobs).run() == 3
+        env = dict(os.environ, PYTHONPATH=SRC)
+        out = subprocess.run([sys.executable, "-m", "pilot_runner", "reset", "--config", str(tmp / "pilot.toml"),
+                              NAMES[0]], env=env, capture_output=True, text=True)
+        assert out.returncode == 3 and "supervisor" in out.stderr
+    finally:
+        held.release()
+    assert count(tmp, "prefetch") == 0
+
+
+def test_a_refused_worker_is_not_a_strike_and_keeps_its_retry(tmp):
+    cfg, _ = setup(tmp, n=2)
+    s = make(cfg, cls=Supervisor)
+    s.dir.mkdir(parents=True, exist_ok=True)
+    StateStore(cfg.state_dir).update(NAMES[0], lambda st: st.update(status="failed", error="bin: x"))
+    s.memo["workers"][NAMES[0]] = {"role": "lane", "pid": 1, "started": "", "retry": True}
+    s._ended(NAMES[0], "lane", 3)                   # exit code 3: a lock was held, it never began
+    assert NAMES[0] in s.retry
+    s.memo["workers"][NAMES[1]] = {"role": "lane", "pid": 1, "started": "", "retry": False}
+    s._ended(NAMES[1], "lane", 3)
+    assert s.memo["crashes"] == {} and s.memo["held"] == {} and s.memo["streak"] == ["", 0]
+    assert NAMES[1] in s.not_before                 # tried again later, not at once
+
+
+def test_jobs_sharing_a_run_never_work_at_the_same_time(tmp):
+    cfg, _ = setup(tmp, n=3, sleep="prefetch:0.5",
+                   coassembly=[{"name": "pond", "runs": [NAMES[2], NAMES[1]]}])
+    s = make(cfg, lanes=1, fetch_slots=2, fetch_ahead=3)
+    assert s.run() == 0
+    assert state(cfg, "co_pond")["status"] == "done"
+    for look in s.looks:
+        if "co_pond" in look:
+            assert NAMES[1] not in look and NAMES[2] not in look, look
+    assert any("fetch" in look.values() for look in s.looks)
+
+
+def test_worker_started_moments_before_a_restart_still_counts(tmp):
+    cfg, _ = setup(tmp, n=2)
+    s = make(cfg, cls=Supervisor, lanes=1, fetch_slots=0, start_grace_s=30)
+    s.dir.mkdir(parents=True, exist_ok=True)
+    from pilot_runner.state import now
+    s.memo["workers"][NAMES[0]] = {"role": "lane", "pid": 1, "started": now()}    # no lock yet, not our child
+    assert s.tick()
+    assert s.children == {}                         # the lane is taken: nothing else is started
+    s.memo["workers"][NAMES[0]]["started"] = "2026-01-01T00:00:00+00:00"          # long ago: it is gone
+    assert s.tick()
+    assert list(s.children) == [NAMES[0]]
+    s.children[NAMES[0]].wait(timeout=60)
+
+
+def test_resman_check_wants_the_wrapper_itself(tmp):
+    from pilot_runner.supervisor import goes_through_resman
+    cfg, raw = setup(tmp, n=1)
+    assert not goes_through_resman(cfg)
+    raw["commands"]["assemble"] = ["{python}", "tool.py", "--out", "D:/resman/out", "--pairs", "{pairs}"]
+    write_toml(tmp / "pilot.toml", raw)
+    assert not goes_through_resman(load_config(tmp / "pilot.toml"))       # the word in a path is not enough
+    raw["commands"]["assemble"] = ["python", "C:\\x\\resman.py", "run", "--ram", "46", "--", "bm-graph"]
+    write_toml(tmp / "pilot.toml", raw)
+    assert goes_through_resman(load_config(tmp / "pilot.toml"))
+    raw["commands"]["assemble_single"] = ["bm-graph", "--single", "{singles}"]
+    write_toml(tmp / "pilot.toml", raw)
+    assert not goes_through_resman(load_config(tmp / "pilot.toml"))       # every assembly path counts
+
+
+def test_stop_now_ends_only_a_process_it_can_identify(tmp):
+    from pilot_runner.supervisor import is_worker_process
+    assert not is_worker_process(os.getpid(), NAMES[0])         # this test process is not a worker
+    assert not is_worker_process(2 ** 22 + 12345, NAMES[0])     # no such process
+
+
+def test_adopt_refuses_a_source_with_a_worker_and_blocks_until_finished(tmp):
+    (tmp / "lane2").mkdir()
+    cfg, _ = setup(tmp, n=2)
+    lane, _ = setup(tmp / "lane2", n=2)
+    jobs = build_jobs(lane)
+    assert Runner(lane, select_jobs(jobs, lane, only=[NAMES[0]]), all_jobs=jobs).run() == 0
+    from pilot_runner.runner import adopt_marker, worker_lock_path
+    busy = RunnerLock(worker_lock_path(lane, NAMES[1]))          # a worker still on the source folder
+    assert busy.acquire()
+    try:
+        p = cli(tmp, "adopt", "--from", str(lane.data))
+        out, _ = p.communicate(timeout=60)
+        assert p.returncode == 3, out
+    finally:
+        busy.release()
+    assert (lane.results_dir / NAMES[0]).is_dir()                # nothing was moved
+    adopt_marker(cfg).parent.mkdir(parents=True, exist_ok=True)
+    adopt_marker(cfg).write_text("x")                            # as if an adopt had been cut off
+    assert make(cfg).run() == 3                                  # nothing starts on a half-moved folder
+    jobs = build_jobs(cfg)
+    assert Runner(cfg, jobs, all_jobs=jobs).run() == 3
+    assert count(tmp, "prefetch") == 0
+    p = cli(tmp, "adopt", "--from", str(lane.data))              # running it again finishes it
+    out, _ = p.communicate(timeout=60)
+    assert p.returncode == 0, out
+    assert not adopt_marker(cfg).exists()
+    assert state(cfg, NAMES[0])["status"] == "done"
+    assert make(cfg).run() == 0
+
+
+def test_adopt_refuses_scratch_already_here(tmp):
+    (tmp / "lane2").mkdir()
+    cfg, _ = setup(tmp, n=1)
+    lane, _ = setup(tmp / "lane2", n=1)
+    jobs = build_jobs(lane)
+    assert Runner(lane, jobs, all_jobs=jobs, worker=True, until="fetch").run() == 0
+    (cfg.work / NAMES[0] / "fetch").mkdir(parents=True)          # other reads under the same name
+    p = cli(tmp, "adopt", "--from", str(lane.data))
+    out, _ = p.communicate(timeout=60)
+    assert p.returncode == 1 and "NOT moved" in out, out
+    assert (lane.state_dir / f"{NAMES[0]}.json").is_file()

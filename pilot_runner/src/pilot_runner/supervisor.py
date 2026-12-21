@@ -26,6 +26,7 @@ at one step that stops the batch.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import logging
 import os
@@ -39,7 +40,7 @@ from pathlib import Path
 from .config import Config, ConfigError, load_config
 from .jobs import Job, build_jobs, select_jobs
 from .report import write_summary
-from .runner import acquire_batch_lock, active_workers
+from .runner import acquire_batch_lock, active_workers, adopt_marker
 from .stages import fetch_estimate_gb
 from .state import STAGES, TERMINAL, StateStore, now
 from .system import RunnerLock, atomic_write_json, free_gb
@@ -54,7 +55,7 @@ class Supervisor:
     def __init__(self, cfg: Config, jobs: list[Job], all_jobs: list[Job] | None = None, *,
                  lanes: int = 2, fetch_slots: int = 1, fetch_ahead: int | None = None,
                  retry_failed: bool = False, poll_s: float = 5.0, cooldown_s: float = 60.0,
-                 max_crashes: int = 2):
+                 max_crashes: int = 2, start_grace_s: float = 15.0):
         if lanes < 1 or fetch_slots < 0:
             raise ValueError("lanes must be 1 or more and fetch_slots 0 or more")
         if cfg.source is None:
@@ -68,6 +69,9 @@ class Supervisor:
         self.poll_s = poll_s
         self.cooldown_s = cooldown_s            # wait before starting a job again that made no progress
         self.max_crashes = max_crashes          # a job whose worker died this often is held back
+        # A worker the last supervisor started moments before it died may not hold its lock yet:
+        # for this long after its start it still counts as running.
+        self.start_grace_s = start_grace_s
         self.store = StateStore(cfg.state_dir)
         self.dir = cfg.data / "supervisor"
         self.children: dict[str, subprocess.Popen] = {}      # workers this process started
@@ -106,6 +110,8 @@ class Supervisor:
             return False
         if st["status"] == "failed":
             return job.name in self.retry
+        if st["status"] == "skipped":       # the worker reopens it itself, as the plain runner does
+            return st.get("error", "").startswith("single-end") and self.cfg.has_command("assemble_single")
         return st["status"] not in TERMINAL
 
     # ------------------------------------------------------------------ starting a worker
@@ -115,7 +121,8 @@ class Supervisor:
                "--only", job.name]
         if role == "fetch":
             cmd += ["--until", "fetch"]
-        if job.name in self.retry:
+        retry = job.name in self.retry
+        if retry:
             cmd.append("--retry-failed")
             self.retry.discard(job.name)
         env = dict(os.environ)
@@ -137,7 +144,7 @@ class Supervisor:
                 p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                      start_new_session=True)
         self.children[job.name] = p
-        self.memo["workers"][job.name] = {"role": role, "pid": p.pid, "started": now()}
+        self.memo["workers"][job.name] = {"role": role, "pid": p.pid, "started": now(), "retry": retry}
         self._save_memo()
         log.info("%s: %s worker started (pid %d)", job.name, "download" if role == "fetch" else "lane", p.pid)
 
@@ -147,9 +154,9 @@ class Supervisor:
         watched: this supervisor saw it running. A worker that was gone before this supervisor
         started ended with the last one, in a restart or a power cut, and that is not held
         against the job."""
-        self.memo["workers"].pop(name, None)
+        st = self.store.load(name)          # first: if the file is busy, this look is simply repeated
+        was = self.memo["workers"].pop(name, None) or {}
         self.seen.discard(name)
-        st = self.store.load(name)
         fetched = st["stages"]["fetch"]["status"] == "done" or st["stages"]["assemble"]["status"] == "done"
         progressed = st["status"] in TERMINAL or (role == "fetch" and fetched)
         if st["status"] in TERMINAL:
@@ -157,7 +164,10 @@ class Supervisor:
         if role == "lane" and st["status"] == "done":
             self.memo["streak"] = ["", 0]
             log.info("%s: done", name)
-        elif role == "lane" and st["status"] == "failed":
+        elif st["status"] == "failed" and returncode == 3 and was.get("retry"):
+            self.retry.add(name)        # refused before it began (a lock was held): the retry still stands
+            self.not_before[name] = time.monotonic() + self.cooldown_s
+        elif st["status"] == "failed":
             step = next((s for s in STAGES if st["stages"][s]["status"] == "failed"), "?")
             n = self.memo["streak"][1] + 1 if self.memo["streak"][0] == step else 1
             self.memo["streak"] = [step, n]
@@ -174,9 +184,9 @@ class Supervisor:
             cut_off = any(st["stages"][s]["status"] == "running" for s in STAGES)
             if not watched:
                 pass                # start it again at once: its step is simply redone
-            elif returncode in (0, 130) or (returncode is None and not cut_off):
-                # ended on its own without finishing (for example a download put off for lack of
-                # room): try again, but not at once
+            elif returncode in (0, 3, 130) or (returncode is None and not cut_off):
+                # ended on its own without finishing (a download put off for lack of room, or a
+                # lock held by something else, exit code 3): try again, but not at once
                 self.not_before[name] = time.monotonic() + self.cooldown_s
             else:
                 n = self.memo["crashes"].get(name, 0) + 1
@@ -206,17 +216,26 @@ class Supervisor:
         if self.cfg.stop_file.exists() and not self.stopping:
             log.info("found %s: no new jobs; workers stop after their current step", self.cfg.stop_file)
             self.stopping = True
-        for name, p in list(self.children.items()):
-            rc = p.poll()
-            if rc is not None:
-                del self.children[name]
-                self._ended(name, self.memo["workers"].get(name, {}).get("role", "lane"), rc)
+        ended = [(name, p.returncode) for name, p in self.children.items() if p.poll() is not None]
+        # in the order the jobs ended, not the order they were started: the run of failures at
+        # one step depends on it when both lanes end between two looks
+        ended.sort(key=lambda e: self.store.load(e[0]).get("updated", ""))
+        for name, rc in ended:
+            self._ended(name, self.memo["workers"].get(name, {}).get("role", "lane"), rc)
+            del self.children[name]         # only now: a look that fails above is repeated whole
         locked = set(active_workers(self.cfg))
+        starting = set()
         for name in [n for n in self.memo["workers"] if n not in self.children and n not in locked]:
             # an earlier supervisor's worker
+            if name not in self.seen and self._age_s(self.memo["workers"][name]) < self.start_grace_s:
+                starting.add(name)          # started moments ago: it may not have its lock yet
+                continue
             self._ended(name, self.memo["workers"][name].get("role", "lane"), None, watched=name in self.seen)
         self.seen |= locked - set(self.children)
-        busy = locked | set(self.children)
+        busy = locked | set(self.children) | starting
+        if self.cfg.stop_file.exists() and not self.stopping:      # again: STOP may have come with an exit
+            log.info("found %s: no new jobs; workers stop after their current step", self.cfg.stop_file)
+            self.stopping = True
         roles = {n: self.memo["workers"].get(n, {}).get("role", "lane") for n in busy}
 
         states = {j.name: self.store.load(j.name) for j in self.jobs}
@@ -226,6 +245,15 @@ class Supervisor:
         started: list[tuple[str, str]] = []
         if not self.stopping and not self.memo["breaker"]:
             by_name = {j.name: j for j in self.all_jobs}
+            # Two jobs that share a run (a co-assembly and one of its samples) never download at
+            # the same time: both would fill, and could delete, the same file in the .sra cache.
+            in_use = {r.acc for n in busy if n in by_name for r in by_name[n].runs}
+            waiting = [j for j in waiting if not in_use & {r.acc for r in j.runs}]
+
+            def take(job):
+                waiting.remove(job)
+                in_use.update(r.acc for r in job.runs)
+                waiting[:] = [j for j in waiting if not in_use & {r.acc for r in j.runs}]
             lane_jobs = [by_name[n] for n, r in roles.items() if r == "lane" and n in by_name]
             n_lane = sum(1 for r in roles.values() if r == "lane")
             alone = any(j.is_coassembly for j in lane_jobs)
@@ -239,7 +267,7 @@ class Supervisor:
                             break
                     else:
                         alone = True
-                waiting.remove(job)
+                take(job)
                 started.append((job.name, "lane"))
                 self._spawn(job, "lane")
                 n_lane += 1
@@ -251,7 +279,7 @@ class Supervisor:
                     break
                 if not self._room_to_fetch(job):
                     break       # in list order: a later, smaller job must not use up the room
-                waiting.remove(job)
+                take(job)
                 started.append((job.name, "fetch"))
                 self._spawn(job, "fetch")
                 n_fetch += 1
@@ -261,6 +289,14 @@ class Supervisor:
         if self.stopping or self.memo["breaker"]:
             return False
         return bool(waiting) or cooling
+
+    @staticmethod
+    def _age_s(worker: dict) -> float:
+        try:
+            started = datetime.datetime.fromisoformat(worker.get("started", ""))
+            return (datetime.datetime.now(started.tzinfo) - started).total_seconds()
+        except (TypeError, ValueError):
+            return float("inf")
 
     def _room_to_fetch(self, job: Job) -> bool:
         r = self.cfg.run
@@ -285,9 +321,9 @@ class Supervisor:
                   "stopping": self.stopping, "breaker": self.memo["breaker"], "counts": counts,
                   "running": running, "held": self.memo["held"]}
         if status != self._last_status:
-            self._last_status = status
             try:
                 atomic_write_json(self.dir / "status.json", dict(status, updated=now(), pid=os.getpid()))
+                self._last_status = status
             except OSError as exc:      # e.g. open in another program; it is rewritten at the next change
                 log.debug("could not write status.json (%s)", exc)
 
@@ -308,8 +344,10 @@ class Supervisor:
             return 3
         plain.release()
         try:
-            if cfg.stop_file.exists():
-                cfg.stop_file.unlink()      # a STOP from the previous session must not stop this one
+            if adopt_marker(cfg).exists():
+                log.error("a 'supervisor adopt' into %s was interrupted; run the same adopt command again "
+                          "to finish it", cfg.data)
+                return 3
             self._load_memo()
             if self.retry_failed:           # --retry-failed is also the way out of a hold and a stop
                 self.memo.update(held={}, crashes={}, streak=["", 0], breaker="")
@@ -317,6 +355,8 @@ class Supervisor:
                 log.error("%s when the supervisor last ran. Fix the cause, then run with --retry-failed.",
                           self.memo["breaker"])
                 return 4
+            if cfg.stop_file.exists():      # only once it is certain this run goes ahead
+                cfg.stop_file.unlink()      # a STOP from the previous session must not stop this one
             found = active_workers(cfg)
             if found:
                 log.info("found %d worker(s) already running: %s", len(found), ", ".join(found))
@@ -354,14 +394,34 @@ class Supervisor:
 
 # --------------------------------------------------------------------------- commands
 
-def _kill_tree(pid: int) -> None:
+def is_worker_process(pid: int, job_name: str) -> bool:
+    """True only if process `pid` is a pilot_runner worker for this job, going by its command line.
+
+    A pid from supervisor.json can be stale, and Windows hands pids out again, so nothing is
+    ended on the number alone. Anything that cannot be read counts as "no".
+    """
+    try:
+        if IS_WINDOWS:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
+                               capture_output=True, text=True, timeout=60)
+            line = r.stdout
+        else:
+            line = Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    words = line.split()
+    return "pilot_runner" in line and "--worker" in words and job_name in line
+
+
+def _kill_tree(pid: int) -> bool:
     if IS_WINDOWS:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
-    else:
-        try:
-            os.killpg(pid, signal.SIGTERM)      # the worker leads its own session
-        except (ProcessLookupError, PermissionError):
-            pass
+        return subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True).returncode == 0
+    try:
+        os.killpg(pid, signal.SIGTERM)      # the worker leads its own session
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
 
 
 def cmd_stop(cfg: Config, a) -> int:
@@ -374,10 +434,26 @@ def cmd_stop(cfg: Config, a) -> int:
             memo = json.loads((cfg.data / "supervisor" / "supervisor.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             memo = {}
-        for name, w in (memo.get("workers") or {}).items():
-            if name in busy and w.get("pid"):       # only a pid whose job lock is really held
-                _kill_tree(int(w["pid"]))
-                print(f"{name}: worker {w['pid']} ended; its current step is redone next time")
+        workers = memo.get("workers") or {}
+        left = 0
+        for name in sorted(busy):
+            pid = (workers.get(name) or {}).get("pid")
+            if not pid or not is_worker_process(int(pid), name):
+                print(f"{name}: NOT ended: its worker's process could not be identified for certain; "
+                      "it stops after its current step")
+                left += 1
+            elif _kill_tree(int(pid)):
+                print(f"{name}: worker {pid} told to end; its current step is redone next time")
+            else:
+                print(f"{name}: worker {pid} could NOT be ended; it stops after its current step")
+                left += 1
+        end = time.monotonic() + 30
+        while time.monotonic() < end and len(active_workers(cfg)) > left:
+            time.sleep(0.5)
+        still = active_workers(cfg)
+        if still:
+            print(f"still running: {', '.join(still)}")
+            return 1
     return 0
 
 
@@ -438,15 +514,24 @@ def cmd_adopt(cfg: Config, a) -> int:
     if not sup.acquire():
         print("a supervisor is running on this data folder; stop it first", file=sys.stderr)
         return 3
-    here, why = acquire_batch_lock(cfg)
+    here, why = acquire_batch_lock(cfg, for_adopt=True)
     there = RunnerLock(src / "runner.lock")
+    there_sup = RunnerLock(src / "supervisor.lock")
     try:
         if here is None:
             print(f"this data folder is in use ({why}); stop it first", file=sys.stderr)
             return 3
-        if not there.acquire():
-            print(f"a runner is still working on {src}; stop it first (STOP file)", file=sys.stderr)
+        src_busy = [p.name[:-len(".lock")] for p in sorted((src / "locks").glob("*.lock"))
+                    if not _free(p)] if (src / "locks").is_dir() else []
+        if not there.acquire() or not there_sup.acquire() or src_busy:
+            print(f"a runner, supervisor or worker is still working on {src}"
+                  + (f" ({', '.join(src_busy[:5])})" if src_busy else "") + "; stop it first (STOP file)",
+                  file=sys.stderr)
             return 3
+        # From here until the end the two folders are in between: nothing may start on this one.
+        resuming = adopt_marker(cfg).exists()       # an earlier adopt was cut off part-way
+        adopt_marker(cfg).parent.mkdir(parents=True, exist_ok=True)
+        adopt_marker(cfg).write_text(f"{src}\n", encoding="utf-8")
         store = StateStore(cfg.state_dir)
         known = {j.name for j in build_jobs(cfg)}
         moved = refused = 0
@@ -461,6 +546,9 @@ def cmd_adopt(cfg: Config, a) -> int:
                 continue
             # never over anything: a job with work on both sides is for a person to sort out
             clash = [str(dst) for s, dst in pairs if s.exists() and dst.exists()]
+            if (cfg.work / name).exists() and str(cfg.work / name) not in clash and not resuming:
+                # scratch already here under this name: old reads must never meet the adopted state
+                clash.append(str(cfg.work / name))
             if store.path(name).exists():
                 mine = store.load(name)
                 if mine["status"] != "pending" or any(mine["stages"][s]["status"] != "pending" for s in STAGES):
@@ -473,18 +561,38 @@ def cmd_adopt(cfg: Config, a) -> int:
                 if s.exists():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(s), str(dst))
-            os.replace(state_file, store.path(name))    # last: until then the job still counts as the source's
+            # last: until then the job still counts as the source's. shutil.move, because the two
+            # data folders may be on different drives.
+            shutil.move(str(state_file), str(store.path(name)))
             store.recover(name)
             store.note(name, f"adopted from {src}")
             moved += 1
         write_summary(cfg, build_jobs(cfg), store, refresh_report=False)
+        adopt_marker(cfg).unlink(missing_ok=True)       # every job is whole on one side or the other
         print(f"{moved} job(s) moved here, {refused} left in {src}")
         return 1 if refused else 0
     finally:
         there.release()
+        there_sup.release()
         if here is not None:
             here.release()
         sup.release()
+
+
+def _free(lock_path: Path) -> bool:
+    probe = RunnerLock(lock_path)
+    if probe.acquire():
+        probe.release()
+        return True
+    return False
+
+
+def goes_through_resman(cfg: Config) -> bool:
+    """Every assembly command starts the resman wrapper: one of its first arguments is the
+    program resman.py (or resman, resman.exe) itself, not merely a path with that word in it."""
+    names = ["assemble"] + (["assemble_single"] if cfg.has_command("assemble_single") else [])
+    return all(any(Path(str(x).replace("\\", "/")).name.lower() in ("resman.py", "resman", "resman.exe")
+                   for x in cfg.raw["commands"][n][:4]) for n in names)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -532,8 +640,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_status(cfg, a)
         if a.cmd == "adopt":
             return cmd_adopt(cfg, a)
-        if a.lanes > 1 and not a.unmanaged and \
-                not any("resman" in str(x).lower() for x in cfg.raw["commands"]["assemble"]):
+        if a.lanes > 1 and not a.unmanaged and not goes_through_resman(cfg):
             print("more than one lane needs the assembly to go through resman ([commands] assemble starts "
                   "with the resman wrapper), so two assemblies never take more memory than the PC has. "
                   "Use --lanes 1, or --unmanaged if something else guards the memory.", file=sys.stderr)
