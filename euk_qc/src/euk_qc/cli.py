@@ -247,6 +247,29 @@ def _merge(readers, files):
     return out
 
 
+def _merge_rrna(files) -> dict[str, set[str]]:
+    """contig -> rRNA types over all files: a contig named in two of them keeps both's types."""
+    out: dict[str, set[str]] = {}
+    for f in files:
+        for contig, types in read_rrna(f).items():
+            out.setdefault(contig, set()).update(types)
+    return out
+
+
+def _merge_host_screens(files, params: Params) -> dict:
+    """One hit per contig over all screens (one per host genome, say), ranked as host_filter ranks
+    several sketches: a hit that meets both host thresholds first, then containment, then k-mers."""
+    def rank(h):
+        return (h.hits >= params.host_kmer_min_hits and h.containment >= params.host_kmer_min_containment,
+                h.containment, h.hits)
+    out: dict = {}
+    for f in files:
+        for contig, hit in read_host_screen(f).items():
+            if contig not in out or rank(hit) > rank(out[contig]):
+                out[contig] = hit
+    return out
+
+
 def cmd_run(args) -> int:
     params = Params.from_json(args.config) if args.config else Params()
     if args.host_clades is not None:
@@ -271,7 +294,7 @@ def cmd_run(args) -> int:
     depths = _merge(read_depth_table, args.depth)
     # a folder stands for the table scan-rrna / link-rrna wrote in it (the runner passes {out})
     rrna_files = [Path(f) / "rrna.tsv" if Path(f).is_dir() else f for f in args.rrna]
-    rrna = _merge(read_rrna, rrna_files)
+    rrna = _merge_rrna(rrna_files)
     rrna_links: dict = {}
     if args.rrna_links:
         from .link import read_links
@@ -288,7 +311,7 @@ def cmd_run(args) -> int:
         print(f"--eukcc: {exc}", file=sys.stderr)
         return 2
     try:
-        host_screen = _merge(read_host_screen, args.host_screen)
+        host_screen = _merge_host_screens(args.host_screen, params)
     except (ValueError, OSError) as exc:
         print(f"--host-screen: {exc}", file=sys.stderr)
         return 2
@@ -475,7 +498,7 @@ def cmd_organelles(args) -> int:
     tiara = _merge(read_tiara, args.tiara)
     depths = _merge(read_depth_table, args.depth)
     try:
-        host_screen = _merge(read_host_screen, args.host_screen)
+        host_screen = _merge_host_screens(args.host_screen, params)
     except (ValueError, OSError) as exc:
         print(f"--host-screen: {exc}", file=sys.stderr)
         return 2

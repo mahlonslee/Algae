@@ -123,6 +123,15 @@ def test_hq_from_scan_rrna_table(tmp_root):
     assert r["tier"] == "HQ" and r["nuclear_rrna"] == ["18S"]
 
 
+def test_types_from_two_rrna_files_add_up(tmp_root):
+    # the second file used to replace the first one's types for a contig named in both
+    a, b = tmp_root / "a.tsv", tmp_root / "b.tsv"
+    a.write_text("alg_0\t18S\n")
+    b.write_text("alg_0\t5.8S\n")
+    r = clean_alga(completeness=95).run(tmp_root / "r", "--rrna", str(a), str(b))
+    assert r["nuclear_rrna"] == ["18S", "5.8S"] and r["tier"] == "HQ"
+
+
 def test_58s_alone_is_not_enough_for_hq(tmp_root):
     p = _rrna_tsv(tmp_root, [{"contig": "alg_0", "type": "5.8S", "counted": True}])
     r = clean_alga(completeness=95).run(tmp_root, "--rrna", str(p))
