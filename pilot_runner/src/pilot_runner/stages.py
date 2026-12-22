@@ -452,10 +452,15 @@ def stage_assemble(ctx: Context, out: Path) -> dict:
     max_ram = float(cfg.run["max_ram_gb"])
     target = max_ram * float(cfg.run["ram_target_fraction"])
 
+    # bm-graph applies --max-bases to each read set it loads (io.rs load_pair_ex), not to the job.
+    # A co-assembly's cap is shared equally between its runs (as the download already is), so
+    # each run gets its share: a cap lowered after a memory failure then lowers what is loaded.
+    n_sets = max(1, len(runs))
+
     def command(cap_gbp: float) -> list[str]:
         # {job} lets a wrapper such as resman name each lane's assembly after its job
         values = dict(job=ctx.job.name, out=out, threads=ctx.threads, pairs=pairs, singles=singles, reads_dir=fetch,
-                      max_bases=int(round(cap_gbp * 1e9)), max_ram_gb=cfg.run["max_ram_gb"],
+                      max_bases=int(round(cap_gbp * 1e9 / n_sets)), max_ram_gb=cfg.run["max_ram_gb"],
                       ram_target_gb=f"{target:.1f}")
         return cfg.command("assemble_single" if singles else "assemble", **values)
 

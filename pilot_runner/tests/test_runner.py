@@ -123,7 +123,10 @@ def test_full_run(tmp):
     bm = [c for c in calls(tmp) if c["tool"] == "bm-graph"]
     co_call = [c for c in bm if "SRR0000099" in c["args"][c["args"].index("--pairs") + 1]][0]
     assert co_call["args"][co_call["args"].index("--pairs") + 1].count(";") == 2
-    assert co_call["args"][co_call["args"].index("--max-bases") + 1] == str(int(10e9))
+    # bm-graph caps each run, not the job: each run's share of the cap (B5, second-pass review)
+    assert co_call["args"][co_call["args"].index("--max-bases") + 1] == str(int(round(10e9 / 3)))
+    single = [c for c in bm if c is not co_call]
+    assert all(c["args"][c["args"].index("--max-bases") + 1] == str(int(10e9)) for c in single)
 
     assert count(tmp, "prefetch") == 2
 
