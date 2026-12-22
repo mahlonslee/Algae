@@ -270,6 +270,21 @@ def _merge_host_screens(files, params: Params) -> dict:
     return out
 
 
+def _read_tiara_files(files) -> dict:
+    """Tiara needs its own old Python environment, so its file can be absent when that
+    environment is broken. Name the option in the error instead of a traceback."""
+    try:
+        return _merge(read_tiara, files)
+    except OSError as exc:
+        raise ValueError(f"{exc}; leave --tiara out to run without Tiara") from exc
+
+
+def _warn_unused_tiara(files, tiara, contig_ids) -> None:
+    if files and not any(c in tiara for c in contig_ids):
+        print("warning: --tiara names none of these contigs (empty file, failed run, or another "
+              "assembly?); running as if without Tiara", file=sys.stderr)
+
+
 def cmd_run(args) -> int:
     params = Params.from_json(args.config) if args.config else Params()
     if args.host_clades is not None:
@@ -290,7 +305,11 @@ def cmd_run(args) -> int:
         print("no bin FASTA files found", file=sys.stderr)
         return 2
 
-    tiara = _merge(read_tiara, args.tiara)
+    try:
+        tiara = _read_tiara_files(args.tiara)
+    except ValueError as exc:
+        print(f"--tiara: {exc}", file=sys.stderr)
+        return 2
     depths = _merge(read_depth_table, args.depth)
     # a folder stands for the table scan-rrna / link-rrna wrote in it (the runner passes {out})
     rrna_files = [Path(f) / "rrna.tsv" if Path(f).is_dir() else f for f in args.rrna]
@@ -340,6 +359,7 @@ def cmd_run(args) -> int:
         print(f"bin names occur more than once: {', '.join(dup_names)}; give each bin a unique "
               "file name (for example prefix the sample)", file=sys.stderr)
         return 2
+    _warn_unused_tiara(args.tiara, tiara, (c.id for cs in bin_contigs.values() for c in cs))
     seen: dict[str, Path] = {}
     for path, cs in bin_contigs.items():
         for c in cs:
@@ -495,7 +515,12 @@ def cmd_organelles(args) -> int:
             bins = read_bin_summary(args.bins_summary)
         else:
             print(f"warning: {args.bins_summary} not found; nothing to pair with", file=sys.stderr)
-    tiara = _merge(read_tiara, args.tiara)
+    try:
+        tiara = _read_tiara_files(args.tiara)
+    except ValueError as exc:
+        print(f"--tiara: {exc}", file=sys.stderr)
+        return 2
+    _warn_unused_tiara(args.tiara, tiara, seen)
     depths = _merge(read_depth_table, args.depth)
     try:
         host_screen = _merge_host_screens(args.host_screen, params)
