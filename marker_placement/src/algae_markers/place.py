@@ -54,7 +54,9 @@ from .tools import Toolbox, run, run_blast
 @dataclass
 class PlaceParams:
     blast_task: str = "dc-megablast"
-    max_target_seqs: int = 250
+    # As many as the calibration's first pass. BLAST keeps the highest-scoring hits, not the most
+    # identical, so a short list can miss the closest reference and the ties that should shorten a name.
+    max_target_seqs: int = 1000
     min_query_cov: float = 0.7  # alignment must span this share of the query
     tie_window: float = 0.5  # percent identity below the best still counted
     # Near-identical hits only: when the best identity reaches

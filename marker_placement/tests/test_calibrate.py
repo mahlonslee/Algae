@@ -239,3 +239,10 @@ def test_refset_load_keeps_custom_thresholds_of_old_folders(tmp_path):
     old = RULE_OF_THUMB_THRESHOLDS["18S"].as_dict()
     (tmp_path / "meta.json").write_text(_json.dumps({"marker": "18S", "thresholds": old}), encoding="utf-8")
     assert RefSet.load(tmp_path).thresholds == DEFAULT_THRESHOLDS["18S"]
+
+
+def test_pipeline_searches_as_deep_as_the_calibration():
+    from algae_markers.calibrate import CalibrateParams
+    from algae_markers.place import PlaceParams
+
+    assert PlaceParams.max_target_seqs >= CalibrateParams.first_pass_targets

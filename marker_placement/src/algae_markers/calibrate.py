@@ -130,7 +130,7 @@ class CalibrateParams:
     first_pass_targets: int = 1000
     min_remaining: int = 50  # fewer surviving hits than this (from a full list) triggers a second pass
     blast_task: str = "dc-megablast"
-    max_target_seqs: int = 250  # as in the pipeline
+    max_target_seqs: int = 250  # second pass, after the hidden taxon is removed
     min_query_cov: float = 0.7  # as in the pipeline
     evalue: float = 1e-20
     threads: int = 4
