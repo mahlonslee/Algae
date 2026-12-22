@@ -567,12 +567,15 @@ def _meta(row: dict) -> dict:
 
 def fetch(db: Path, *, threads: int = 4, downloads: int = 3, api_key: str | None = None, api: str = API,
           k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED, keep_downloads: Path | None = None,
-          limit: int = 0, max_sketch_gb: float = 15.0, log=print) -> dict:
-    """Download and sketch every genome of catalog.tsv not sketched yet."""
+          limit: int = 0, max_sketch_gb: float = 15.0, download_dir: Path | None = None, log=print) -> dict:
+    """Download and sketch every genome of catalog.tsv not sketched yet.
+
+    Zips go to `keep_downloads` (kept), else `download_dir` (a scratch folder, such as the
+    PC's X: drive; deleted once sketched), else db/downloads (deleted once sketched)."""
     db = Path(db)
     rows = read_tsv(db / "catalog.tsv")
     sketch_dir(db).mkdir(parents=True, exist_ok=True)
-    dl_dir = Path(keep_downloads) if keep_downloads else db / "downloads"
+    dl_dir = Path(keep_downloads) if keep_downloads else Path(download_dir) if download_dir else db / "downloads"
     dl_dir.mkdir(parents=True, exist_ok=True)
     todo = [r for r in rows if not sketch_path(db, r["id"]).exists()]
     n_todo = len(todo)

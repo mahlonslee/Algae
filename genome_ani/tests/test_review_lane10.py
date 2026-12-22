@@ -56,3 +56,20 @@ def test_a_zip_without_genome_is_still_not_retried(fake_ncbi, tmp_path, monkeypa
     with pytest.raises(catalog.FetchError, match="no genome FASTA"):
         catalog.download_genome("GCA_41.1", tmp_path / "GCA_41.1.zip", api=fake_ncbi.url)
     assert sum("/download" in c for c in fake_ncbi.calls) == 1
+
+
+def test_fetch_downloads_to_a_scratch_folder(fake_ncbi, tmp_path):
+    """--download-dir: zips land in scratch (the PC's X: drive), not beside the database,
+    and are deleted once sketched."""
+    from genome_ani.catalog import build_catalog
+    from genome_ani.cli import main
+    from conftest import report
+    rng = random.Random(8)
+    fake_ncbi.genomes = {"GCA_50.1": [rand_seq(rng, 40_000)]}
+    fake_ncbi.reports = {"Rhodophyta": [report("GCA_50.1", "Porphyra scratchii")]}
+    db, scratch = tmp_path / "db", tmp_path / "scratch"
+    build_catalog(db, ["Rhodophyta"], api=fake_ncbi.url)
+    assert main(["fetch", "--db", str(db), "--api", fake_ncbi.url, "--download-dir", str(scratch)]) == 0
+    assert (sketch_dir(db) / "GCA_50.1.gsk").exists()
+    assert scratch.is_dir() and not list(scratch.iterdir())
+    assert not (db / "downloads").exists()

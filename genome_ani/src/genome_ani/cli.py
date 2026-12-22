@@ -76,6 +76,9 @@ def _parser() -> argparse.ArgumentParser:
     f.add_argument("--limit", type=int, default=0, help="fetch at most this many now (0 = all)")
     f.add_argument("--keep-downloads", type=Path, default=None,
                    help="keep the downloaded zips in this folder (default: deleted once sketched)")
+    f.add_argument("--download-dir", type=Path, default=None,
+                   help="scratch folder for the zips while they are sketched, deleted after (default: "
+                        "DB/downloads); on the PC use the X: scratch drive")
     f.add_argument("--k", type=int, default=DEFAULT_K, help=argparse.SUPPRESS)
     f.add_argument("--scaled", type=int, default=DEFAULT_SCALED,
                    help=f"keep 1 k-mer in this many (default {DEFAULT_SCALED})")
@@ -213,7 +216,7 @@ def _run(args) -> int:
             raise ValueError(f"no catalog.tsv in {args.db}: run the catalog command first")
         r = fetch(args.db, threads=args.threads, downloads=args.downloads, api_key=args.api_key, api=args.api,
                   k=args.k, scaled=args.scaled, keep_downloads=args.keep_downloads, limit=args.limit,
-                  max_sketch_gb=args.max_sketch_gb, log=_log)
+                  max_sketch_gb=args.max_sketch_gb, download_dir=args.download_dir, log=_log)
         _log(f"fetched {r['fetched']}, failed {len(r['failed'])}"
              + (f" (listed in {args.db / 'fetch_failures.tsv'}; run fetch again to retry)" if r["failed"] else ""))
         if not args.no_index:
