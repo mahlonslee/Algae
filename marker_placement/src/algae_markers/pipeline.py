@@ -20,7 +20,7 @@ from pathlib import Path
 from .extract import ExtractParams, Locus, _bin_name, extract_bin, write_loci
 from .place import PlaceParams, Placement, place_markers
 from .refdb import RefSet, load_refsets
-from .taxonomy import NOVELTY_ORDER, host_category, lineage_from_str
+from .taxonomy import NOVELTY_ORDER, algal_group, host_category, is_placeholder, lineage_from_str
 from .tools import Toolbox
 
 BIN_SUFFIXES = (".fa", ".fasta", ".fna", ".fas", ".fa.gz", ".fasta.gz", ".fna.gz", ".fas.gz")
@@ -105,7 +105,7 @@ def summarise_bin(bin_name: str, loci: list[Locus], placements: list[Placement])
 
     # Two 18S copies that disagree at class level point to a mixed bin.
     nuc_lins = [lineage_from_str(p.blast_lineage)[:5] for p in nuc if p.blast_lineage]
-    if len({l for l in nuc_lins if not l[-1].endswith("_X")}) > 1:
+    if len({l for l in nuc_lins if not is_placeholder(l[-1])}) > 1:
         s.flags.append("multiple_18S_lineages")
     if s.nuclear_lineage:
         host = host_category(tuple(s.nuclear_lineage.split(";")))
@@ -130,17 +130,28 @@ def summarise_bin(bin_name: str, loci: list[Locus], placements: list[Placement])
     return s
 
 
+# NCBI class name -> the PR2 class that holds the same genera.
+CLASS_SYNONYMS = {
+    "Zygnematophyceae": "Zygnemophyceae",
+    "Synurophyceae": "Chrysophyceae",
+}
+
+
 def _classes_disagree(a: str, b: str) -> bool:
     """Compare class names only: PR2 and NCBI name the ranks above class
     differently (PR2 'Gyrista' versus NCBI 'Ochrophyta'), but class names such
-    as Mamiellophyceae or Eustigmatophyceae are shared."""
+    as Mamiellophyceae or Eustigmatophyceae are mostly shared. Where they are
+    not (CLASS_SYNONYMS, and the diatoms, which NCBI splits into about ten
+    classes and PR2 into three), a different name is not a disagreement."""
     la, lb = a.split(";"), b.split(";")
     if len(la) < 5 or len(lb) < 5:
         return False
     ca, cb = la[4], lb[4]
-    if ca.endswith("_X") or cb.endswith("_X"):
+    if is_placeholder(ca) or is_placeholder(cb):
         return False
-    return ca != cb
+    if algal_group(la) == algal_group(lb) == "diatoms":
+        return False
+    return CLASS_SYNONYMS.get(ca, ca) != CLASS_SYNONYMS.get(cb, cb)
 
 
 def run_pipeline(

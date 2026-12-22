@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Sequence
 
 RANKS: tuple[str, ...] = (
@@ -113,6 +113,13 @@ def is_placeholder(name: str) -> bool:
     """PR2's stand-ins for a missing or unnamed taxon: 'Dinophyceae_XXX',
     'Cryptomonadales_X', 'Dinophyceae_XXX_sp.', 'Chlorella_sp.'."""
     return bool(_PLACEHOLDER.search(name))
+
+
+def is_unnamed_species(name: str) -> bool:
+    """A species name that names no species: PR2's 'Foo_sp.' and 'Foo_XX_sp.',
+    and GenBank's 'Oocystis_sp._LXD61' and 'uncultured_Pelagomonas'."""
+    return (is_placeholder(name) or "_X" in name or "_sp._" in name
+            or name.lower().startswith(("uncultured", "unidentified", "environmental")))
 
 
 def majority_lineage(lineages: Iterable[Lineage], fraction: float) -> Lineage:
@@ -291,8 +298,24 @@ def thresholds_from_dict(d: dict) -> tuple[Thresholds, dict[str, Thresholds]]:
     return Thresholds.from_dict(d), by_group
 
 
+def floor_marker_wide(pooled: Thresholds, by_group: dict[str, Thresholds]) -> Thresholds:
+    """Keep the marker-wide species and genus cut-offs at or above the lowest
+    per-lineage ones.
+
+    The marker-wide set serves lineages with too few references for their own
+    calibration. Pooling can push it below every lineage it was pooled from:
+    the rbcL calibration gave species 87.3 and genus 87.1, while no lineage of
+    its own was under 96.2 and 91.1, so a cryptophyte rbcL at 88% was called a
+    known species. The shipped 18S and plastid 16S sets are not affected."""
+    if not by_group:
+        return pooled
+    return replace(pooled,
+                   species=max(pooled.species, min(t.species for t in by_group.values())),
+                   genus=max(pooled.genus, min(t.genus for t in by_group.values())))
+
+
 # Algal lineages, each matched against any rank name of a lineage (PR2 v5
-# names). The first rule that matches wins. Used to pick lineage-specific
+# names, plus NCBI's where they differ: the rbcL references come from NCBI). The first rule that matches wins. Used to pick lineage-specific
 # thresholds and to spread the calibration across lineages.
 ALGAL_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
     ("diatoms", frozenset({"Bacillariophyceae", "Coscinodiscophyceae", "Mediophyceae", "Diatomeae_X",
@@ -301,14 +324,15 @@ ALGAL_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
         "Bolidophyceae", "Chrysophyceae", "Chrysomerophyceae", "Dictyochophyceae", "Eustigmatophyceae",
         "Pelagophyceae", "Phaeophyceae", "Phaeothamniophyceae", "Pinguiophyceae", "Raphidophyceae",
         "Synchromophyceae", "Xanthophyceae", "Synurophyceae", "Schizocladiophyceae", "Aurearenophyceae",
-        "Ochrophyta"})),
+        "Chrysoparadoxophyceae", "Olisthodiscophyceae", "Phaeosacciophyceae", "Ochrophyta"})),
     ("green_algae", frozenset({"Chlorophyta", "Prasinodermophyta"})),
     ("charophytes", frozenset({"Charophyceae", "Coleochaetophyceae", "Klebsormidiophyceae",
-                               "Mesostigmatophyceae", "Zygnemophyceae", "Chlorokybophyceae"})),
+                               "Mesostigmatophyceae", "Zygnemophyceae", "Zygnematophyceae",
+                               "Chlorokybophyceae"})),
     ("red_algae", frozenset({"Rhodophyta"})),
-    ("glaucophytes", frozenset({"Glaucophyta"})),
+    ("glaucophytes", frozenset({"Glaucophyta", "Glaucocystophyceae"})),
     ("haptophytes", frozenset({"Haptophyta"})),
-    ("cryptophytes", frozenset({"Cryptophyta"})),
+    ("cryptophytes", frozenset({"Cryptophyta", "Cryptophyceae"})),
     ("dinoflagellates", frozenset({"Dinophyceae"})),
     ("euglenids", frozenset({"Euglenophyceae"})),
     ("chlorarachniophytes", frozenset({"Chlorarachniophyceae"})),

@@ -28,6 +28,7 @@ from .taxonomy import (
     Thresholds,
     lineage_from_str,
     algal_group,
+    floor_marker_wide,
     follows_package_defaults,
     lineage_to_str,
     parse_pr2_header,
@@ -92,6 +93,7 @@ class RefSet:
             by_group = dict(DEFAULT_GROUP_THRESHOLDS.get(marker, {}))
         else:
             pooled, by_group = thresholds_from_dict(meta["thresholds"])
+        pooled = floor_marker_wide(pooled, by_group)
         return cls(
             marker=marker,
             folder=folder,
