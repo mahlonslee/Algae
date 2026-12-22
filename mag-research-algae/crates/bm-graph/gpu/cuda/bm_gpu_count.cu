@@ -7,6 +7,10 @@
 //   --mode gpu   Thrust radix sort + reduce_by_key on the CUDA device
 //   --mode both  runs both on every batch and also requires their tuples to be identical; use it for fixtures
 //                dumped without stored answers
+//   --expand gpu (default) decodes the packed records on the device, one thread per record, so only the packed
+//                bytes and a 20-byte descriptor per record are uploaded; --expand cpu decodes on the host and
+//                uploads one expanded entry per occurrence. --mode cpu and the CPU side of --mode both always use
+//                the host decoder, which is a separate implementation, so --mode both also checks the device decoder.
 //
 // Build (GPU):  nvcc -O2 -std=c++17 -o bm_gpu_count bm_gpu_count.cu
 // Build (CPU):  g++ -O2 -std=c++17 -DNO_CUDA -x c++ -o bm_gpu_count_cpu bm_gpu_count.cu
@@ -47,6 +51,7 @@ static inline void cudaDeviceSynchronize() {}
 #include <thrust/copy.h>
 #include <thrust/count.h>
 #include <thrust/device_vector.h>
+#include <thrust/for_each.h>
 #include <thrust/gather.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/discard_iterator.h>
@@ -64,7 +69,6 @@ static inline void cudaDeviceSynchronize() {}
 
 static const uint16_t FORCED = 1u << 15;
 static const uint16_t JUNC = 1u << 14;
-static const uint16_t COUNT_MASK = 0x3FFF;
 static const uint64_t COUNT_SAT = 0x3F00;
 
 // Packed per-occurrence value: bits 0-31 count contribution, bit 32 FORCED, bit 33 JUNC, bits 40-47 edge bits.
@@ -122,6 +126,25 @@ struct Tuples {
     std::vector<uint64_t> key[4];
     std::vector<uint32_t> fin; // Finalize output with the keep bit cleared
     std::vector<uint32_t> bkt;
+};
+
+// One batch as the device decoder takes it: the packed base bytes of every record, and per record the offset of
+// its bases, slen | hdr << 16 | weight << 24, its bucket's index in the batch and the index of its first occurrence.
+struct RawBatch {
+    uint32_t k = 0;
+    int W = 0;
+    std::vector<uint8_t> bytes;
+    std::vector<uint32_t> off, bkt, ks;
+    std::vector<uint64_t> meta;
+    uint64_t n_occ = 0;
+    void clear() {
+        bytes.clear();
+        off.clear();
+        bkt.clear();
+        ks.clear();
+        meta.clear();
+        n_occ = 0;
+    }
 };
 
 static double now() {
@@ -195,6 +218,47 @@ static bool expand(const Bucket& b, uint32_t batch_idx, Occ& o) {
     return true;
 }
 
+// Walks the frames of one bucket without decoding bases and appends its records to the batch. Returns false, and
+// leaves the batch as it was, on a malformed frame.
+static bool walk(const Bucket& b, uint32_t batch_idx, RawBatch& rb) {
+    const uint32_t k = b.k;
+    const std::vector<uint8_t>& ch = b.rec;
+    const size_t r0 = rb.off.size(), b0 = rb.bytes.size();
+    const uint64_t n0 = rb.n_occ;
+    size_t off = 0;
+    bool ok = true;
+    while (off < ch.size()) {
+        if (off + 3 > ch.size()) { ok = false; break; }
+        uint32_t slen = ch[off] | (ch[off + 1] << 8);
+        uint8_t hdr = ch[off + 2];
+        off += 3;
+        uint32_t w = 0;
+        if ((hdr & 3) == 3) {
+            if (off + 2 > ch.size()) { ok = false; break; }
+            w = ch[off] | (ch[off + 1] << 8);
+            off += 2;
+        }
+        size_t nbytes = (slen + 3) >> 2;
+        if (slen < k || off + nbytes > ch.size()) { ok = false; break; }
+        rb.off.push_back((uint32_t)rb.bytes.size());
+        rb.meta.push_back((uint64_t)slen | ((uint64_t)hdr << 16) | ((uint64_t)w << 24));
+        rb.bkt.push_back(batch_idx);
+        rb.ks.push_back((uint32_t)rb.n_occ);
+        rb.bytes.insert(rb.bytes.end(), ch.begin() + off, ch.begin() + off + nbytes);
+        rb.n_occ += slen - k + 1;
+        off += nbytes;
+    }
+    if (!ok) {
+        rb.off.resize(r0);
+        rb.meta.resize(r0);
+        rb.bkt.resize(r0);
+        rb.ks.resize(r0);
+        rb.bytes.resize(b0);
+        rb.n_occ = n0;
+    }
+    return ok;
+}
+
 static void count_cpu(const Occ& o, uint32_t min_c, uint32_t has_junc, Tuples& t) {
     const size_t n = o.size();
     const int W = o.W;
@@ -251,21 +315,119 @@ struct ClearKeep {
     BM_HD uint32_t operator()(uint32_t x) const { return x & 0x7FFFFFFFu; }
 };
 
-struct GpuTimes {
-    double upload = 0, sort = 0, reduce = 0, download = 0;
+// Device decoder: one call per record. Rolls the forward and reverse-complement k-mer along the record and writes
+// one (key, value, bucket) entry per k-mer at the record's first-occurrence index plus the k-mer's position.
+struct ExpandRec {
+    const uint8_t* bytes;
+    const uint32_t* off;
+    const uint64_t* meta;
+    const uint32_t* rbkt;
+    const uint32_t* ks;
+    uint64_t* key[4];
+    uint64_t* val;
+    uint32_t* bkt;
+    uint64_t mask[4];
+    int W;
+    uint32_t k;
+    int top_word;
+    uint32_t top_bit;
+    BM_HD void operator()(uint32_t ri) const {
+        const uint8_t* s = bytes + off[ri];
+        const uint64_t m = meta[ri];
+        const uint32_t slen = (uint32_t)(m & 0xFFFF);
+        const uint32_t hdr = (uint32_t)((m >> 16) & 0xFF);
+        const uint32_t tag = hdr & 3, lb = (hdr >> 2) & 7, rb = (hdr >> 5) & 7;
+        const uint64_t w = (m >> 24) & 0xFFFF;
+        const uint64_t base_val = tag == 0 ? 1 : tag == 3 ? w : tag == 1 ? V_FORCED : V_JUNC;
+        const uint32_t b = rbkt[ri];
+        const uint32_t out0 = ks[ri];
+        uint64_t f[4] = {0, 0, 0, 0}, r[4] = {0, 0, 0, 0};
+        uint32_t before = lb; // the base before the current k-mer's first base
+        for (uint32_t idx = 0; idx < slen; idx++) {
+            const uint32_t bb = (s[idx >> 2] >> (2 * (idx & 3))) & 3;
+            for (int j = W - 1; j > 0; j--) f[j] = (f[j] << 2) | (f[j - 1] >> 62);
+            f[0] = (f[0] << 2) | bb;
+            for (int j = 0; j < W; j++) f[j] &= mask[j];
+            for (int j = 0; j < W - 1; j++) r[j] = (r[j] >> 2) | (r[j + 1] << 62);
+            r[W - 1] >>= 2;
+            r[top_word] |= (uint64_t)(3 - bb) << top_bit;
+            if (idx + 1 < k) continue;
+            const uint32_t pos = idx + 1 - k;
+            if (pos > 0) before = (s[(pos - 1) >> 2] >> (2 * ((pos - 1) & 3))) & 3;
+            int o_rc = 0;
+            for (int j = 0; j < W; j++) {
+                if (f[j] != r[j]) {
+                    o_rc = f[j] > r[j];
+                    break;
+                }
+            }
+            const uint32_t next = idx + 1 < slen ? (uint32_t)((s[(idx + 1) >> 2] >> (2 * ((idx + 1) & 3))) & 3) : rb;
+            uint32_t ob = 0;
+            if (next < 4) ob |= o_rc == 0 ? (1u << next) : (1u << (4 + (3 - next)));
+            if (before < 4) ob |= o_rc == 0 ? (1u << (4 + before)) : (1u << (3 - before));
+            const uint32_t at = out0 + pos;
+            for (int j = 0; j < W; j++) key[j][at] = o_rc ? r[j] : f[j];
+            val[at] = base_val | ((uint64_t)ob << 40);
+            bkt[at] = b;
+        }
+    }
 };
 
-static void count_gpu(const Occ& o, uint32_t min_c, uint32_t has_junc, Tuples& t, GpuTimes& tm) {
-    const size_t n = o.size();
-    const int W = o.W;
+struct GpuTimes {
+    double upload = 0, expand = 0, sort = 0, reduce = 0, download = 0;
+};
+
+// Counts one batch on the device. With `raw` set the records are decoded on the device; otherwise the host's
+// expanded occurrences `o` are uploaded.
+static void count_gpu(const Occ& o, const RawBatch* raw, uint32_t min_c, uint32_t has_junc, Tuples& t, GpuTimes& tm) {
+    const size_t n = raw ? (size_t)raw->n_occ : o.size();
+    const int W = raw ? raw->W : o.W;
     double t0 = now();
     thrust::device_vector<uint64_t> dk[4];
-    for (int w = 0; w < W; w++) dk[w] = thrust::device_vector<uint64_t>(o.key[w].begin(), o.key[w].end());
-    thrust::device_vector<uint64_t> dval(o.val.begin(), o.val.end());
-    thrust::device_vector<uint32_t> dbkt(o.bkt.begin(), o.bkt.end());
-    cudaDeviceSynchronize();
-    double t1 = now();
-    tm.upload += t1 - t0;
+    thrust::device_vector<uint64_t> dval;
+    thrust::device_vector<uint32_t> dbkt;
+    double t1;
+    if (raw) {
+        thrust::device_vector<uint8_t> dbytes(raw->bytes.begin(), raw->bytes.end());
+        thrust::device_vector<uint32_t> doff(raw->off.begin(), raw->off.end());
+        thrust::device_vector<uint64_t> dmeta(raw->meta.begin(), raw->meta.end());
+        thrust::device_vector<uint32_t> drb(raw->bkt.begin(), raw->bkt.end());
+        thrust::device_vector<uint32_t> dks(raw->ks.begin(), raw->ks.end());
+        for (int w = 0; w < W; w++) dk[w].resize(n);
+        dval.resize(n);
+        dbkt.resize(n);
+        cudaDeviceSynchronize();
+        double tu = now();
+        tm.upload += tu - t0;
+        ExpandRec ex;
+        ex.bytes = thrust::raw_pointer_cast(dbytes.data());
+        ex.off = thrust::raw_pointer_cast(doff.data());
+        ex.meta = thrust::raw_pointer_cast(dmeta.data());
+        ex.rbkt = thrust::raw_pointer_cast(drb.data());
+        ex.ks = thrust::raw_pointer_cast(dks.data());
+        for (int w = 0; w < 4; w++) ex.key[w] = w < W ? thrust::raw_pointer_cast(dk[w].data()) : nullptr;
+        ex.val = thrust::raw_pointer_cast(dval.data());
+        ex.bkt = thrust::raw_pointer_cast(dbkt.data());
+        ex.W = W;
+        ex.k = raw->k;
+        for (int j = 0; j < 4; j++) {
+            uint32_t lo = 64 * j, bits = 2 * raw->k;
+            ex.mask[j] = bits >= lo + 64 ? ~0ull : bits > lo ? (1ull << (bits - lo)) - 1 : 0;
+        }
+        ex.top_word = (2 * (raw->k - 1)) / 64;
+        ex.top_bit = (2 * (raw->k - 1)) % 64;
+        thrust::for_each(thrust::counting_iterator<uint32_t>(0), thrust::counting_iterator<uint32_t>((uint32_t)raw->off.size()), ex);
+        cudaDeviceSynchronize();
+        t1 = now();
+        tm.expand += t1 - tu;
+    } else {
+        for (int w = 0; w < W; w++) dk[w] = thrust::device_vector<uint64_t>(o.key[w].begin(), o.key[w].end());
+        dval = thrust::device_vector<uint64_t>(o.val.begin(), o.val.end());
+        dbkt = thrust::device_vector<uint32_t>(o.bkt.begin(), o.bkt.end());
+        cudaDeviceSynchronize();
+        t1 = now();
+        tm.upload += t1 - t0;
+    }
 
     // Least-significant-first stable passes: last key word first, word 0 next to last, bucket last.
     thrust::device_vector<uint32_t> perm(n);
@@ -379,25 +541,26 @@ static size_t compare(const std::vector<Bucket>& batch, const Tuples& t, int W, 
 
 struct KStat {
     uint64_t buckets = 0, bytes = 0, occ = 0, kept = 0;
-    double expand = 0, count = 0;
+    double walk = 0, expand = 0, count = 0;
 #ifndef NO_CUDA
     GpuTimes g;
 #endif
 };
 
 int main(int argc, char** argv) {
-    std::string path, mode = "cpu";
+    std::string path, mode = "cpu", expand_on = "gpu";
     size_t max_occ = 8u << 20;
     long only_k = -1;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--mode" && i + 1 < argc) mode = argv[++i];
+        else if (a == "--expand" && i + 1 < argc) expand_on = argv[++i];
         else if (a == "--max-occ" && i + 1 < argc) max_occ = strtoull(argv[++i], nullptr, 10);
         else if (a == "--k" && i + 1 < argc) only_k = strtol(argv[++i], nullptr, 10);
         else path = a;
     }
-    if (path.empty() || (mode != "cpu" && mode != "gpu" && mode != "both")) {
-        fprintf(stderr, "usage: bm_gpu_count [--mode cpu|gpu|both] [--max-occ N] [--k K] <dump file>\n");
+    if (path.empty() || (mode != "cpu" && mode != "gpu" && mode != "both") || (expand_on != "cpu" && expand_on != "gpu")) {
+        fprintf(stderr, "usage: bm_gpu_count [--mode cpu|gpu|both] [--expand gpu|cpu] [--max-occ N] [--k K] <dump file>\n");
         return 2;
     }
 #ifdef NO_CUDA
@@ -416,15 +579,18 @@ int main(int argc, char** argv) {
     double cpu_count_s = 0;
     std::vector<Bucket> batch;
     Occ occ;
+    RawBatch raw;
+    const bool dev_expand = mode != "cpu" && expand_on == "gpu";
+    const bool host_expand = mode != "gpu" || !dev_expand;
     auto flush = [&]() {
         if (batch.empty()) return;
         const Bucket& b0 = batch[0];
         KStat& st = stats[b0.k & 255];
         Tuples t;
-        if (occ.size() > 0) {
+        if (raw.n_occ > 0) {
             double t0 = now();
 #ifndef NO_CUDA
-            if (mode != "cpu") count_gpu(occ, b0.min_c, b0.has_junc, t, st.g);
+            if (mode != "cpu") count_gpu(occ, dev_expand ? &raw : nullptr, b0.min_c, b0.has_junc, t, st.g);
             else
 #endif
                 count_cpu(occ, b0.min_c, b0.has_junc, t);
@@ -435,7 +601,7 @@ int main(int argc, char** argv) {
                 count_cpu(occ, b0.min_c, b0.has_junc, c);
                 cpu_count_s += now() - t1;
                 bool same = c.fin == t.fin && c.bkt == t.bkt;
-                for (int w = 0; w < occ.W; w++) same = same && c.key[w] == t.key[w];
+                for (int w = 0; w < raw.W; w++) same = same && c.key[w] == t.key[w];
                 n_pairs++;
                 if (!same) {
                     if (n_pair_bad < 5) fprintf(stderr, "MISMATCH cpu vs gpu in a k=%u batch: %zu vs %zu tuples\n", b0.k, c.fin.size(), t.fin.size());
@@ -444,9 +610,10 @@ int main(int argc, char** argv) {
             }
         }
         st.kept += t.fin.size();
-        n_bad += compare(batch, t, occ.W, n_checked, n_noref);
+        n_bad += compare(batch, t, raw.W, n_checked, n_noref);
         batch.clear();
         occ.clear();
+        raw.clear();
     };
     bool pending = false;
     Bucket nb;
@@ -490,24 +657,27 @@ int main(int argc, char** argv) {
         if (only_k >= 0 && (long)nb.k != only_k) continue;
         if (!batch.empty()) {
             const Bucket& b0 = batch[0];
-            if (b0.k != nb.k || b0.words != nb.words || b0.min_c != nb.min_c || b0.has_junc != nb.has_junc || occ.size() >= max_occ) flush();
+            if (b0.k != nb.k || b0.words != nb.words || b0.min_c != nb.min_c || b0.has_junc != nb.has_junc || raw.n_occ >= max_occ) flush();
         }
         KStat& st = stats[nb.k & 255];
-        occ.W = (int)nb.words;
+        occ.W = raw.W = (int)nb.words;
+        raw.k = nb.k;
         double t0 = now();
-        size_t before = occ.size();
-        if (!expand(nb, (uint32_t)batch.size(), occ)) {
-            // A malformed bucket is the backend's cue to hand that bucket back to the CPU path: drop what it added.
-            for (int w = 0; w < occ.W; w++) occ.key[w].resize(before);
-            occ.val.resize(before);
-            occ.bkt.resize(before);
+        const uint64_t before = raw.n_occ;
+        if (!walk(nb, (uint32_t)batch.size(), raw)) {
+            // A malformed bucket is the backend's cue to hand that bucket back to the CPU path.
             n_malformed++;
             continue;
         }
-        st.expand += now() - t0;
+        double t1 = now();
+        st.walk += t1 - t0;
+        if (host_expand) {
+            expand(nb, (uint32_t)batch.size(), occ);
+            st.expand += now() - t1;
+        }
         st.buckets++;
         st.bytes += nb.rec.size();
-        st.occ += occ.size() - before;
+        st.occ += raw.n_occ - before;
         nb.rec.clear();
         nb.rec.shrink_to_fit();
         batch.push_back(std::move(nb));
@@ -524,28 +694,30 @@ int main(int argc, char** argv) {
 #endif
     fclose(f);
 
-    printf("mode %s, batch limit %zu occurrences\n", mode.c_str(), max_occ);
-    printf("%4s %8s %10s %12s %12s %9s %9s", "k", "buckets", "MB", "occurrences", "kept", "expand_s", "count_s");
+    printf("mode %s, decode on %s, batch limit %zu occurrences\n", mode.c_str(), dev_expand ? "gpu" : "cpu", max_occ);
+    printf("(walk_s: host frame walk; expand_s: host decode, in --mode both only for the CPU counter; count_s: the counter, all its parts)\n");
+    printf("%4s %8s %10s %12s %12s %8s %9s %9s", "k", "buckets", "MB", "occurrences", "kept", "walk_s", "expand_s", "count_s");
 #ifndef NO_CUDA
-    if (mode != "cpu") printf(" %9s %9s %9s %9s", "upload_s", "sort_s", "reduce_s", "down_s");
+    if (mode != "cpu") printf(" %9s %9s %9s %9s %9s", "upload_s", "dexp_s", "sort_s", "reduce_s", "down_s");
 #endif
     printf(" %12s\n", "Mocc/s");
     KStat tot;
     for (int k = 0; k < 256; k++) {
         const KStat& s = stats[k];
         if (!s.buckets) continue;
-        printf("%4d %8llu %10.1f %12llu %12llu %9.2f %9.2f", k, (unsigned long long)s.buckets, s.bytes / 1e6, (unsigned long long)s.occ, (unsigned long long)s.kept, s.expand, s.count);
+        printf("%4d %8llu %10.1f %12llu %12llu %8.2f %9.2f %9.2f", k, (unsigned long long)s.buckets, s.bytes / 1e6, (unsigned long long)s.occ, (unsigned long long)s.kept, s.walk, s.expand, s.count);
 #ifndef NO_CUDA
-        if (mode != "cpu") printf(" %9.2f %9.2f %9.2f %9.2f", s.g.upload, s.g.sort, s.g.reduce, s.g.download);
+        if (mode != "cpu") printf(" %9.2f %9.2f %9.2f %9.2f %9.2f", s.g.upload, s.g.expand, s.g.sort, s.g.reduce, s.g.download);
 #endif
         printf(" %12.1f\n", s.count > 0 ? s.occ / s.count / 1e6 : 0.0);
         tot.buckets += s.buckets;
         tot.occ += s.occ;
         tot.kept += s.kept;
+        tot.walk += s.walk;
         tot.expand += s.expand;
         tot.count += s.count;
     }
-    printf("total: %llu buckets, %llu occurrences, %llu tuples kept, expand %.2f s, count %.2f s\n", (unsigned long long)tot.buckets, (unsigned long long)tot.occ, (unsigned long long)tot.kept, tot.expand, tot.count);
+    printf("total: %llu buckets, %llu occurrences, %llu tuples kept, walk %.2f s, host expand %.2f s, count %.2f s\n", (unsigned long long)tot.buckets, (unsigned long long)tot.occ, (unsigned long long)tot.kept, tot.walk, tot.expand, tot.count);
     printf("checked %llu buckets against stored answers, %llu without an answer, %llu malformed, %llu MISMATCHED\n", (unsigned long long)n_checked, (unsigned long long)n_noref, (unsigned long long)n_malformed, (unsigned long long)n_bad);
     if (mode == "both")
         printf("cpu vs gpu: %llu batches compared, %llu MISMATCHED; cpu sort-and-reduce on the same batches took %.2f s\n", (unsigned long long)n_pairs, (unsigned long long)n_pair_bad, cpu_count_s);
