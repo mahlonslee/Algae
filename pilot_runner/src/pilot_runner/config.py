@@ -197,6 +197,10 @@ DEFAULTS: dict = {
         "novelty_thresholds": "",     # JSON from algae_markers calibrate; '' = algae_markers' own defaults
         "out": "",                    # default <data>/report
         "count_tiers": ["HQ", "MQ"],  # tiers counted as genomes in the headline numbers
+        # A marker novelty claim (new species or deeper) counts as a candidate only when genome_ani
+        # looked and found no genome of the species (new_species or no_close_genome), and a genome of a
+        # relative over a quarter of the bin caps the claim at a new species. false: markers alone.
+        "novelty_needs_genome": True,
         "after_each_job": True,       # refresh the report with pilot_summary.tsv
         "controls_file": "",          # JSON overriding the positive controls' expected values (controls.py)
     },
@@ -432,6 +436,8 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[ani] tiers: a list of HQ, MQ, LQ, unscored")
     if not isinstance(an["extra_args"], list) or not all(isinstance(x, str) for x in an["extra_args"]):
         raise ConfigError("[ani] extra_args must be a list of strings")
+    if not isinstance(cfg.raw["report"]["novelty_needs_genome"], bool):
+        raise ConfigError("[report] novelty_needs_genome: true or false")
     if not isinstance(an["skani_check"], bool):
         raise ConfigError("[ani] skani_check must be true or false")
     if not isinstance(an["skani_genomes"], str):

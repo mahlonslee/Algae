@@ -124,6 +124,7 @@ class NoveltyRules:
     by_group: dict = field(default_factory=dict)      # marker -> {group: Thresholds}
     tax: object = None
     placement_time: bool = False                      # the cut-offs placement used (from meta.json)
+    needs_genome: bool = True                         # [report] novelty_needs_genome
 
     @classmethod
     def load(cls, path: Path | str | None, tax, refs: Path | str | None = None) -> "NoveltyRules":
@@ -517,6 +518,11 @@ ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_
 # pyskani's second opinion ([ani] skani_check): review flags only, never a change of call
 SKANI_REVIEW_FLAGS = ("skani_says_new", "skani_says_known", "skani_unchecked")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
+# A marker novelty claim counts only when genome_ani found no genome of the species: these calls.
+# A missing ANI result, not_assessed or a near-cutoff known_species leave the claim unconfirmed.
+NOVELTY_GENOME_CALLS = ("new_species", "no_close_genome")
+# With a relative's genome over 25% of the bin (genome_ani new_species), the deepest headline call.
+NOVELTY_CAP_WITH_RELATIVE = "new_species_candidate"
 
 
 def _host_of(lineage: str, tax=None) -> str:
@@ -681,6 +687,17 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     elif ani_call == "new_species" and novelty == "known_species" and tier in count_tiers:
         # a related genome exists but below 95%: the 18S may not separate the two species
         review.append("ani_new_species_markers_known")
+    elif rules.needs_genome and ani_call == "new_species" \
+            and (novelty_rank(call) or 0) > novelty_rank(NOVELTY_CAP_WITH_RELATIVE):
+        # A genome shares a quarter of the bin at 87% identity or more: a relative in the same
+        # genus (25 of 26 such calls in the blind test with the species hidden; 1 of 122 with
+        # the genus hidden, and that one was the same family). The marker call of a new genus
+        # or deeper contradicts the genome, so the headline stops at a new species.
+        marker_call = call
+        call = NOVELTY_CAP_WITH_RELATIVE
+        review.append("ani_relative_caps_marker_novelty")
+        basis = (f"capped by genome ANI {ani.get('ani', '')}% over {ani.get('af_query', '')}% of the bin to "
+                 f"{ani_org or ani.get('best_ref', '')} (markers: {marker_call}, {basis})")
     prot_known = (kind in ORGANELLE_KINDS and organelle_known(prot)
                   and call not in ("rejected", "host", "not_algal"))
     if prot_known:
@@ -697,9 +714,15 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         org_review.append("organelle_protein_check_missing")
     review = sorted(set(review + org_review))
     # A novelty claim needs a named 18S: a plastid-only call is often a reference gap.
-    novel = call.startswith("new_") and tier in count_tiers and has_18s
+    # It also needs the whole genome to agree: genome_ani must have looked and found no genome
+    # of this species (new_species or no_close_genome). Marker novelty alone over-calls divergent
+    # strains of known species (mock v2: a known Galdieria strain called a new order).
+    genome_agrees = ani_call in NOVELTY_GENOME_CALLS or not rules.needs_genome
+    novel = call.startswith("new_") and tier in count_tiers and has_18s and genome_agrees
     if call.startswith("new_") and not has_18s:
         review = sorted(review + ["plastid_only_novelty"])
+    if call.startswith("new_") and tier in count_tiers and has_18s and not genome_agrees:
+        review = sorted(set(review + ["novelty_needs_genome_check"]))
     # plastid contigs alone count only through euk_qc's own threshold (plastid_bearing_unplaced)
     group = None
     if rules.tax is not None and hasattr(rules.tax, "algal_group"):
@@ -1140,6 +1163,7 @@ def report_settings(cfg: Config, thresholds: str | Path | None = None, out: str 
     th = thresholds if thresholds is not None else rep["novelty_thresholds"]
     rules = NoveltyRules.load(expand(th), _markers_taxonomy(cfg), expand(cfg.raw["place"]["refs"]))
     out_dir = expand(out) or expand(rep["out"]) or cfg.data / "report"
+    rules.needs_genome = bool(rep.get("novelty_needs_genome", True))
     tiers = [str(t) for t in rep["count_tiers"]]
     bad = [t for t in tiers if t not in TIER_ORDER]
     if bad or not tiers:

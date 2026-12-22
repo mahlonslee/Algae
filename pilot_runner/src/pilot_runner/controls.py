@@ -360,6 +360,11 @@ def check_control(acc: str, exp: dict | None, sample: dict, rows: list[dict], ma
     if b.get("novel_candidate") == "yes":
         add("not a novelty candidate", "no", "yes", FAIL,
             f"a known alga came out as {b.get('novelty', '')}: the cut-offs or references are wrong for it")
+    elif (b.get("call") or "").startswith("new_"):
+        # [report] novelty_needs_genome held the marker claim back for want of a genome check; the
+        # markers still call a known alga new, so their cut-offs or references are still suspect
+        add("not a novelty candidate", "no", "held: markers only", WARN,
+            f"markers call a known alga {b.get('novelty', '')}; not counted without a genome check")
     else:
         add("not a novelty candidate", "no", "no", PASS)
 

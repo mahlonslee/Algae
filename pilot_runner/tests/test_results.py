@@ -284,7 +284,7 @@ def by(rows, **keys):
 
 
 def test_per_bin_rows(tmp):
-    cfg, store = setup(tmp)
+    cfg, store = setup(tmp, novelty_needs_genome=False)   # marker rules alone; the genome rule: test_ani.py
     out, rep = make_report(cfg, store)
     bins = rep["bins"]
     b = by(bins, job="SRR0000001", bin="bin.1")
@@ -322,7 +322,7 @@ def test_per_bin_rows(tmp):
 
 
 def test_per_sample_rows(tmp):
-    cfg, store = setup(tmp)
+    cfg, store = setup(tmp, novelty_needs_genome=False)   # marker rules alone; the genome rule: test_ani.py
     out, rep = make_report(cfg, store)
     s = {r["job"]: r for r in rep["samples"]}
     assert list(s) == ["SRR0000001", "SRR0000002", "SRR0000003", "SRR0000004", "co_pond_set"]
@@ -344,7 +344,7 @@ def test_per_sample_rows(tmp):
 
 
 def test_rollup(tmp):
-    cfg, store = setup(tmp)
+    cfg, store = setup(tmp, novelty_needs_genome=False)   # marker rules alone; the genome rule: test_ani.py
     out, rep = make_report(cfg, store)
     r = rep["rollup"]
     assert r["status"] == {"done": 3, "failed": 1, "pending": 1}
@@ -459,7 +459,7 @@ def test_markers_src_import_leaves_no_fake_behind(tmp):
 
 
 def test_count_tiers_setting(tmp):
-    cfg, store = setup(tmp, count_tiers=["HQ"])
+    cfg, store = setup(tmp, count_tiers=["HQ"], novelty_needs_genome=False)
     _, rep = make_report(cfg, store)
     assert [n["bin"] for n in rep["rollup"]["novel"]] == ["bin.1"]
     cfg.raw["report"]["count_tiers"] = ["XQ"]

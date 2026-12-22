@@ -354,9 +354,11 @@ def test_default_controls_match_the_shortlist():
         assert lo <= float(r["assumed_genome_mb"]) <= hi
 
 
-def test_known_alga_as_novelty_candidate_fails(tmp):
-    # 18S only, at 96%: the bin itself becomes a novelty candidate
-    cfg, store = make_cfg(tmp)
+@pytest.mark.parametrize("needs_genome,result", [(False, "FAIL"), (True, "WARN")])
+def test_known_alga_as_novelty_candidate_fails(tmp, needs_genome, result):
+    # 18S only, at 96%: the bin itself becomes a novelty candidate. With no genome check on file,
+    # [report] novelty_needs_genome holds the claim back, and the check warns instead of failing.
+    cfg, store = make_cfg(tmp, novelty_needs_genome=needs_genome)
     write_job(cfg.results_dir / "SRR37784535",
               [qc("bin.1", "HQ", 93.4, 1.5, nuclear_bp=26_800_000)],
               [{"bin": "bin.1", "n_18S": 1, "nuclear_lineage": PHAEO, "nuclear_novelty": "new_genus_candidate",
@@ -366,9 +368,9 @@ def test_known_alga_as_novelty_candidate_fails(tmp):
     set_state(store, "SRR37784535", "done")
     _, cc, by = run(cfg, store)
     p = checks(cc, "SRR37784535")
-    assert p["not a novelty candidate"]["result"] == "FAIL"
+    assert p["not a novelty candidate"]["result"] == result
     assert p["plastid marker names the genus"]["result"] == "WARN"
-    assert by["SRR37784535"]["verdict"] == "FAIL"
+    assert by["SRR37784535"]["verdict"] == "FAIL"     # the 18S novelty check still fails the control
 
 
 def test_class_level_18s_still_finds_the_bin(tmp):
