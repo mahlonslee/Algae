@@ -5,6 +5,12 @@ import sys
 from pathlib import Path
 
 a = sys.argv[1:]
+if a[0] == "scan-markers":                  # a marker table folder, named by its lineage sets
+    out = Path(a[a.index("--out") + 1])
+    out.mkdir(parents=True, exist_ok=True)
+    sets = a[a.index("--lineage") + 1:]
+    (out / "lineages.tsv").write_text("".join(f"{Path(s).name}\n" for s in sets))
+    sys.exit(0)
 assert a[0] in ("run", "organelles")
 for flag in ("--diamond", "--taxdump", "--tiara", "--host-screen", "--bins-summary", "--depth", "--rrna", "--rrna-links"):
     if flag in a:

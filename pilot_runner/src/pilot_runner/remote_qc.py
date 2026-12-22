@@ -31,6 +31,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import time
 from pathlib import Path
@@ -92,8 +93,9 @@ def _lineage_names(cmd: list[str]) -> list[str]:
 
 
 def _reference_lineage(cmd: list[str]) -> str:
-    """The marker set named in commands.reference_markers (compleasm/BUSCO -l or --lineage,
-    or euk_qc --lineage); the cloud runs compleasm with it. Default eukaryota_odb12.2."""
+    """The marker set named in a compleasm/BUSCO commands.reference_markers (-l or --lineage); the
+    cloud runs compleasm with it. Default eukaryota_odb12.2. (A euk_qc scan-markers command goes
+    as reference_lineages instead, and the cloud runs that same scan.)"""
     for i, a in enumerate(cmd[:-1]):
         if a in ("-l", "--lineage"):
             return Path(str(cmd[i + 1]).replace("\\", "/")).name
@@ -114,6 +116,19 @@ def check_supported(cfg: Config) -> None:
         raise StageError("[qc] remote: [qc] diamond_db must be set (the cloud keeps a copy of it)")
 
 
+def euk_qc_code(cfg: Config) -> str:
+    """Fingerprint of the euk_qc code the QC step would run here (cloud_qc.code_fingerprint);
+    the cloud refuses to grade with other code. '' if it cannot be found (not checked then)."""
+    from .cloud_qc import code_fingerprint, package_dir
+    env = dict(os.environ)
+    env.update(cfg.env_for("qc"))
+    try:
+        return code_fingerprint(package_dir(cfg.tool("python"), "euk_qc", env))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log.warning("could not find the euk_qc code to fingerprint (%s); the cloud will not check it", exc)
+        return ""
+
+
 def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str], organelle_files: list[str],
                   hosts: list[str], has_depth: bool, has_rrna_links: bool) -> str:
     """Pack the request for one job; returns its id. Written atomically: json last."""
@@ -127,8 +142,11 @@ def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str],
             if not Path(q[key]).is_file():
                 raise StageError(f"[qc] {key} {q[key]} is not a file")
             extra[key] = Path(q[key]).name
+    ref_cmd = c.get("reference_markers") or []
+    refs = _lineage_names(ref_cmd) if "scan-markers" in ref_cmd else []
     spec = {
-        "package_version": PACKAGE_VERSION,
+        # 2 only when the request needs it: a version-1 kit would drop the reference markers silently
+        "package_version": 2 if refs else PACKAGE_VERSION,
         "job": job,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "nonce": time.time_ns(),              # two requests for one job never share an id
@@ -143,10 +161,13 @@ def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str],
         "markers_lineages": _lineage_names(c["markers"]) if c.get("markers") else [],
         "rrna": bool(c.get("rrna")),
         "markers_format": q["markers_format"],
-        # reported beside the grade, never graded: the cloud runs compleasm and EukCC 2 itself
-        "reference_markers": _reference_lineage(c["reference_markers"]) if c.get("reference_markers") else "",
+        # this table can set the tier (haptophytes, cryptophytes), so the cloud runs the PC's own scan
+        "reference_lineages": refs,
+        # any other command (compleasm): the cloud runs compleasm, and skips the score if it cannot
+        "reference_markers": _reference_lineage(ref_cmd) if ref_cmd and not refs else "",
         "reference_markers_format": q.get("reference_markers_format", "busco"),
-        "eukcc": bool(c.get("eukcc")),
+        "eukcc": bool(c.get("eukcc")),        # reported beside the grade, never graded
+        "euk_qc_code": euk_qc_code(cfg),
         "extra_args": [str(a) for a in q["extra_args"]],
         "extra_files": extra,
         "evidence": [k for k in ("taxdump", "lineages", "organelle_subjects") if q[k]],

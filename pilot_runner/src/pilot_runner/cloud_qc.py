@@ -10,7 +10,10 @@ It runs the steps the PC's stage_qc runs, in the same order and with the same ar
 (DIAMOND with the PC's own flags from the request, euk_qc scan-markers on the same lineage
 sets, scan-rrna, euk_qc run, euk_qc organelles), using the host screen, contig depths and
 rRNA links the PC made. It refuses to run if a database copy differs in size from the PC's,
-unless --ignore-fingerprints. Writes <job>.qcres.tar.gz, then <job>.qcres.json last.
+unless --ignore-fingerprints, and to grade if its euk_qc code is not the PC's (the request
+carries a fingerprint of it; --allow-code-mismatch overrides, and the result records both).
+A request with reference_lineages ([commands] reference_markers) also gets that marker scan,
+passed to euk_qc run as --reference-markers. Writes <job>.qcres.tar.gz, then <job>.qcres.json last.
 """
 
 from __future__ import annotations
@@ -32,6 +35,9 @@ from pathlib import Path
 RESULT_MEMBERS = ("diamond.tsv", "markers.out", "rrna.out", "euk_qc", "organelles", "cloud_qc.log",
                   "host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out",
                   "reference_markers.out", "eukcc")
+# 1: the first package. 2: adds reference_lineages ([commands] reference_markers), which a
+# version-1 kit would silently leave out; a PC writes 2 only when it uses them.
+PACKAGE_VERSIONS = (1, 2)
 REQUEST_MEMBERS = ("bins", "organelle_candidates", "host_screen.tsv", "host_screen.bins.tsv",
                    "contig_depth.tsv", "rrna_links.out", "extra", "job.json")
 
@@ -65,6 +71,32 @@ class Failed(Exception):
     pass
 
 
+SKIP_SUFFIXES = (".pyc", ".pyo", ".orig", ".rej", ".bak", ".tmp", ".swp")   # caches, patch and editor leftovers
+
+
+def code_fingerprint(pkg_dir: Path) -> str:
+    """sha256 over every file of a Python package folder: relative path and content, with CRLF
+    read as LF (the PC's checkout is CRLF, a cloud clone LF) and caches left out. The PC puts
+    euk_qc's in the request; the cloud refuses to grade with different euk_qc code."""
+    pkg_dir = Path(pkg_dir)
+    h = hashlib.sha256()
+    for f in sorted(p for p in pkg_dir.rglob("*") if p.is_file()):
+        rel = f.relative_to(pkg_dir).as_posix()
+        if "__pycache__" in rel.split("/") or f.suffix in SKIP_SUFFIXES or f.name.startswith((".", "~")):
+            continue
+        h.update(rel.encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return h.hexdigest()
+
+
+def package_dir(python: str, name: str, env: dict | None = None) -> Path:
+    """Where `python` imports package `name` from (raises OSError if it cannot)."""
+    res = subprocess.run([python, "-c", f"import os, {name}; print(os.path.dirname(os.path.abspath({name}.__file__)))"],
+                         capture_output=True, text=True, env=env, timeout=120)
+    if res.returncode != 0 or not res.stdout.strip():
+        raise OSError(f"{python} cannot import {name}: {res.stderr.strip()[-300:]}")
+    return Path(res.stdout.strip().splitlines()[-1])
+
+
 def run(args) -> dict:
     work = Path(args.work)
     if work.exists():
@@ -86,8 +118,8 @@ def run(args) -> dict:
             raise Failed(f"{what} exited with code {res.returncode}")
 
     spec = _extract(Path(args.request), work)
-    if spec.get("package_version") != 1:
-        raise Failed(f"unknown request package version {spec.get('package_version')}")
+    if spec.get("package_version") not in PACKAGE_VERSIONS:
+        raise Failed(f"unknown request package version {spec.get('package_version')}; update this kit")
     local = {"diamond_db": Path(args.diamond_db), "taxdump": Path(args.taxdump or ""),
              "organelle_subjects": Path(args.organelle_subjects or ""), "lineages": Path(args.lineages or "")}
     for key, want in spec["fingerprints"].items():
@@ -96,6 +128,19 @@ def run(args) -> dict:
         if sorted(want.values()) != sorted(have.values()) and not args.ignore_fingerprints:
             raise Failed(f"{key}: this copy ({have}) is not the PC's ({want})")
     py = args.python or sys.executable
+    # Grade with the PC's euk_qc code, or not at all: older code here would grade by older rules
+    # and nothing downstream could tell. Requests from a PC before this check carry no fingerprint.
+    want = spec.get("euk_qc_code", "")
+    have = code_fingerprint(package_dir(py, "euk_qc"))
+    spec["_euk_qc_code"] = have
+    if want and have != want:
+        if not args.allow_code_mismatch:
+            raise Failed(f"euk_qc code here ({have[:12]}) is not the PC's ({want[:12]}); install the PC's "
+                         "euk_qc, or pass --allow-code-mismatch to grade anyway (recorded in the result)")
+        logf.write(f"WARNING: euk_qc code {have[:12]} differs from the PC's {want[:12]} (--allow-code-mismatch)\n")
+    for n in list(spec.get("markers_lineages", [])) + list(spec.get("reference_lineages", [])):
+        if not (Path(args.busco_dir) / n).is_dir():
+            raise Failed(f"marker set {n} is not in --busco-dir {args.busco_dir}")
     bins_dir, org_dir = work / "bins", work / "organelle_candidates"
     candidates, organelle_files = spec["candidates"], spec["organelle_files"]
 
@@ -144,6 +189,13 @@ def run(args) -> dict:
             qargs += ["--rrna", str(dst)]
         if spec["has_rrna_links"]:
             qargs += ["--rrna-links", str(work / "rrna_links.out")]
+        if spec.get("reference_lineages"):
+            dst = work / "reference_markers.out"
+            call([py, "-m", "euk_qc", "scan-markers", "--bins", str(bins_dir), "--out", str(dst),
+                  "--threads", str(args.threads), "--lineage"]
+                 + [str(Path(args.busco_dir) / n) for n in spec["reference_lineages"]], "reference markers")
+            qargs += ["--reference-markers", str(dst),
+                      "--reference-markers-format", spec.get("reference_markers_format", "busco")]
         if spec["markers_lineages"]:
             fmt = spec["markers_format"]
             if fmt == "generic" and (work / "markers.out" / "lineages.tsv").is_file():
@@ -161,6 +213,7 @@ def run(args) -> dict:
             cmd += ["--bins-summary", str(qc_out / "summary.tsv")]
         call(cmd, "euk_qc organelles")
     shutil.rmtree(work / "markers.out" / "work", ignore_errors=True)
+    shutil.rmtree(work / "reference_markers.out" / "work", ignore_errors=True)
     logf.close()
     return spec
 
@@ -214,7 +267,8 @@ def _reported_scores(args, spec, work, bins_dir, candidates, call, logf) -> list
         except Failed as exc:
             logf.write(f"eukcc skipped: {exc}\n\n")
             logf.flush()
-    _keep_only(work / "reference_markers.out", ("full_table.tsv", "full_table_busco_format.tsv", "summary.txt"))
+    if lineage:     # compleasm's folder only: a scan-markers table there is still to be read by euk_qc
+        _keep_only(work / "reference_markers.out", ("full_table.tsv", "full_table_busco_format.tsv", "summary.txt"))
     _keep_only(work / "eukcc", ("eukcc.tsv", "bad_quality.tsv"))
     return qargs
 
@@ -267,6 +321,8 @@ def main(argv=None) -> int:
     ap.add_argument("--python", default="")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--ignore-fingerprints", action="store_true")
+    ap.add_argument("--allow-code-mismatch", action="store_true",
+                    help="grade even if this euk_qc is not the PC's (the result records both)")
     ap.add_argument("--compleasm", default="", help="compleasm program, for a request's reference_markers")
     ap.add_argument("--reference-library", default="",
                     help="folder holding the reference marker set (e.g. eukaryota_odb12.2/) for compleasm -L")
@@ -287,7 +343,8 @@ def main(argv=None) -> int:
             "diamond_extra": args.diamond_extra, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     try:
         spec = run(args)
-        info.update(status="ok", request_id=spec["request_id"])
+        info.update(status="ok", request_id=spec["request_id"], euk_qc_code=spec["_euk_qc_code"],
+                    euk_qc_code_pc=spec.get("euk_qc_code", ""))
     except (Failed, OSError, ValueError, KeyError, tarfile.TarError) as exc:
         info.update(status="failed", error=f"{type(exc).__name__}: {exc}")
         try:
