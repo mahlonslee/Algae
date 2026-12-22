@@ -1870,20 +1870,40 @@ fn add_mercy_to_graph<const N: usize>(
 /// Puts a freshly built graph into the form `build_unitigs` + `build_graph` give for the same unitigs:
 /// each linear node on its lexicographically smaller strand, nodes in ascending sequence order, each adjacency
 /// list in order of the base that leads to the neighbour, and the unitig bookkeeping reset to one unitig per node.
-/// Nodes that are isolated cycles (a self-loop between their own two ends) keep their sequence as built.
+/// A node that is an isolated circle (a self-loop between its own two ends) is rotated to the least rotation of its
+/// smaller strand, as the cycle step of `build_unitigs` does. `prof` is a per-sample profile, not positional, so it
+/// is left as it is.
 fn canonicalize_like_flat(g: &mut Graph) {
     let n = g.nodes.len();
     let k = g.k;
     let is_cycle = |u: usize| g.adj[2 * u].len() == 1 && g.adj[2 * u][0] as usize == 2 * u + 1 && g.adj[2 * u + 1].len() == 1 && g.adj[2 * u + 1][0] as usize == 2 * u;
-    let flip: Vec<bool> = (0..n).map(|u| !is_cycle(u) && rc_less(&g.nodes[u].seq)).collect();
+    let cyc: Vec<bool> = (0..n).map(is_cycle).collect();
+    let mut flip: Vec<bool> = (0..n).map(|u| !cyc[u] && rc_less(&g.nodes[u].seq)).collect();
     for u in 0..n {
-        if flip[u] {
-            let nd = &mut g.nodes[u];
+        let nd = &mut g.nodes[u];
+        let nk = nd.nk as usize;
+        if cyc[u] && nd.seq.len() == nk + k - 1 {
+            // An isolated circle: the same rule as the cycle step of build_unitigs. Take the nk-base circle and
+            // that of its reverse complement, rotate each to its least rotation, keep the smaller, and append the
+            // first k-1 bases again.
+            let fw: Vec<u8> = nd.seq[..nk].to_vec();
+            let rcs: Vec<u8> = nd.seq.iter().rev().map(|&b| 3 - b).collect();
+            let rv: Vec<u8> = rcs[..nk].to_vec();
+            let (rf, rr) = (least_rotation(&fw), least_rotation(&rv));
+            let use_rc = rv[rr..].iter().chain(rv[..rr].iter()).lt(fw[rf..].iter().chain(fw[..rf].iter()));
+            let (c, r) = if use_rc { (&rv, rr) } else { (&fw, rf) };
+            let mut seq: Vec<u8> = c[r..].iter().chain(c[..r].iter()).copied().collect();
+            let head: Vec<u8> = seq[..(k - 1).min(seq.len())].to_vec();
+            for i in 0..k - 1 {
+                seq.push(head[i % head.len()]);
+            }
+            nd.seq = seq;
+            flip[u] = use_rc;
+        } else if flip[u] {
             nd.seq.reverse();
             for x in nd.seq.iter_mut() {
                 *x = 3 - *x;
             }
-            nd.prof.reverse();
         }
     }
     let mut order: Vec<u32> = (0..n as u32).collect();
@@ -2647,6 +2667,62 @@ mod tests {
                 1 => run_check!(1),
                 2 => run_check!(2),
                 _ => run_check!(4),
+            }
+        }
+    }
+
+    #[test]
+    fn test_partitioned_equals_monolithic_circle_closed_by_mercy() {
+        // A circular genome with one stretch covered by a single read: the solid k-mers form an open arc, and the
+        // mercy step closes it into an isolated circle. Both builders must hand over the circle at the same start
+        // base and on the same strand (the flat builder's least-rotation form), not only the same k-mers.
+        for seed in [7u64, 8, 9, 10, 11, 12] {
+            let cyc = gen_genome(600, 9000 + seed);
+            let mut cyc2 = cyc.clone();
+            cyc2.extend_from_slice(&cyc);
+            let (w0, w1) = (300usize, 330usize); // the weak window
+            let mut read_storage: Vec<Vec<u8>> = Vec::new();
+            for pos in (0..cyc.len()).step_by(4) {
+                let covers = |x: usize| (pos <= x && x < pos + 150) || (pos <= x + 600 && x + 600 < pos + 150);
+                if (w0..w1).any(covers) {
+                    continue;
+                }
+                for _ in 0..3 {
+                    read_storage.push(cyc2[pos..pos + 150].to_vec());
+                }
+            }
+            read_storage.push(cyc2[240..390].to_vec()); // the one read across the window
+            let refs: Vec<&[u8]> = read_storage.iter().map(|v| v.as_slice()).collect();
+            let reads = make_reads(&refs);
+            for &(k, n_words) in &[(21usize, 1usize), (49, 2)] {
+                macro_rules! run_check {
+                    ($N:expr) => {{
+                        let mut t = build_table_ex_ram_flat::<$N>(
+                            &reads, FlatSeqs::default(), FlatSeqs::default(), &[],
+                            k, k, 2, 2, true, 1, 0, -1e9, true, 0.0, false,
+                        );
+                        let mut ug = build_unitigs::<$N>(&mut t, 2, false);
+                        let g_mono = build_graph::<$N>(&t, &mut ug, 2);
+                        let (g_part, nsolid_p) = build_graph_partitioned::<$N>(
+                            &reads, FlatSeqs::default(), FlatSeqs::default(),
+                            k, k, 2, 2, true, 1, 0, -1e9, true, 4.0,
+                        );
+                        assert_eq!(g_mono.nodes.len(), 1, "seed {} k={}: expected one circle", seed, k);
+                        assert_eq!(g_mono.nodes[0].nk as usize, 600, "seed {} k={}: circle not closed by mercy", seed, k);
+                        assert_eq!(nsolid_p, t.n_kmers(), "seed {} k={} nsolid mismatch", seed, k);
+                        assert_eq!(g_part.nodes.len(), g_mono.nodes.len(), "seed {} k={} node count mismatch", seed, k);
+                        for i in 0..g_mono.nodes.len() {
+                            assert_eq!(g_part.nodes[i].seq, g_mono.nodes[i].seq, "seed {} k={} node {} seq mismatch", seed, k, i);
+                            assert_eq!(g_part.nodes[i].nk, g_mono.nodes[i].nk, "seed {} k={} node {} nk mismatch", seed, k, i);
+                            assert_eq!(g_part.adj[2 * i], g_mono.adj[2 * i], "seed {} k={} node {} adj0 mismatch", seed, k, i);
+                            assert_eq!(g_part.adj[2 * i + 1], g_mono.adj[2 * i + 1], "seed {} k={} node {} adj1 mismatch", seed, k, i);
+                        }
+                    }};
+                }
+                match n_words {
+                    1 => run_check!(1),
+                    _ => run_check!(2),
+                }
             }
         }
     }

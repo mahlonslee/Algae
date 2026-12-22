@@ -2563,7 +2563,13 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     };
                     // Stand-in backend: its tuples (when it returns any) are committed in place of the production ones.
                     let seam_sub = if let Some(ds) = &dev_sub {
-                        ds[bi].lock().unwrap().take()
+                        let got = ds[bi].lock().unwrap().take();
+                        if let Some(t) = &got {
+                            if crate::cuda_seam::audit(b_lo + bi) {
+                                crate::cuda_seam::audit_bucket::<N>(k, b_lo + bi, t, &crate::seam::ref_count_bucket::<N>(&chunks, k, &c, min_c, has_junc));
+                            }
+                        }
+                        got
                     } else if crate::seam::substitute() {
                         crate::seam::backend_count_bucket::<N>(&chunks, k, &c, min_c, has_junc, b_lo + bi)
                     } else {

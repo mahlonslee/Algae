@@ -11,6 +11,9 @@
 //
 // Memory: the tuples of every bucket of the batch are held until the loop commits them (8 * N + 8 bytes each).
 // One device client at a time: calls are serialised here.
+// Device results are not taken on trust: every BM_CUDA_AUDIT-th bucket (default 64, 0 turns it off) is recounted by
+// the reference counter in the per-bucket loop, and any difference aborts the run (see `audit` and `audit_bucket`).
+// BM_CUDA_CORRUPT=1 (test hook) flips one count bit in the first tuple of every device bucket, to prove the audit.
 // BM_CUDA_FAIL_EVERY=n (test hook) fails every n-th group, to exercise the fallback.
 
 use crate::kmer::Km;
@@ -35,6 +38,7 @@ static CPU_BUCKETS: AtomicU64 = AtomicU64::new(0);
 static GROUPS: AtomicU64 = AtomicU64::new(0);
 static FAILED_GROUPS: AtomicU64 = AtomicU64::new(0);
 static TUPLES: AtomicU64 = AtomicU64::new(0);
+static AUDITED: AtomicU64 = AtomicU64::new(0);
 static HOST_NS: AtomicU64 = AtomicU64::new(0);
 static CALL_NS: AtomicU64 = AtomicU64::new(0);
 
@@ -188,6 +192,14 @@ fn flush<const N: usize>(l: &Lib, g: &mut Group, k: usize, min_c: u16, has_junc:
             }
             if ok {
                 TUPLES.fetch_add(n, Relaxed);
+                static CORRUPT: OnceLock<bool> = OnceLock::new();
+                if *CORRUPT.get_or_init(|| std::env::var("BM_CUDA_CORRUPT").map(|v| v == "1").unwrap_or(false)) {
+                    for v in per.iter_mut() {
+                        if let Some(t) = v.first_mut() {
+                            t.1 ^= 1;
+                        }
+                    }
+                }
             }
         } else {
             ok = false;
@@ -246,11 +258,32 @@ pub fn count_stage<const N: usize>(by_buck: &[Mutex<Vec<Vec<u8>>>], k: usize, mi
     out
 }
 
+/// True when this bucket's device tuples must be recounted on the CPU.
+pub fn audit(bucket: usize) -> bool {
+    static EVERY: OnceLock<usize> = OnceLock::new();
+    let e = *EVERY.get_or_init(|| std::env::var("BM_CUDA_AUDIT").ok().and_then(|v| v.parse().ok()).unwrap_or(64));
+    e > 0 && bucket % e == 0
+}
+
+/// Compares a bucket's device tuples (key order) with the reference counter's. A device that returns wrong counts
+/// must not shape an assembly, so a difference ends the run.
+pub fn audit_bucket<const N: usize>(k: usize, bucket: usize, got: &[(Km<N>, u16, u8)], want: &[(Km<N>, u16, u8)]) {
+    AUDITED.fetch_add(1, Relaxed);
+    if got != want {
+        let at = got.iter().zip(want.iter()).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
+        eprintln!(
+            "[cuda] AUDIT FAILED k={} bucket={}: device returned {} tuples, reference {}; first difference at tuple {}. Stopping: rerun without BM_CUDA_LIB.",
+            k, bucket, got.len(), want.len(), at
+        );
+        std::process::abort();
+    }
+}
+
 pub fn report() {
     let Some(l) = lib() else { return };
     eprintln!(
-        "[cuda] device counted {} buckets ({} tuples) in {} groups; {} buckets went to the CPU counter ({} failed groups)",
-        DEV_BUCKETS.load(Relaxed), TUPLES.load(Relaxed), GROUPS.load(Relaxed), CPU_BUCKETS.load(Relaxed), FAILED_GROUPS.load(Relaxed)
+        "[cuda] device counted {} buckets ({} tuples) in {} groups; {} buckets went to the CPU counter ({} failed groups); {} device buckets recounted on the CPU, all equal",
+        DEV_BUCKETS.load(Relaxed), TUPLES.load(Relaxed), GROUPS.load(Relaxed), CPU_BUCKETS.load(Relaxed), FAILED_GROUPS.load(Relaxed), AUDITED.load(Relaxed)
     );
     let mut t = [0f64; 5];
     if let Some(f) = l.times {
