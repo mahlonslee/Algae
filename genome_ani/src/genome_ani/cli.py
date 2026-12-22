@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .catalog import (API, CYANIDIALES_REPS, DEFAULT_TAXA, FetchError, add_local, build_catalog, check_sketches,
-                      download_genome, extend_catalog, fetch, find_fasta, ncbi_flags)
+from .catalog import (API, CYANIDIALES_REPS, DEFAULT_TAXA, PACKAGED_LISTS, FetchError, add_local, build_catalog, check_sketches,
+                      download_genome, extend_catalog, fetch, find_fasta, genus_left_out, ncbi_flags)
 from .db import DEFAULT_INDEX_SCALED, Database, build_index, sketch_dir, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED
 from .search import (BIN_COLUMNS, DEFAULT_CANDIDATES, DEFAULT_MIN_AF, DEFAULT_MIN_ANI, DEFAULT_MIN_ASSESSED_PCT,
@@ -45,7 +45,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="NCBI API key (or set NCBI_API_KEY): allows more requests a second")
     c.add_argument("--extend", action="append", default=[], metavar="FILE",
                    help="after building, add the assemblies listed in FILE as the extend command does; "
-                        "repeat, or give the word 'default' for the packaged Cyanidiales list")
+                        "repeat, or give the word 'default' for the packaged Cyanidiales list or 'named-species' "
+                        "for the packaged list of other names that cover several species")
     c.add_argument("--api", default=API, help=argparse.SUPPRESS)
 
     e = sub.add_parser("extend", help="add listed assemblies to the catalog, on top of one per species name",
@@ -60,7 +61,8 @@ def _parser() -> argparse.ArgumentParser:
     e.add_argument("--accessions", action="append", default=[], type=Path, metavar="FILE",
                    help="TSV with a column accession and, optionally, organism (the name to give the genome), "
                         "ani_group and note; lines starting with # are skipped; repeat for more files. "
-                        f"Default: the packaged list {CYANIDIALES_REPS.name}")
+                        f"Default: the packaged list {CYANIDIALES_REPS.name}. The word named-species gives the "
+                        "packaged list of other names that cover several species")
     e.add_argument("--group", default="Rhodophyta",
                    help="group for assemblies that are not in catalog_all.tsv (default Rhodophyta)")
     e.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"),
@@ -155,6 +157,10 @@ def _index_scale(db: Path) -> int:
         return DEFAULT_INDEX_SCALED
 
 
+def _lists(names) -> list[Path]:
+    return [PACKAGED_LISTS.get(str(x)) or Path(x) for x in names]
+
+
 def _extend(db: Path, lists: list[Path], group: str, api_key, api: str) -> None:
     r = extend_catalog(db, lists or None, group=group, api_key=api_key, api=api)
     for e, row in r["present"]:
@@ -194,13 +200,13 @@ def _run(args) -> int:
             _log("not found in NCBI (check the name): " + ", ".join(s["taxa_not_found"]))
         _log(f"wrote {args.db / 'catalog.tsv'} (chosen) and catalog_all.tsv (everything, with the reason when not chosen)")
         if args.extend:
-            _extend(args.db, [CYANIDIALES_REPS if x == "default" else Path(x) for x in args.extend],
+            _extend(args.db, _lists(args.extend),
                     "Rhodophyta", args.api_key, args.api)
         return 0
     if args.cmd == "extend":
         if not (args.db / "catalog.tsv").exists():
             raise ValueError(f"no catalog.tsv in {args.db}: run the catalog command first")
-        _extend(args.db, args.accessions, args.group, args.api_key, args.api)
+        _extend(args.db, _lists(args.accessions), args.group, args.api_key, args.api)
         return 0
     if args.cmd == "fetch":
         if not (args.db / "catalog.tsv").exists():
@@ -250,7 +256,7 @@ def _run(args) -> int:
                          candidates=args.candidates, min_screen_hits=args.min_screen_hits,
                          min_window_hits=args.min_window_hits, min_ani=args.min_ani, min_af=args.min_af,
                          min_assessed_pct=args.min_assessed_pct, progress=lambda name: _log(f"  {name}"))
-        bins, hits = result_rows(results, ncbi_flags(args.db))
+        bins, hits = result_rows(results, ncbi_flags(args.db), genus_left_out(args.db))
         with Database(args.db) as db:
             meta = dict(db.meta)
         args.out.mkdir(parents=True, exist_ok=True)

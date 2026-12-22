@@ -1,0 +1,45 @@
+# Named species whose NCBI name covers more than one species: one representative for each 95% ANI group that the
+# one-per-species rule leaves out, for `genome_ani extend --accessions named-species`.
+# Built 2026-12-22 from skani (pyskani, compression 30) within each name, over every assembly up to 100 Mb (97 names,
+# 392 assemblies); a pair is one group at >= 95% ANI over >= 25% of the smaller share. Left out: Cyanidiophyceae (they
+# have their own list), nucleomorph-only assemblies and assemblies under 5 Mb. Some groups may be wrongly named at NCBI.
+accession	organism	ncbi_organism	ani_group	group	note
+GCA_018397955.1	Asparagopsis taxiformis (GCA_018397955.1, own 95% ANI group)	Asparagopsis taxiformis	asparagopsis_taxiformis-1	Rhodophyta	1 assembly; nearest other group 92.18% ANI
+GCA_018397975.1	Asparagopsis taxiformis (GCA_018397975.1, own 95% ANI group)	Asparagopsis taxiformis	asparagopsis_taxiformis-2	Rhodophyta	1 assembly; nearest other group 92.18% ANI
+GCA_963997605.1	Bathycoccus prasinos (GCA_963997605.1, own 95% ANI group)	Bathycoccus prasinos	bathycoccus_prasinos-2	Chlorophyta	6 assemblies; nearest other group 86.34% ANI
+GCA_043250865.1	Bathycoccus prasinos (GCA_043250865.1, own 95% ANI group)	Bathycoccus prasinos	bathycoccus_prasinos-3	Chlorophyta	1 assembly; nearest other group 87.35% ANI
+GCA_003130725.1	Chlorella sorokiniana (GCA_003130725.1, own 95% ANI group)	Chlorella sorokiniana	chlorella_sorokiniana-1	Chlorophyta	5 assemblies; nearest other group 79.71% ANI
+GCA_034642165.1	Chlorella sorokiniana (GCA_034642165.1, own 95% ANI group)	Chlorella sorokiniana	chlorella_sorokiniana-2	Chlorophyta	3 assemblies; nearest other group 83.68% ANI
+GCA_002939045.1	Chlorella sorokiniana (GCA_002939045.1, own 95% ANI group)	Chlorella sorokiniana	chlorella_sorokiniana-3	Chlorophyta	1 assembly; nearest other group 83.1% ANI
+GCA_006782985.1	Chlorella sorokiniana (GCA_006782985.1, own 95% ANI group)	Chlorella sorokiniana	chlorella_sorokiniana-4	Chlorophyta	1 assembly; nearest other group 80.01% ANI
+GCA_034642185.1	Chlorella sorokiniana (GCA_034642185.1, own 95% ANI group)	Chlorella sorokiniana	chlorella_sorokiniana-6	Chlorophyta	1 assembly; nearest other group 83.68% ANI
+GCA_034642255.1	Chlorella sorokiniana (GCA_034642255.1, own 95% ANI group)	Chlorella sorokiniana	chlorella_sorokiniana-7	Chlorophyta	1 assembly; nearest other group 83.1% ANI
+GCA_045788575.1	Chlorella sorokiniana (GCA_045788575.1, own 95% ANI group)	Chlorella sorokiniana	chlorella_sorokiniana-8	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_008119945.1	Chlorella vulgaris (GCA_008119945.1, own 95% ANI group)	Chlorella vulgaris	chlorella_vulgaris-2	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_040182555.1	Coccomyxa subellipsoidea (GCA_040182555.1, own 95% ANI group)	Coccomyxa subellipsoidea	coccomyxa_subellipsoidea-1	Chlorophyta	2 assemblies; no skani match to the other groups
+GCA_937857645.1	Coccomyxa subellipsoidea (GCA_937857645.1, own 95% ANI group)	Coccomyxa subellipsoidea	coccomyxa_subellipsoidea-2	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_963575595.1	Coccomyxa viridis (GCA_963575595.1, own 95% ANI group)	Coccomyxa viridis	coccomyxa_viridis-1	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_019693415.1	Diacronema lutheri (GCA_019693415.1, own 95% ANI group)	Diacronema lutheri	diacronema_lutheri-2	Haptophyta	1 assembly; no skani match to the other groups
+GCA_036940085.2	Discostella pseudostelligera (GCA_036940085.2, own 95% ANI group)	Discostella pseudostelligera	discostella_pseudostelligera-2	Bacillariophyta	1 assembly; nearest other group 92.33% ANI
+GCA_019693425.1	Fistulifera pelliculosa (GCA_019693425.1, own 95% ANI group)	Fistulifera pelliculosa	fistulifera_pelliculosa-1	Bacillariophyta	1 assembly; no skani match to the other groups
+GCA_061228535.1	Fistulifera solaris (GCA_061228535.1, own 95% ANI group)	Fistulifera solaris	fistulifera_solaris-2	Bacillariophyta	1 assembly; no skani match to the other groups
+GCA_061228595.1	Fistulifera solaris (GCA_061228595.1, own 95% ANI group)	Fistulifera solaris	fistulifera_solaris-3	Bacillariophyta	1 assembly; no skani match to the other groups
+GCA_036940125.2	Mediolabrus comicus (GCA_036940125.2, own 95% ANI group)	Mediolabrus comicus	mediolabrus_comicus-2	Bacillariophyta	1 assembly; nearest other group 94.53% ANI
+GCA_977109175.1	Micromonas commoda (GCA_977109175.1, own 95% ANI group)	Micromonas commoda	micromonas_commoda-1	Chlorophyta	15 assemblies; nearest other group 87.2% ANI
+GCA_937871665.1	Micromonas commoda (GCA_937871665.1, own 95% ANI group)	Micromonas commoda	micromonas_commoda-3	Chlorophyta	4 assemblies; nearest other group 90.48% ANI
+GCA_964008085.1	Micromonas commoda (GCA_964008085.1, own 95% ANI group)	Micromonas commoda	micromonas_commoda-4	Chlorophyta	2 assemblies; no skani match to the other groups
+GCA_937873045.1	Micromonas commoda (GCA_937873045.1, own 95% ANI group)	Micromonas commoda	micromonas_commoda-5	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_963979565.1	Micromonas commoda (GCA_963979565.1, own 95% ANI group)	Micromonas commoda	micromonas_commoda-6	Chlorophyta	1 assembly; nearest other group 90.48% ANI
+GCA_043250685.1	Micromonas pusilla (GCA_043250685.1, own 95% ANI group)	Micromonas pusilla	micromonas_pusilla-2	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_964012675.1	Ostreococcus lucimarinus CCE9901 (GCA_964012675.1, own 95% ANI group)	Ostreococcus lucimarinus CCE9901	ostreococcus_lucimarinus-1	Chlorophyta	6 assemblies; no skani match to the other groups
+GCA_937863655.1	Ostreococcus sp. 'lucimarinus' (GCA_937863655.1, own 95% ANI group)	Ostreococcus sp. 'lucimarinus'	ostreococcus_sp._'lucimarinus'-2	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_015712045.2	Parachlorella kessleri (GCA_015712045.2, own 95% ANI group)	Parachlorella kessleri	parachlorella_kessleri-2	Chlorophyta	1 assembly; no skani match to the other groups
+GCA_015148585.1	Pedospumella encystans (GCA_015148585.1, own 95% ANI group)	Pedospumella encystans	pedospumella_encystans-2	Ochrophyta	1 assembly; no skani match to the other groups
+GCA_061228415.1	Phaeodactylum tricornutum (GCA_061228415.1, own 95% ANI group)	Phaeodactylum tricornutum	phaeodactylum_tricornutum-2	Bacillariophyta	1 assembly; no skani match to the other groups
+GCA_038048775.1	Picocystis salinarum (GCA_038048775.1, own 95% ANI group)	Picocystis salinarum	picocystis_salinarum-2	Chlorophyta	1 assembly; nearest other group 89.26% ANI
+GCA_016906385.1	Prototheca wickerhamii (GCA_016906385.1, own 95% ANI group)	Prototheca wickerhamii	prototheca_wickerhamii-2	Chlorophyta	1 assembly; nearest other group 93.28% ANI
+GCA_059731545.1	Skeletonema costatum (GCA_059731545.1, own 95% ANI group)	Skeletonema costatum	skeletonema_costatum-1	Bacillariophyta	2 assemblies; nearest other group 81.99% ANI
+GCA_018806925.1	Skeletonema costatum (GCA_018806925.1, own 95% ANI group)	Skeletonema costatum	skeletonema_costatum-2	Bacillariophyta	1 assembly; nearest other group 81.99% ANI
+GCA_030871285.1	Skeletonema marinoi (GCA_030871285.1, own 95% ANI group)	Skeletonema marinoi	skeletonema_marinoi-2	Bacillariophyta	1 assembly; nearest other group 94.11% ANI
+GCA_036940005.2	Skeletonema menzelii (GCA_036940005.2, own 95% ANI group)	Skeletonema menzelii	skeletonema_menzelii-1	Bacillariophyta	1 assembly; nearest other group 87.04% ANI
+GCA_937857455.1	Trebouxia sp. A1-2 (GCA_937857455.1, own 95% ANI group)	Trebouxia sp. A1-2	trebouxia_sp._a1-2-2	Chlorophyta	1 assembly; no skani match to the other groups

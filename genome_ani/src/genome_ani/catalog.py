@@ -12,7 +12,8 @@ getting them into the database.
   tried again next time.
 * `extend` adds listed assemblies to the catalog on top of the one per species name:
   the packaged list holds one representative per 95% ANI group of the Cyanidiales,
-  where one NCBI species name covers several species.
+  where one NCBI species name covers several species. A second packaged list,
+  `named-species`, does the same for other names, such as Micromonas commoda.
 * `add` sketches local FASTA files: genomes that are not in NCBI, such as JGI
   PhycoCosm assemblies or the Tara Oceans eukaryotic MAGs.
 
@@ -190,6 +191,28 @@ def ncbi_flags(db: Path) -> dict:
     return {}
 
 
+def genus_of(organism: str) -> str:
+    """The genus in an NCBI name: "Micromonas commoda" and "uncultured Micromonas" both give
+    Micromonas. Empty when the name has none."""
+    words = [w for w in organism.replace("[", "").replace("]", "").split() if w.lower() not in UNNAMED]
+    return words[0] if words and words[0][:1].isupper() else ""
+
+
+def genus_left_out(db: Path) -> dict[str, int]:
+    """Genus -> number of assemblies the catalog lists but the database does not hold, so no bin
+    was compared with them. A GenBank copy of a listed RefSeq assembly is not counted: it is the
+    same sequence. Empty when the db has no catalog_all.tsv."""
+    p = Path(db) / "catalog_all.tsv"
+    out: dict[str, int] = {}
+    if p.exists():
+        for r in read_tsv(p):
+            why = r.get("chosen") or ""
+            genus = genus_of(r.get("organism") or "")
+            if genus and why.startswith("no:") and not why.startswith("no: RefSeq copy"):
+                out[genus] = out.get(genus, 0) + 1
+    return out
+
+
 def query_taxon(taxon: str, api_key: str | None = None, api: str = API, exclude_atypical: bool = False,
                 page_size: int = 1000, progress=None) -> list[dict]:
     """Every assembly report under one taxon (name or taxid)."""
@@ -294,12 +317,15 @@ def build_catalog(db: Path, taxa: list[str], *, api_key: str | None = None, api:
 # --------------------------------------------------------------------------- extend
 
 CYANIDIALES_REPS = Path(__file__).parent / "data" / "cyanidiales_95ani_reps.tsv"
+NAMED_SPECIES_REPS = Path(__file__).parent / "data" / "named_species_95ani_reps.tsv"
+PACKAGED_LISTS = {"default": CYANIDIALES_REPS, "named-species": NAMED_SPECIES_REPS}
 _ASSEMBLY = re.compile(r"^GC[AF]_(\d+)(?:\.\d+)?$")
 
 
 def read_accession_list(path: Path) -> list[dict]:
     """A list of assemblies to add: TSV with a column `accession` and, optionally,
-    `organism` (the name to file the genome under), `ani_group` and `note`.
+    `organism` (the name to file the genome under), `ani_group`, `group` (its algal group)
+    and `note`.
     Lines starting with # are comments."""
     with open(path, newline="", encoding="utf-8-sig") as fh:
         lines = [ln for ln in fh.read().splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
@@ -382,7 +408,7 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
     def add(e: dict, row: dict) -> None:
         row = dict(row)
         row["organism"] = e.get("organism") or row.get("organism", "")
-        row["group"] = row.get("group") or group
+        row["group"] = e.get("group") or row.get("group") or group
         row["chosen"] = reason(e)
         catalog.append(row)
         in_catalog[_same_assembly(row["id"])] = row

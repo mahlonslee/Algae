@@ -260,7 +260,7 @@ def test_cli_search_shows_ncbi_flag(db, genomes, tmp_path):
     assert rows["div1"]["best_ref"] == "refA"
     assert rows["div1"]["best_ref_ncbi_flag"] == "contaminated; genome length too large"
     assert rows["unrelated"]["best_ref_ncbi_flag"] == ""
-    assert list(rows["div1"])[-1] == "best_ref_ncbi_flag"
+    assert list(rows["div1"])[-2:] == ["best_ref_ncbi_flag", "genus_not_compared"]   # appended in this order
     hits = read_tsv(out / "ani_hits.tsv")
     assert hits and all(h["ncbi_flag"] == ("contaminated; genome length too large" if h["ref"] == "refA" else "")
                         for h in hits)

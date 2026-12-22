@@ -513,7 +513,7 @@ def held_back_only_by_rrna(qc: dict | None) -> bool:
 
 
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
-                    "low_assessed_fraction")
+                    "low_assessed_fraction", "unchecked_assemblies_in_genus")
 # pyskani's second opinion ([ani] skani_check): review flags only, never a change of call
 SKANI_REVIEW_FLAGS = ("skani_says_new", "skani_says_known", "skani_unchecked")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
