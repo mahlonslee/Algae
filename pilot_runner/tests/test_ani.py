@@ -438,3 +438,34 @@ def test_ani_inputs_use_cleaned_nuclear_contigs(tmp):
         f.unlink()
     # euk_qc ran with --no-fasta: whole bins
     assert ani_inputs(cfg, qc, kept) == {"b1": kept / "b1.fa", "b2": kept / "b2.fa", "b4": kept / "b4.fa"}
+
+
+@pytest.mark.parametrize("caps", [False, True])
+def test_report_two_species_mix_flags_and_caps_hq(tmp, caps):
+    """genome_ani two_species_mix (12% or more of the bin closer to a second species): a review
+    flag on every bin, the share in ani_mix_pct; with [report] mix_caps_hq an HQ bin is graded MQ
+    (over MIMAG's 10%), and without it (the default) the grade stays."""
+    cfg, store = setup(tmp, mix_caps_hq=caps)
+    _, base = make_report(cfg, store)
+    bins = [b for b in base["bins"] if b["job"] == "SRR0000002" and b["kind"] == "nuclear_bin"]
+    assert any(b["tier"] == "HQ" for b in bins)
+    rows = [dict(ani_row(b["bin"], "known_species", "97.30", "80.0", "GCA_9.1", "Microchloropsis gaditana",
+                         flags="two_species_mix"), second_closer_pct="38.2", mix_with="Microchloropsis salina")
+            for b in bins]
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", rows)
+    _, rep = make_report(cfg, store)
+    for b in bins:
+        m = by(rep["bins"], job="SRR0000002", bin=b["bin"])
+        assert "ani_two_species_mix" in m["needs_review"]
+        assert m["ani_mix_pct"] == "38.2" and m["ani_mix_with"] == "Microchloropsis salina"
+        assert m["qc_tier"] == b["qc_tier"]
+        capped = caps and b["tier"] == "HQ"
+        assert m["tier"] == ("MQ" if capped else b["tier"])
+        assert ("two_species_mix_caps_hq" in m["needs_review"]) == capped
+
+
+def test_bad_mix_caps_hq_setting(tmp):
+    raw = base_config(tmp)
+    raw["report"] = {"mix_caps_hq": "yes"}
+    with pytest.raises(ConfigError, match="mix_caps_hq"):
+        config_from_dict(raw)

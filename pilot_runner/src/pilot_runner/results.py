@@ -125,6 +125,7 @@ class NoveltyRules:
     tax: object = None
     placement_time: bool = False                      # the cut-offs placement used (from meta.json)
     needs_genome: bool = True                         # [report] novelty_needs_genome
+    mix_caps_hq: bool = False                         # [report] mix_caps_hq
 
     @classmethod
     def load(cls, path: Path | str | None, tax, refs: Path | str | None = None) -> "NoveltyRules":
@@ -514,7 +515,11 @@ def held_back_only_by_rrna(qc: dict | None) -> bool:
 
 
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
-                    "low_assessed_fraction", "unchecked_assemblies_in_genus")
+                    "low_assessed_fraction", "unchecked_assemblies_in_genus", "two_species_mix")
+# genome_ani two_species_mix: 12% or more of the bin is closer to a second species in the catalog,
+# which markers miss when the two are sisters (shared single-copy genes). Over MIMAG's 10%
+# contamination for HQ, so with [report] mix_caps_hq an HQ bin with it is graded MQ.
+MIX_CAPS_TIER = {"HQ": "MQ"}
 # pyskani's second opinion ([ani] skani_check): review flags only, never a change of call
 SKANI_REVIEW_FLAGS = ("skani_says_new", "skani_says_known", "skani_unchecked")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
@@ -670,6 +675,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     review += [f"ani_{f}" if not f.startswith("ani_") else f for f in a_flags if f in ANI_REVIEW_FLAGS]
     if ani.get("skani_flag") in SKANI_REVIEW_FLAGS:
         review.append(ani["skani_flag"])
+    if rules.mix_caps_hq and "two_species_mix" in a_flags and tier in MIX_CAPS_TIER:
+        tier = MIX_CAPS_TIER[tier]
+        review.append("two_species_mix_caps_hq")
     ani_org = ani.get("best_organism", "")
     borderline = "ani_near_cutoff" in a_flags
     if ani_call == "known_species" and borderline and call.startswith(("new_", "organelle:new_")):
@@ -795,6 +803,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "plastid_tree_support": (pp or {}).get("tree_support", ""),
         "ani_call": ani_call, "ani": ani.get("ani", ""), "ani_af": ani.get("af_query", ""),
         "ani_ref": ani.get("best_ref", ""), "ani_organism": ani_org, "ani_group": ani.get("best_group", ""),
+        "ani_mix_pct": ani.get("second_closer_pct", ""), "ani_mix_with": ani.get("mix_with", ""),
         "first_genome": "yes" if first_genome else "",
         "organelle_protein_loci": prot.get("loci", ""), "organelle_protein_close": prot.get("close", ""),
         "organelle_protein_taxid": prot.get("taxid", ""), "organelle_protein_taxid_loci": prot.get("taxid_loci", ""),
@@ -919,7 +928,8 @@ BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind
                "organelle_protein_loci", "organelle_protein_close", "organelle_protein_taxid",
                "organelle_protein_taxid_loci", "organelle_protein_median",
                "novelty", "novelty_basis", "novelty_source", "call", "algal", "algal_group", "novel_candidate",
-               "matches_expected_genus", "needs_review", "class", "flags", "reasons"]
+               "matches_expected_genus", "needs_review", "class", "flags", "reasons",
+               "ani_mix_pct", "ani_mix_with"]   # appended: genome_ani two_species_mix
 
 
 # --------------------------------------------------------------------------- roll-up
@@ -1164,6 +1174,7 @@ def report_settings(cfg: Config, thresholds: str | Path | None = None, out: str 
     rules = NoveltyRules.load(expand(th), _markers_taxonomy(cfg), expand(cfg.raw["place"]["refs"]))
     out_dir = expand(out) or expand(rep["out"]) or cfg.data / "report"
     rules.needs_genome = bool(rep.get("novelty_needs_genome", True))
+    rules.mix_caps_hq = bool(rep.get("mix_caps_hq", False))
     tiers = [str(t) for t in rep["count_tiers"]]
     bad = [t for t in tiers if t not in TIER_ORDER]
     if bad or not tiers:

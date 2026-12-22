@@ -201,6 +201,9 @@ DEFAULTS: dict = {
         # looked and found no genome of the species (new_species or no_close_genome), and a genome of a
         # relative over a quarter of the bin caps the claim at a new species. false: markers alone.
         "novelty_needs_genome": True,
+        # genome_ani two_species_mix (12% or more of the bin closer to a second catalog species):
+        # always a review flag; true also grades such an HQ bin MQ (over MIMAG's 10% for HQ)
+        "mix_caps_hq": False,
         "after_each_job": True,       # refresh the report with pilot_summary.tsv
         "controls_file": "",          # JSON overriding the positive controls' expected values (controls.py)
     },
@@ -438,6 +441,8 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[ani] extra_args must be a list of strings")
     if not isinstance(cfg.raw["report"]["novelty_needs_genome"], bool):
         raise ConfigError("[report] novelty_needs_genome: true or false")
+    if not isinstance(cfg.raw["report"]["mix_caps_hq"], bool):
+        raise ConfigError("[report] mix_caps_hq: true or false")
     if not isinstance(an["skani_check"], bool):
         raise ConfigError("[ani] skani_check must be true or false")
     if not isinstance(an["skani_genomes"], str):

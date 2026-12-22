@@ -69,7 +69,8 @@ BIN_COLUMNS = ["bin", "bp", "windows", "assessed_windows", "assessed_bp", "asses
                "call", "ani", "af_query", "af_ref", "best_ref", "best_organism", "best_group",
                "second_ref", "second_ani", "second_af_query", "references_hit", "flags",
                "best_ref_ncbi_flag",     # appended: NCBI marks the best reference atypical (why)
-               "genus_not_compared"]     # appended: assemblies of the genera hit that are not in the database
+               "genus_not_compared",     # appended: assemblies of the genera hit that are not in the database
+               "second_closer_pct", "mix_with"]   # appended: two_species_mix
 UNCHECKED_GENUS = "unchecked_assemblies_in_genus"
 
 
@@ -99,6 +100,7 @@ class Hit:
     aligned: int = 0
     assessed: int = 0
     shared: int = 0
+    idents: dict = field(default_factory=dict, repr=False)   # assessed-window index -> identity
 
 
 @dataclass
@@ -113,6 +115,8 @@ class BinResult:
     hits: list[Hit] = field(default_factory=list)
     best: Hit | None = None
     flags: list[str] = field(default_factory=list)
+    second_closer_pct: float | None = None   # bp share of the bin closer to another species than to best
+    mix_with: str = ""                       # that other species
 
     @property
     def assessed_pct(self) -> float:
@@ -183,7 +187,7 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
         h = Hit(gid, counts[gid], ref=db.genomes[gid], assessed=len(assessed))
         ident_bp = 0.0
         aligned_bp = 0
-        for w in assessed:
+        for wi, w in enumerate(assessed):
             n = 0
             for v in w.values:
                 j = bisect_left(ref, v)
@@ -193,7 +197,9 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
             if n >= min_window_hits:
                 h.aligned += 1
                 wbp = w.end - w.start
-                ident_bp += ani_from_containment(n / len(w.values), k) * wbp
+                ident = ani_from_containment(n / len(w.values), k)
+                h.idents[wi] = ident
+                ident_bp += ident * wbp
                 aligned_bp += wbp
         if h.aligned:
             h.ani = ident_bp / aligned_bp
@@ -228,12 +234,55 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
         best_species = res.best.ref.organism.split()[:2]
         if any(h.ref.organism.split()[:2] != best_species for h in good[1:] if (h.ani or 0) >= min_ani):
             res.flags.append("two_species_at_95")
+    mix_signals(res, assessed, min_af)
+    if res.best is not None and (res.second_closer_pct or 0) >= MIX_SECOND_PCT:
+        res.flags.append(MIX_FLAG)
     if res.assessed_pct < min_assessed_pct:
         # most of the bin is in windows too sparse to assess (short contigs): the AF says
         # nothing about them, so no call either way; the hits are still reported
         res.call = "not_assessed"
         res.flags.append("low_assessed_fraction")
     return res
+
+
+# Two genomes in one bin (two_species_mix). A bin that merges two sister species (95 to 96% ANI;
+# mock v2's Microchloropsis pair, mock v1's Bathycoccus pair) shares single-copy markers between
+# them, so marker duplication stays low while 40% of the bin is the other species. The windows
+# show it when both species have a genome in the catalog: second_closer_pct is the share of the
+# bin's assessed bp whose windows are at least MIX_DELTA points closer to another named species
+# among the hits (aligned to at least min_af of the bin) than to the best one. A single genome sits
+# between two references evenly: on 23 pilot bins (Micromonas, Ostreococcus, Bathycoccus and
+# Microchloropsis, many with a second name at 99%) it read 0 to 4.3%, and on a CCMP1894 bin against
+# the CCMP526 and M. salina genomes 6.3%. Simulated M. gaditana + M. salina bins read 15.7% (10% of
+# the bin from the sister), 24.4% (20%) and 41.8% (40%). A merge whose sister has no genome in the
+# catalog is not seen here: one strain's windows vary too much along the genome to tell a 10 to 20%
+# admixture from strain divergence by identity alone.
+MIX_FLAG = "two_species_mix"
+MIX_DELTA = 1.5
+MIX_SECOND_PCT = 12.0
+MIX_MIN_WINDOWS = 20
+
+
+def _species(organism: str) -> tuple:
+    return tuple(organism.split()[:2])
+
+
+def mix_signals(res: BinResult, assessed: list[Window], min_af: float) -> None:
+    """Fill res.second_closer_pct and res.mix_with (see MIX_* above)."""
+    b = res.best
+    if b is None or b.ani is None or len(b.idents) < MIX_MIN_WINDOWS:
+        return
+    wbp = [w.end - w.start for w in assessed]
+    total = sum(wbp)
+    best_sp = _species(b.ref.organism)
+    others = [h for h in res.hits if h is not b and h.af_query >= min_af and _species(h.ref.organism) != best_sp]
+    best_pct = 0.0
+    for h in others[:3]:
+        closer = sum(wbp[i] for i, v in h.idents.items() if v - b.idents.get(i, 0.0) >= MIX_DELTA)
+        pct = 100.0 * closer / total if total else 0.0
+        if pct > best_pct:
+            best_pct, res.mix_with = pct, h.ref.organism
+    res.second_closer_pct = best_pct
 
 
 def search(db_path: str | Path, fastas: list[Path], *, threads: int = 1, window: int = DEFAULT_WINDOW,
@@ -306,6 +355,7 @@ def result_rows(results: list[BinResult], ncbi_flags: dict | None = None,
             "references_hit": len(r.hits), "flags": ",".join(r.flags + ([UNCHECKED_GENUS] if unchecked else [])),
             "best_ref_ncbi_flag": nf.get(g.id, "") if g else "",
             "genus_not_compared": unchecked,
+            "second_closer_pct": _fmt(r.second_closer_pct, 1), "mix_with": r.mix_with,
         })
         for i, h in enumerate(r.hits, 1):
             gg = h.ref
