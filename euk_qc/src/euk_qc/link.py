@@ -165,16 +165,21 @@ def components(rrna_unitigs: set[str], adj, bins_of, max_hops: int) -> list[set[
     for start in sorted(rrna_unitigs):
         if start in seen:
             continue
-        comp, q = {start}, deque([(start, 0)])
+        # hops from the nearest rRNA unitig of the component. A unitig first reached the long way
+        # round is walked again when a shorter way turns up, so the result does not depend on the
+        # order in which a set yields the neighbours (which changes from one Python run to the next)
+        dist, q = {start: 0}, deque([start])
         while q:
-            u, d = q.popleft()
+            u = q.popleft()
             for v in adj.get(u, ()):
-                if v in comp or v in bins_of:
+                if v in bins_of:
                     continue
                 # another rRNA unitig always joins (same array); spacers only within max_hops
-                if v in rrna_unitigs or d + 1 <= max_hops:
-                    comp.add(v)
-                    q.append((v, 0 if v in rrna_unitigs else d + 1))
+                d = 0 if v in rrna_unitigs else dist[u] + 1
+                if d <= max_hops and d < dist.get(v, max_hops + 1):
+                    dist[v] = d
+                    q.append(v)
+        comp = set(dist)
         seen |= comp
         comps.append(comp)
     return comps
@@ -235,7 +240,7 @@ def link(graph_dir: Path, paths_files, out_dir: Path, *, bins_dir: Path | None =
         cdepth = statistics.median(dvals) if dvals else None
         con = contacts(comp, adj, pairs, bins_of, p)
         total = sum(v[0] for v in con.values())
-        ranked = sorted(con.items(), key=lambda kv: -kv[1][0])
+        ranked = sorted(con.items(), key=lambda kv: (-kv[1][0], kv[0]))
         base = {"component": f"rdna{i}", "rrna_types": ",".join(types),
                 "rrna_unitigs": ",".join(f"u{u}" for u in r_units), "component_unitigs": len(comp),
                 "component_bp": comp_bp, "component_depth": round(cdepth, 1) if cdepth else "",

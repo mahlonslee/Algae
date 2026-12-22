@@ -230,6 +230,20 @@ def test_link_rrna_ties_the_array_to_its_bin(tmp_path):
     assert fa[0] == ">binA|rdna1|u50" and len(fa[1]) == 6500 and len(fa) == 2   # only the linked 18S
 
 
+def test_component_does_not_depend_on_neighbour_order():
+    # R1-a-b-c is three hops, R1-x-R2-c one hop from R2, so d and e are within three hops of an
+    # rRNA unitig whichever way the walk goes first. Lists fix the order a set would give at random
+    edges = [("R1", "a"), ("a", "b"), ("b", "c"), ("R1", "x"), ("x", "R2"), ("R2", "c"), ("c", "d"), ("d", "e")]
+    for flip in (False, True):
+        adj = {}
+        for a, b in edges:
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+        if flip:
+            adj = {u: vs[::-1] for u, vs in adj.items()}
+        assert lk.components({"R1", "R2"}, adj, {}, 3) == [{"R1", "R2", "a", "b", "c", "d", "e", "x"}]
+
+
 def test_link_rrna_read_pairs_can_outvote_a_stray_edge(tmp_path):
     g, paths, hits = _graph(tmp_path, extra_pairs=[(70, 1, 20)])
     rows = {r["rrna_unitigs"]: r for r in lk.link(g, [paths], tmp_path / "out", hits_tsv=hits)}
