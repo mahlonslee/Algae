@@ -14,6 +14,8 @@
 //
 // Build (GPU):  nvcc -O2 -std=c++17 -o bm_gpu_count bm_gpu_count.cu
 // Build (CPU):  g++ -O2 -std=c++17 -DNO_CUDA -x c++ -o bm_gpu_count_cpu bm_gpu_count.cu
+// Build (library for the assembler, see src/cuda_seam.rs):
+//               nvcc -O2 -std=c++17 -DBM_LIB -shared -Xcompiler -fPIC -o libbm_cuda_count.so bm_gpu_count.cu
 // Build (device path on the CPU, needs the Thrust headers from NVIDIA/cccl):
 //   g++ -O2 -std=c++17 -DBM_THRUST_CPP -DTHRUST_DEVICE_SYSTEM=THRUST_DEVICE_SYSTEM_CPP -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK
 //       -I<cccl>/thrust -I<cccl>/libcudacxx/include -I<cccl>/cub -x c++ -o bm_gpu_count_tcpp bm_gpu_count.cu
@@ -146,6 +148,23 @@ struct RawBatch {
         n_occ = 0;
     }
 };
+
+// The same batch as plain pointers, which is what the library entry point receives from the assembler.
+struct RawView {
+    uint32_t k;
+    int W;
+    const uint8_t* bytes;
+    uint64_t n_bytes;
+    const uint32_t* off;
+    const uint64_t* meta;
+    const uint32_t* bkt;
+    const uint32_t* ks;
+    uint32_t n_rec;
+    uint64_t n_occ;
+};
+static RawView view_of(const RawBatch& r) {
+    return RawView{r.k, r.W, r.bytes.data(), r.bytes.size(), r.off.data(), r.meta.data(), r.bkt.data(), r.ks.data(), (uint32_t)r.off.size(), r.n_occ};
+}
 
 static double now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -379,7 +398,7 @@ struct GpuTimes {
 
 // Counts one batch on the device. With `raw` set the records are decoded on the device; otherwise the host's
 // expanded occurrences `o` are uploaded.
-static void count_gpu(const Occ& o, const RawBatch* raw, uint32_t min_c, uint32_t has_junc, Tuples& t, GpuTimes& tm) {
+static void count_gpu(const Occ& o, const RawView* raw, uint32_t min_c, uint32_t has_junc, Tuples& t, GpuTimes& tm) {
     const size_t n = raw ? (size_t)raw->n_occ : o.size();
     const int W = raw ? raw->W : o.W;
     double t0 = now();
@@ -388,11 +407,11 @@ static void count_gpu(const Occ& o, const RawBatch* raw, uint32_t min_c, uint32_
     thrust::device_vector<uint32_t> dbkt;
     double t1;
     if (raw) {
-        thrust::device_vector<uint8_t> dbytes(raw->bytes.begin(), raw->bytes.end());
-        thrust::device_vector<uint32_t> doff(raw->off.begin(), raw->off.end());
-        thrust::device_vector<uint64_t> dmeta(raw->meta.begin(), raw->meta.end());
-        thrust::device_vector<uint32_t> drb(raw->bkt.begin(), raw->bkt.end());
-        thrust::device_vector<uint32_t> dks(raw->ks.begin(), raw->ks.end());
+        thrust::device_vector<uint8_t> dbytes(raw->bytes, raw->bytes + raw->n_bytes);
+        thrust::device_vector<uint32_t> doff(raw->off, raw->off + raw->n_rec);
+        thrust::device_vector<uint64_t> dmeta(raw->meta, raw->meta + raw->n_rec);
+        thrust::device_vector<uint32_t> drb(raw->bkt, raw->bkt + raw->n_rec);
+        thrust::device_vector<uint32_t> dks(raw->ks, raw->ks + raw->n_rec);
         for (int w = 0; w < W; w++) dk[w].resize(n);
         dval.resize(n);
         dbkt.resize(n);
@@ -416,7 +435,7 @@ static void count_gpu(const Occ& o, const RawBatch* raw, uint32_t min_c, uint32_
         }
         ex.top_word = (2 * (raw->k - 1)) / 64;
         ex.top_bit = (2 * (raw->k - 1)) % 64;
-        thrust::for_each(thrust::counting_iterator<uint32_t>(0), thrust::counting_iterator<uint32_t>((uint32_t)raw->off.size()), ex);
+        thrust::for_each(thrust::counting_iterator<uint32_t>(0), thrust::counting_iterator<uint32_t>(raw->n_rec), ex);
         cudaDeviceSynchronize();
         t1 = now();
         tm.expand += t1 - tu;
@@ -547,6 +566,48 @@ struct KStat {
 #endif
 };
 
+#if defined(BM_LIB) && !defined(NO_CUDA)
+static GpuTimes g_lib_times;
+extern "C" void bm_cuda_times(double* out5) {
+    out5[0] = g_lib_times.upload;
+    out5[1] = g_lib_times.expand;
+    out5[2] = g_lib_times.sort;
+    out5[3] = g_lib_times.reduce;
+    out5[4] = g_lib_times.download;
+}
+// Library entry point for the assembler (built with -DBM_LIB as a shared library, loaded at run time through
+// BM_CUDA_LIB). Counts one group of buckets. Inputs are the group's packed base bytes and per-record descriptors as
+// in RawBatch; `bkt` holds each record's bucket index within the group. On success returns 0 and sets the outputs
+// to arrays owned by the library, valid until the next call from any thread: `*out_n` tuples in (bucket, key)
+// order, key word w at out_keys[w][i], value in bits 0-15 and edge bits in bits 16-23 of out_fin[i], bucket index
+// in out_bkt[i]. Any device failure returns 1 and the caller counts the group on the CPU. Not re-entrant: the
+// caller serialises calls.
+extern "C" int bm_cuda_count_group(const uint8_t* bytes, uint64_t n_bytes, const uint32_t* off, const uint64_t* meta, const uint32_t* bkt, const uint32_t* ks,
+                                   uint32_t n_rec, uint64_t n_occ, uint32_t k, uint32_t words, uint32_t min_c, uint32_t has_junc,
+                                   uint64_t* out_n, const uint64_t** out_keys, const uint32_t** out_fin, const uint32_t** out_bkt) {
+    static Tuples t;
+    GpuTimes& tm = g_lib_times;
+    if (words < 1 || words > 4 || k < 2 || k > 32 * words || n_occ == 0 || n_occ > 0xFFFFFFFFull) return 1;
+    try {
+        for (auto& v : t.key) v.clear();
+        t.fin.clear();
+        t.bkt.clear();
+        RawView rv{k, (int)words, bytes, n_bytes, off, meta, bkt, ks, n_rec, n_occ};
+        Occ none;
+        count_gpu(none, &rv, min_c, has_junc, t, tm);
+    } catch (const std::exception& e) {
+        fprintf(stderr, "[bm_cuda] device error: %s\n", e.what());
+        return 1;
+    }
+    *out_n = t.fin.size();
+    for (uint32_t w = 0; w < words; w++) out_keys[w] = t.key[w].data();
+    *out_fin = t.fin.data();
+    *out_bkt = t.bkt.data();
+    return 0;
+}
+#endif
+
+#ifndef BM_LIB
 int main(int argc, char** argv) {
     std::string path, mode = "cpu", expand_on = "gpu";
     size_t max_occ = 8u << 20;
@@ -590,7 +651,8 @@ int main(int argc, char** argv) {
         if (raw.n_occ > 0) {
             double t0 = now();
 #ifndef NO_CUDA
-            if (mode != "cpu") count_gpu(occ, dev_expand ? &raw : nullptr, b0.min_c, b0.has_junc, t, st.g);
+            RawView rv = view_of(raw);
+            if (mode != "cpu") count_gpu(occ, dev_expand ? &rv : nullptr, b0.min_c, b0.has_junc, t, st.g);
             else
 #endif
                 count_cpu(occ, b0.min_c, b0.has_junc, t);
@@ -726,3 +788,4 @@ int main(int argc, char** argv) {
     printf("RESULT: %s\n", pass ? "PASS" : any ? "FAIL" : "NOTHING CHECKED");
     return pass ? 0 : 1;
 }
+#endif

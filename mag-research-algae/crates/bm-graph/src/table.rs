@@ -2527,6 +2527,8 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
         let by_buck_m: Vec<Mutex<Vec<Vec<u8>>>> = by_buck.into_iter().map(Mutex::new).collect();
         let bl_bits: usize = (auto_est.saturating_mul(16) / SK_BUCKS).next_power_of_two().clamp(1 << 17, L2_BLOOM_BITS);
         let bl_mask: usize = bl_bits - 1;
+        // CUDA counter backend (see cuda_seam.rs): counts the whole bucket batch on the device before the loop.
+        let dev_sub = if crate::cuda_seam::enabled() { Some(crate::cuda_seam::count_stage::<N>(&by_buck_m, k, min_c, has_junc)) } else { None };
         let nd: usize = par_fold(
             sk_per_batch,
             1,
@@ -2560,7 +2562,9 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                         None
                     };
                     // Stand-in backend: its tuples (when it returns any) are committed in place of the production ones.
-                    let seam_sub = if crate::seam::substitute() {
+                    let seam_sub = if let Some(ds) = &dev_sub {
+                        ds[bi].lock().unwrap().take()
+                    } else if crate::seam::substitute() {
                         crate::seam::backend_count_bucket::<N>(&chunks, k, &c, min_c, has_junc, b_lo + bi)
                     } else {
                         None
@@ -2571,7 +2575,9 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     let l2_two_pass_min: usize = 64;
                     #[cfg(not(test))]
                     let l2_two_pass_min: usize = if bloom_prefilter || max_ram_gb > 0.0 { 4096 } else { 65536 };
-                    if min_c >= 2 && tot_bytes >= l2_two_pass_min {
+                    if dev_sub.is_some() && seam_sub.is_some() && seam_ref.is_none() {
+                        // The device already counted this bucket; its tuples are committed below.
+                    } else if min_c >= 2 && tot_bytes >= l2_two_pass_min {
                         // Exact 2-subpass L1/L2-cache-resident singleton pre-filter with seen2 skip + 8-way prefetch:
                         // Sub-pass 1 records >=2x candidates + forced/junc into BOTH seen2 and LocalMap;
                         // Sub-pass 2 skips 1x-only singletons via seen2 and computes 100% exact counts and obs_adj.

@@ -26,6 +26,7 @@ mod peel;
 mod polish;
 mod readpath_gc;
 mod retire;
+mod cuda_seam;
 mod seam;
 mod softflow;
 mod table;
@@ -1579,4 +1580,5 @@ fn main() {
         eprintln!("[bm-graph] k={} done at {:.1}s", k, t0.elapsed().as_secs_f64());
     }
     seam::report();
+    cuda_seam::report();
 }
