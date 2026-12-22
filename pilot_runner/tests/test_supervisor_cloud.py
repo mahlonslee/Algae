@@ -93,3 +93,51 @@ def test_a_result_that_comes_back_during_the_wait_is_finished(tmp, monkeypatch):
     assert wait_for(lambda: state(cfg, NAMES[0])["status"] == "done", 60)
     t.join(60)
     assert not t.is_alive() and out["rc"] == 0       # ends as soon as nothing is left at the cloud
+
+
+@pytest.mark.parametrize("damage", ["sha256", "cloud_failed", "missing_summary"])
+def test_a_bad_cloud_result_fails_the_job_once(tmp, monkeypatch, damage):
+    """A result that is in the inbox but cannot be taken in fails the job (StageError in
+    remote_qc.take_result); it is not left at qc 'remote' to be handed out after every cooldown."""
+    import json
+    import tarfile
+    cfg, _ = remote_setup(tmp, n=1)
+    name = NAMES[0]
+    s = make(cfg, cooldown_s=0.2, only=[name])
+    assert run_with_timeout(s, 60) == 0
+    assert cloud(tmp, name, monkeypatch) == 0
+    res_json, res_tar = tmp / "inbox" / f"{name}.qcres.json", tmp / "inbox" / f"{name}.qcres.tar.gz"
+    if damage == "sha256":
+        with open(res_tar, "ab") as fh:
+            fh.write(b"x")
+    elif damage == "cloud_failed":
+        res = json.loads(res_json.read_text())
+        res_json.write_text(json.dumps(dict(res, status="failed", error="DIAMOND ran out of memory")))
+    else:   # a well-formed package without euk_qc/summary.tsv
+        import hashlib
+        with tarfile.open(res_tar, "w:gz") as tar:
+            pass
+        res = json.loads(res_json.read_text())
+        res_json.write_text(json.dumps(dict(res, sha256=hashlib.sha256(res_tar.read_bytes()).hexdigest())))
+    s2 = make(cfg, cooldown_s=0.2, only=[name])
+    spawned = spy_spawns(s2)
+    assert run_with_timeout(s2, 60) == 0
+    st = state(cfg, name)
+    assert st["status"] == "failed" and st["stages"]["qc"]["status"] == "failed", st
+    assert spawned == [(name, "lane")]                  # one worker took it in and failed it; no loop
+    assert count(tmp, "bm-graph") == 1
+
+
+def test_an_unreadable_result_note_leaves_the_job_parked(tmp, monkeypatch):
+    """A result whose .qcres.json cannot be read (cut off in the copy) does not count as back:
+    the job stays at the cloud, no worker is started for it, and the supervisor still ends."""
+    cfg, _ = remote_setup(tmp, n=1)
+    name = NAMES[0]
+    assert run_with_timeout(make(cfg, cooldown_s=0.2, only=[name]), 60) == 0
+    assert cloud(tmp, name, monkeypatch) == 0
+    res_json = tmp / "inbox" / f"{name}.qcres.json"
+    res_json.write_text(res_json.read_text()[:20])
+    s = make(cfg, cooldown_s=0.2, only=[name])
+    spawned = spy_spawns(s)
+    assert run_with_timeout(s, 60) == 0
+    assert spawned == [] and state(cfg, name)["stages"]["qc"]["status"] == "remote"
