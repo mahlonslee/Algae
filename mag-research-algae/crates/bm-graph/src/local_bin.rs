@@ -8,7 +8,7 @@
 use crate::graph::Graph;
 use crate::kmer::DNA;
 use crate::m0_mapper::M0Profile;
-use crate::paths::{Mapped, GAP};
+use crate::paths::Mapped;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -423,7 +423,7 @@ pub fn write_gfa_with_paths(
     g: &Graph,
     m: &Mapped,
     rl: f64,
-    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<u32>)],
+    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<i32>)],
 ) -> usize {
     write_gfa(path, g, m, rl);
     if gfa_paths.is_empty() {
@@ -445,12 +445,9 @@ pub fn write_gfa_with_paths(
         } else {
             let mut cs = Vec::with_capacity(nodes.len() - 1);
             for i in 0..nodes.len() - 1 {
-                let ov = ovls.get(i).copied().unwrap_or(g.k.saturating_sub(1) as u32);
-                if ov == GAP {
-                    cs.push("0M".to_string());
-                } else {
-                    cs.push(format!("{}M", ov));
-                }
+                let ov = ovls.get(i).copied().unwrap_or(g.k.saturating_sub(1) as i32);
+                // GFA1 has no gap operator: a join with fill bases between the unitigs is written as 0M
+                cs.push(format!("{}M", ov.max(0)));
             }
             cs.join(",")
         };
@@ -669,7 +666,7 @@ mod tests {
         let bub_p = dir.join("bubbles.tsv");
 
         let paths = vec![
-            ("ctg0_len300".to_string(), vec![(0, false), (1, false), (3, true)], vec![118, GAP]),
+            ("ctg0_len300".to_string(), vec![(0, false), (1, false), (3, true)], vec![118, -10]),
             ("ctg1_len140_node".to_string(), vec![(2, false)], vec![]),
         ];
         let np = write_gfa_with_paths(gfa_p.to_str().unwrap(), &g, &m, 150.0, &paths);

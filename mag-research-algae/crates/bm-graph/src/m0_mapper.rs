@@ -9,7 +9,7 @@
 // Runs strictly AFTER contigs.fa is finalized -> 100.000% byte-identical contigs vs rasm-5.2-48c4fab!
 use crate::graph::Graph;
 use crate::io::{par_fold, par_sort_by, FxHashMap, Reads};
-use crate::paths::{entry_end, exit_end, lkey, GAP};
+use crate::paths::{entry_end, exit_end, lkey};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
@@ -1059,7 +1059,7 @@ struct CtgSpan {
 
 fn build_ctg_spans(
     g: &Graph,
-    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<u32>)],
+    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<i32>)],
     trim_left: &[usize],
     target_lens: &[usize],
 ) -> Vec<Vec<CtgSpan>> {
@@ -1084,12 +1084,9 @@ fn build_ctg_spans(
                 }
             }
             if i + 1 < nodes.len() {
-                let ov = ovls.get(i).copied().unwrap_or(km1 as u32);
-                if ov == GAP {
-                    off += ulen + 10;
-                } else {
-                    off += ulen.saturating_sub(ov as usize);
-                }
+                // Signed: a negative overlap is fill sequence between the two unitigs.
+                let ov = ovls.get(i).copied().unwrap_or(km1 as i32) as i64;
+                off = (off as i64 + ulen as i64 - ov).max(0) as usize;
             }
         }
         out.push(spans);
@@ -1104,7 +1101,7 @@ fn build_ctg_spans(
 pub fn map_reads_m0(
     g: &Graph,
     recs: &[(String, Vec<u8>)],
-    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<u32>)],
+    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<i32>)],
     trim_left: &[usize],
     reads: &Reads,
     threads: usize,
@@ -1117,7 +1114,7 @@ pub fn map_reads_m0(
 pub fn map_reads_m0_ex(
     g: &Graph,
     recs: &[(String, Vec<u8>)],
-    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<u32>)],
+    gfa_paths: &[(String, Vec<(u32, bool)>, Vec<i32>)],
     trim_left: &[usize],
     reads: &Reads,
     threads: usize,
@@ -1656,7 +1653,7 @@ pub fn load_paths_for_recs(
     recs: &[(String, Vec<u8>)],
     paths_tsv: &str,
     k: usize,
-) -> Vec<(String, Vec<(u32, bool)>, Vec<u32>)> {
+) -> Vec<(String, Vec<(u32, bool)>, Vec<i32>)> {
     use std::io::{BufRead, BufReader};
     let mut pmap: HashMap<String, Vec<(u32, bool)>> = HashMap::new();
     if let Ok(file) = std::fs::File::open(paths_tsv) {
@@ -1677,7 +1674,7 @@ pub fn load_paths_for_recs(
             pmap.insert(parts[0].to_string(), ns);
         }
     }
-    let km1 = k.saturating_sub(1) as u32;
+    let km1 = k.saturating_sub(1) as i32;
     recs.iter()
         .map(|(nm, _)| {
             let nodes = pmap.get(nm).cloned().unwrap_or_default();
@@ -1842,6 +1839,18 @@ mod tests {
     }
 
     #[test]
+    fn test_ctg_spans_follow_overlaps_and_fills() {
+        // 200 bp unitigs: 118 bp overlap, then 40 bp of fill, then abutting; 5' end clipped by 10 bp.
+        let node = || Node { seq: vec![0u8; 200], sum: 0.0, nk: 82, alive: true, prof: Vec::new() };
+        let g = Graph { k: 119, nodes: (0..4).map(|_| node()).collect(), adj: vec![Vec::new(); 8], uloc: Vec::new(), unk: Vec::new() };
+        let nodes = vec![(0u32, false), (1, false), (2, true), (3, false)];
+        let paths = vec![("c".to_string(), nodes, vec![118, -40, 0])];
+        let spans = build_ctg_spans(&g, &paths, &[10], &[712]);
+        let got: Vec<(usize, usize)> = spans[0].iter().map(|s| (s.c_lo, s.c_hi)).collect();
+        assert_eq!(got, vec![(0, 190), (72, 272), (312, 512), (512, 712)]);
+    }
+
+    #[test]
     fn test_m0_pe95_projection_after_5prime_clip() {
         // c14 §1.7 regression test: polish() clips `tl` bp off contig 5' end after gfa_paths was built;
         // build_ctg_spans + map_reads_m0 must shift unitig spans by `tl` so pe95 links & bp project accurately.
@@ -1912,7 +1921,7 @@ mod tests {
         let paths = vec![(
             "ctg0".to_string(),
             vec![(0u32, false), (1u32, false), (2u32, false)],
-            vec![km1 as u32, km1 as u32],
+            vec![km1 as i32, km1 as i32],
         )];
         let prof = map_reads_m0(&g, &recs, &paths, &[tl], &reads, 2, 0.95, 75);
         assert_eq!(prof.reads[0][0], 0, "u0 must get 0 reads after 5'-clip offset correction");

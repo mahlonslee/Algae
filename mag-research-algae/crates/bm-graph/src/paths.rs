@@ -28,6 +28,12 @@ pub fn lkey(a: u32, b: u32) -> u64 {
 /// overlap code for a scaffold gap: next node follows after 10 Ns
 pub const GAP: u32 = u32::MAX;
 
+/// Overlaps inside the piece made of path nodes `st..en`, one per join. `ovl[i]` joins node `i` to node `i - 1`,
+/// so the piece's own first entry (its join to whatever came before) is left out.
+pub fn piece_overlaps(ovl: &[i32], st: usize, en: usize) -> Vec<i32> {
+    ovl[st + 1..en].to_vec()
+}
+
 pub struct Mapped {
     pub prof: Vec<Vec<f32>>,                  // node -> per-sample read touches
     pub links: HashMap<u64, u32>,             // pooled end-pair links
@@ -1603,5 +1609,19 @@ impl<'a> Extender<'a> {
             }
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn piece_overlaps_pairs_each_join_with_its_own_overlap() {
+        // Four nodes; node 1 overlaps node 0 by 118, node 2 overlaps node 1 by 25, node 3 overlaps node 2 by 118.
+        let ovl = [0, 118, 25, 118];
+        assert_eq!(piece_overlaps(&ovl, 0, 4), vec![118, 25, 118]);
+        assert_eq!(piece_overlaps(&ovl, 0, 1), Vec::<i32>::new());
+        assert_eq!(piece_overlaps(&ovl, 2, 4), vec![118]);
     }
 }
