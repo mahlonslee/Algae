@@ -354,7 +354,8 @@ def stage_assemble(ctx: Context, out: Path) -> dict:
     target = max_ram * float(cfg.run["ram_target_fraction"])
 
     def command(cap_gbp: float) -> list[str]:
-        values = dict(out=out, threads=ctx.threads, pairs=pairs, singles=singles, reads_dir=fetch,
+        # {job} lets a wrapper such as resman name each lane's assembly after its job
+        values = dict(job=ctx.job.name, out=out, threads=ctx.threads, pairs=pairs, singles=singles, reads_dir=fetch,
                       max_bases=int(round(cap_gbp * 1e9)), max_ram_gb=cfg.run["max_ram_gb"],
                       ram_target_gb=f"{target:.1f}")
         return cfg.command("assemble_single" if singles else "assemble", **values)

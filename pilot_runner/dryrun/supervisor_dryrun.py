@@ -101,17 +101,8 @@ def main() -> int:
                                        "--ram", "2", "--threads", "1", "--die", "any", "--tags", "dryrun",
                                        "--"] + raw["commands"]["assemble"]
     toml = root / "pilot.toml"
-    try:
-        write_toml(toml, raw)
-        cfg = load_config(toml)
-        cfg.command("assemble", job="x", out="x", threads=1, pairs="x", max_bases=1, max_ram_gb=0, ram_target_gb="0")
-    except Exception as exc:                      # noqa: BLE001 - e.g. no {job} placeholder: use one name
-        if not a.resman:
-            raise
-        print(f"note: per-job resman names not possible here ({exc}); using one name")
-        raw["commands"]["assemble"][4] = "supdry"
-        write_toml(toml, raw)
-        cfg = load_config(toml)
+    write_toml(toml, raw)
+    cfg = load_config(toml)
     store = StateStore(cfg.state_dir)
     env = dict(os.environ, PYTHONPATH=str(PKG / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""))
     logdir = root / "dryrun logs"

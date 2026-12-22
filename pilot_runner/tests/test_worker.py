@@ -285,3 +285,13 @@ def test_reclaim_writes_its_note_under_the_jobs_lock(tmp, monkeypatch):
     monkeypatch.setattr(w.store, "note", note)
     assert w.reclaim_scratch() is True
     assert held == [True]                   # a retry of B cannot start between the delete and the note
+
+
+def test_assemble_command_can_name_the_job(tmp):
+    """`{job}` in commands.assemble: a wrapper such as resman can name each lane's assembly."""
+    raw = base_config(tmp)
+    raw["commands"]["assemble"] = raw["commands"]["assemble"] + ["--label", "lane-{job}"]
+    cfg = config_from_dict(raw)
+    assert worker(cfg, A).run() == 0
+    assert state(cfg, A)["status"] == "done"
+    assert any(c["tool"] == "bm-graph" and f"lane-{A}" in c["args"] for c in calls(tmp))
