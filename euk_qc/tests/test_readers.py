@@ -63,6 +63,28 @@ def test_compleasm_busco_format_interspaced(tmp_path):
     assert [h.complete for h in t.hits] == [True, False]
 
 
+COMPLEASM_COLUMNS = ("Gene\tStatus\tSequence\tGene Start\tGene End\tStrand\tScore\tLength\tIdentity\t"
+                     "Fraction\tFrameshift events\tBest gene\tCodons\n")
+
+
+def test_compleasm_full_table_takes_its_set_from_beside_it(tmp_path):
+    # as compleasm 0.2.10 writes them: full_table.tsv has bare column names, and only the BUSCO-format
+    # twin and the folder name the set. Without the set, no kept list or set check is applied
+    d = tmp_path / "out" / "rhodophyta_odb12.2"
+    d.mkdir(parents=True)
+    t = d / "full_table.tsv"
+    t.write_text(COMPLEASM_COLUMNS + "1at2763\tSingle\tc1\t1\t100\t+\t1\t1\t1\t1\t0\tx\t0\n")
+    got = read_busco_table(t)
+    assert (got.lineage, got.grader) == ("rhodophyta_odb12.2", "compleasm")
+    twin = d / "full_table_busco_format.tsv"
+    twin.write_text("# compleasm version is: 0.2.10\n# The lineage dataset is: rhodophyta_odb12 (Creation date: x, "
+                    "number of genomes: 1, number of BUSCOs: 1)\n1at2763\tComplete\tc1\t1\t100\t+\t1\t1\n")
+    assert read_busco_table(t).lineage == "rhodophyta_odb12"
+    loose = tmp_path / "bin1.full_table.tsv"
+    loose.write_text(t.read_text())
+    assert read_busco_table(loose).lineage == ""
+
+
 def test_generic_markers_with_list(tmp_path):
     p = tmp_path / "hits.tsv"
     p.write_text("marker\tcontig\tstart\tend\nA\tc1\t1\t10\nZ\tc1\t50\t90\n")
