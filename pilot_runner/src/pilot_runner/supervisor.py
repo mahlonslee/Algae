@@ -145,7 +145,10 @@ class Supervisor:
             # Its own process group (session on Linux): Ctrl+C in the supervisor's window does not
             # reach it, and it outlives the supervisor.
             if IS_WINDOWS:
-                flags = subprocess.CREATE_NEW_PROCESS_GROUP
+                # CREATE_NO_WINDOW: a console of its own, hidden. A new process group keeps Ctrl+C
+                # away, but closing the supervisor's window (or logging off) ends every process
+                # attached to that console, whatever its group: the workers would die with it.
+                flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
                 try:        # also out of any job object that would end it with the supervisor
                     p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                          creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
@@ -443,8 +446,9 @@ def is_worker_process(pid: int, job_name: str) -> bool:
             line = Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    words = line.split()
-    return "pilot_runner" in line and "--worker" in words and job_name in line
+    words = [w.strip('"\'') for w in line.split()]
+    # the job as a word of its own: a worker for SRR12 is not one for SRR1
+    return "pilot_runner" in line and "--worker" in words and job_name in words
 
 
 def _kill_tree(pid: int) -> bool:

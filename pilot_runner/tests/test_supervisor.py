@@ -547,3 +547,41 @@ def test_adopt_refuses_scratch_already_here(tmp):
     out, _ = p.communicate(timeout=60)
     assert p.returncode == 1 and "NOT moved" in out, out
     assert (lane.state_dir / f"{NAMES[0]}.json").is_file()
+
+
+# --------------------------------------------------------------------------- lane 10 review fixes
+
+def test_stop_now_names_the_job_exactly(tmp):
+    """A pid from supervisor.json is only ended if its command line is a worker for that very
+    job: SRR00000101's worker is not SRR0000010's."""
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "pilot_runner", "run",
+                          "--worker", "--only", "SRR00000101"])
+    try:
+        assert wait_for(lambda: "--worker" in Path(f"/proc/{p.pid}/cmdline").read_bytes().decode(), 10)
+        assert sup_mod.is_worker_process(p.pid, "SRR00000101")
+        assert not sup_mod.is_worker_process(p.pid, "SRR0000010")
+    finally:
+        p.kill()
+        p.wait()
+
+
+def test_windows_workers_get_a_console_of_their_own(tmp, monkeypatch):
+    """On Windows a worker must not share the supervisor's console: closing that window would
+    end it (CTRL_CLOSE_EVENT reaches every process on the console, whatever its group)."""
+    cfg, _ = setup(tmp, n=1)
+    s = make(cfg)
+    seen = []
+
+    class FakePopen:
+        pid = 4242
+
+        def __init__(self, cmd, **kw):
+            seen.append(kw.get("creationflags", 0))
+
+    monkeypatch.setattr(sup_mod, "IS_WINDOWS", True)
+    for name, val in (("CREATE_NEW_PROCESS_GROUP", 0x200), ("CREATE_NO_WINDOW", 0x08000000),
+                      ("CREATE_BREAKAWAY_FROM_JOB", 0x01000000)):
+        monkeypatch.setattr(subprocess, name, val, raising=False)
+    monkeypatch.setattr(sup_mod.subprocess, "Popen", FakePopen)
+    s._spawn(build_jobs(cfg)[0], "lane")
+    assert seen and seen[0] & 0x08000000 and seen[0] & 0x200
