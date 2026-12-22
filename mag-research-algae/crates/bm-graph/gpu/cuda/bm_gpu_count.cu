@@ -5,9 +5,14 @@
 // next to it. Two counters share the decode step:
 //   --mode cpu   std::sort + linear reduce (also the only mode when built with -DNO_CUDA)
 //   --mode gpu   Thrust radix sort + reduce_by_key on the CUDA device
+//   --mode both  runs both on every batch and also requires their tuples to be identical; use it for fixtures
+//                dumped without stored answers
 //
 // Build (GPU):  nvcc -O2 -std=c++17 -o bm_gpu_count bm_gpu_count.cu
 // Build (CPU):  g++ -O2 -std=c++17 -DNO_CUDA -x c++ -o bm_gpu_count_cpu bm_gpu_count.cu
+// Build (device path on the CPU, needs the Thrust headers from NVIDIA/cccl):
+//   g++ -O2 -std=c++17 -DBM_THRUST_CPP -DTHRUST_DEVICE_SYSTEM=THRUST_DEVICE_SYSTEM_CPP -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK
+//       -I<cccl>/thrust -I<cccl>/libcudacxx/include -I<cccl>/cub -x c++ -o bm_gpu_count_tcpp bm_gpu_count.cu
 //
 // This is a test program, not the production backend: it links Thrust, while the planned backend loads the CUDA
 // driver API at run time and carries no build-time dependency. Its job is to prove the counting rules on a real
@@ -33,8 +38,14 @@
 #include <vector>
 
 #ifndef NO_CUDA
+#ifdef BM_THRUST_CPP
+// Thrust's CPU device backend: runs the device code path on the host, to test its logic without a GPU.
+static inline void cudaDeviceSynchronize() {}
+#else
 #include <cuda_runtime.h>
+#endif
 #include <thrust/copy.h>
+#include <thrust/count.h>
 #include <thrust/device_vector.h>
 #include <thrust/gather.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -44,6 +55,8 @@
 #include <thrust/sequence.h>
 #include <thrust/sort.h>
 #include <thrust/transform.h>
+#endif
+#ifdef __CUDACC__
 #define BM_HD __host__ __device__
 #else
 #define BM_HD
@@ -220,7 +233,7 @@ struct HeadFlag {
     const uint64_t* k[4];
     const uint32_t* b;
     int W;
-    __host__ __device__ uint32_t operator()(uint32_t i) const {
+    BM_HD uint32_t operator()(uint32_t i) const {
         if (i == 0) return 1;
         if (b[i] != b[i - 1]) return 1;
         for (int j = 0; j < W; j++)
@@ -229,13 +242,13 @@ struct HeadFlag {
     }
 };
 struct IsSet {
-    __host__ __device__ bool operator()(uint32_t x) const { return x != 0; }
+    BM_HD bool operator()(uint32_t x) const { return x != 0; }
 };
 struct KeepBit {
-    __host__ __device__ bool operator()(uint32_t x) const { return (x & 0x80000000u) != 0; }
+    BM_HD bool operator()(uint32_t x) const { return (x & 0x80000000u) != 0; }
 };
 struct ClearKeep {
-    __host__ __device__ uint32_t operator()(uint32_t x) const { return x & 0x7FFFFFFFu; }
+    BM_HD uint32_t operator()(uint32_t x) const { return x & 0x7FFFFFFFu; }
 };
 
 struct GpuTimes {
@@ -383,12 +396,12 @@ int main(int argc, char** argv) {
         else if (a == "--k" && i + 1 < argc) only_k = strtol(argv[++i], nullptr, 10);
         else path = a;
     }
-    if (path.empty() || (mode != "cpu" && mode != "gpu")) {
-        fprintf(stderr, "usage: bm_gpu_count [--mode cpu|gpu] [--max-occ N] [--k K] <dump file>\n");
+    if (path.empty() || (mode != "cpu" && mode != "gpu" && mode != "both")) {
+        fprintf(stderr, "usage: bm_gpu_count [--mode cpu|gpu|both] [--max-occ N] [--k K] <dump file>\n");
         return 2;
     }
 #ifdef NO_CUDA
-    if (mode == "gpu") {
+    if (mode != "cpu") {
         fprintf(stderr, "built with NO_CUDA: only --mode cpu is available\n");
         return 2;
     }
@@ -399,7 +412,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::vector<KStat> stats(256);
-    uint64_t n_checked = 0, n_noref = 0, n_bad = 0, n_malformed = 0;
+    uint64_t n_checked = 0, n_noref = 0, n_bad = 0, n_malformed = 0, n_pairs = 0, n_pair_bad = 0;
+    double cpu_count_s = 0;
     std::vector<Bucket> batch;
     Occ occ;
     auto flush = [&]() {
@@ -410,11 +424,24 @@ int main(int argc, char** argv) {
         if (occ.size() > 0) {
             double t0 = now();
 #ifndef NO_CUDA
-            if (mode == "gpu") count_gpu(occ, b0.min_c, b0.has_junc, t, st.g);
+            if (mode != "cpu") count_gpu(occ, b0.min_c, b0.has_junc, t, st.g);
             else
 #endif
                 count_cpu(occ, b0.min_c, b0.has_junc, t);
             st.count += now() - t0;
+            if (mode == "both") {
+                Tuples c;
+                double t1 = now();
+                count_cpu(occ, b0.min_c, b0.has_junc, c);
+                cpu_count_s += now() - t1;
+                bool same = c.fin == t.fin && c.bkt == t.bkt;
+                for (int w = 0; w < occ.W; w++) same = same && c.key[w] == t.key[w];
+                n_pairs++;
+                if (!same) {
+                    if (n_pair_bad < 5) fprintf(stderr, "MISMATCH cpu vs gpu in a k=%u batch: %zu vs %zu tuples\n", b0.k, c.fin.size(), t.fin.size());
+                    n_pair_bad++;
+                }
+            }
         }
         st.kept += t.fin.size();
         n_bad += compare(batch, t, occ.W, n_checked, n_noref);
@@ -423,6 +450,9 @@ int main(int argc, char** argv) {
     };
     bool pending = false;
     Bucket nb;
+#ifndef NO_CUDA
+    try {
+#endif
     for (;;) {
         char magic[4];
         if (!pending) {
@@ -483,12 +513,21 @@ int main(int argc, char** argv) {
         batch.push_back(std::move(nb));
     }
     flush();
+#ifndef NO_CUDA
+    } catch (const std::exception& e) {
+        // Out of device memory or a lost device. The backend's rule is to hand the batch back to the CPU path;
+        // this test program stops so the failure is visible.
+        fprintf(stderr, "DEVICE ERROR: %s\n", e.what());
+        printf("RESULT: DEVICE ERROR\n");
+        return 4;
+    }
+#endif
     fclose(f);
 
     printf("mode %s, batch limit %zu occurrences\n", mode.c_str(), max_occ);
     printf("%4s %8s %10s %12s %12s %9s %9s", "k", "buckets", "MB", "occurrences", "kept", "expand_s", "count_s");
 #ifndef NO_CUDA
-    if (mode == "gpu") printf(" %9s %9s %9s %9s", "upload_s", "sort_s", "reduce_s", "down_s");
+    if (mode != "cpu") printf(" %9s %9s %9s %9s", "upload_s", "sort_s", "reduce_s", "down_s");
 #endif
     printf(" %12s\n", "Mocc/s");
     KStat tot;
@@ -497,7 +536,7 @@ int main(int argc, char** argv) {
         if (!s.buckets) continue;
         printf("%4d %8llu %10.1f %12llu %12llu %9.2f %9.2f", k, (unsigned long long)s.buckets, s.bytes / 1e6, (unsigned long long)s.occ, (unsigned long long)s.kept, s.expand, s.count);
 #ifndef NO_CUDA
-        if (mode == "gpu") printf(" %9.2f %9.2f %9.2f %9.2f", s.g.upload, s.g.sort, s.g.reduce, s.g.download);
+        if (mode != "cpu") printf(" %9.2f %9.2f %9.2f %9.2f", s.g.upload, s.g.sort, s.g.reduce, s.g.download);
 #endif
         printf(" %12.1f\n", s.count > 0 ? s.occ / s.count / 1e6 : 0.0);
         tot.buckets += s.buckets;
@@ -508,7 +547,10 @@ int main(int argc, char** argv) {
     }
     printf("total: %llu buckets, %llu occurrences, %llu tuples kept, expand %.2f s, count %.2f s\n", (unsigned long long)tot.buckets, (unsigned long long)tot.occ, (unsigned long long)tot.kept, tot.expand, tot.count);
     printf("checked %llu buckets against stored answers, %llu without an answer, %llu malformed, %llu MISMATCHED\n", (unsigned long long)n_checked, (unsigned long long)n_noref, (unsigned long long)n_malformed, (unsigned long long)n_bad);
-    if (n_bad == 0 && n_checked > 0) printf("RESULT: PASS\n");
-    else printf("RESULT: %s\n", n_checked == 0 ? "NOTHING CHECKED" : "FAIL");
-    return n_bad == 0 && n_checked > 0 ? 0 : 1;
+    if (mode == "both")
+        printf("cpu vs gpu: %llu batches compared, %llu MISMATCHED; cpu sort-and-reduce on the same batches took %.2f s\n", (unsigned long long)n_pairs, (unsigned long long)n_pair_bad, cpu_count_s);
+    const bool any = n_checked > 0 || n_pairs > 0;
+    const bool pass = any && n_bad == 0 && n_pair_bad == 0;
+    printf("RESULT: %s\n", pass ? "PASS" : any ? "FAIL" : "NOTHING CHECKED");
+    return pass ? 0 : 1;
 }
