@@ -25,6 +25,7 @@
 //  16  with 8: the stand-in "fails" on every 7th bucket and that bucket falls back to the production tuples, as a
 //      real backend would on an out-of-memory or device error.
 // BM_SEAM_DUMP=<file>: append every bucket (header + records) to <file>, as fixtures for other backends.
+// BM_SEAM_DUMP_REF=1: also append each bucket's reference answer to that file (see dump_bucket).
 use crate::kmer::{Kctx, Km, Okm};
 use crate::table::{COUNT_MASK, FORCED, JUNC};
 use std::io::Write;
@@ -96,17 +97,35 @@ pub fn dumping() -> bool {
 }
 
 /// Appends one bucket: "BMSK", k u32, words u32, min_c u32, has_junc u32, bucket u32, bytes u64, then the records.
-pub fn dump_bucket(k: usize, words: usize, min_c: u16, has_junc: bool, bucket: usize, chunks: &[Vec<u8>]) {
+///
+/// With BM_SEAM_DUMP_REF=1 each bucket is followed by its reference answer, so a backend outside this program can
+/// be checked against it: "BMRF", tuple count u64, then per tuple the key's `words` u64 words (word 0 first), the
+/// u16 value and the u8 edge bits, all little-endian, in key order.
+pub fn dump_bucket<const N: usize>(k: usize, c: &Kctx, min_c: u16, has_junc: bool, bucket: usize, chunks: &[Vec<u8>]) {
     let Some(m) = dump_file() else { return };
+    static WITH_REF: OnceLock<bool> = OnceLock::new();
+    let with_ref = *WITH_REF.get_or_init(|| std::env::var("BM_SEAM_DUMP_REF").map(|v| v == "1").unwrap_or(false));
     let total: u64 = chunks.iter().map(|c| c.len() as u64).sum();
     let mut buf = Vec::with_capacity(32 + total as usize);
     buf.extend_from_slice(b"BMSK");
-    for v in [k as u32, words as u32, min_c as u32, has_junc as u32, bucket as u32] {
+    for v in [k as u32, N as u32, min_c as u32, has_junc as u32, bucket as u32] {
         buf.extend_from_slice(&v.to_le_bytes());
     }
     buf.extend_from_slice(&total.to_le_bytes());
     for c in chunks {
         buf.extend_from_slice(c);
+    }
+    if with_ref {
+        let want = ref_count_bucket::<N>(chunks, k, c, min_c, has_junc);
+        buf.extend_from_slice(b"BMRF");
+        buf.extend_from_slice(&(want.len() as u64).to_le_bytes());
+        for (key, v, obs) in &want {
+            for w in key.0.iter() {
+                buf.extend_from_slice(&w.to_le_bytes());
+            }
+            buf.extend_from_slice(&v.to_le_bytes());
+            buf.push(*obs);
+        }
     }
     m.lock().unwrap().write_all(&buf).expect("BM_SEAM_DUMP write failed");
 }

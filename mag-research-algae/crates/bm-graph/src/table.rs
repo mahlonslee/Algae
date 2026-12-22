@@ -2552,7 +2552,7 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     }
                     // Counter seam (see seam.rs): the bucket's records are the counter's whole input.
                     if crate::seam::dumping() {
-                        crate::seam::dump_bucket(k, N, min_c, has_junc, b_lo + bi, &chunks);
+                        crate::seam::dump_bucket::<N>(k, &c, min_c, has_junc, b_lo + bi, &chunks);
                     }
                     let seam_ref = if crate::seam::check() {
                         Some(crate::seam::ref_count_bucket::<N>(&chunks, k, &c, min_c, has_junc))
