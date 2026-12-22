@@ -30,3 +30,29 @@ def test_two_species_flag_looks_past_a_second_assembly_of_the_best_species(tmp_p
     assert res.call == "known_species" and names[:2] in (["x1", "x2"], ["x2", "x1"]), names
     assert res.hits[2].ref.id == "y1" and res.hits[2].ani >= 95
     assert "two_species_at_95" in res.flags
+
+
+def test_a_download_cut_short_is_tried_again(fake_ncbi, tmp_path, monkeypatch):
+    """A transfer that ends early leaves half a zip. It used to count as a permanent failure
+    for the rest of the run; it is now retried like a network error."""
+    from genome_ani import catalog
+    monkeypatch.setattr(catalog.time, "sleep", lambda s: None)
+    rng = random.Random(5)
+    fake_ncbi.genomes = {"GCA_40.1": [rand_seq(rng, 30_000)]}
+    fake_ncbi.truncate = {"GCA_40.1": 1}
+    dest = catalog.download_genome("GCA_40.1", tmp_path / "GCA_40.1.zip", api=fake_ncbi.url)
+    import zipfile
+    assert zipfile.is_zipfile(dest)
+    assert sum("/download" in c for c in fake_ncbi.calls) == 2
+
+
+def test_a_zip_without_genome_is_still_not_retried(fake_ncbi, tmp_path, monkeypatch):
+    from genome_ani import catalog
+    import pytest
+    monkeypatch.setattr(catalog.time, "sleep", lambda s: None)
+    monkeypatch.setattr(catalog, "is_fasta_name", lambda n: False)
+    rng = random.Random(5)
+    fake_ncbi.genomes = {"GCA_41.1": [rand_seq(rng, 30_000)]}
+    with pytest.raises(catalog.FetchError, match="no genome FASTA"):
+        catalog.download_genome("GCA_41.1", tmp_path / "GCA_41.1.zip", api=fake_ncbi.url)
+    assert sum("/download" in c for c in fake_ncbi.calls) == 1

@@ -24,6 +24,7 @@ by tests against a stand-in server that answers like the API.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import http.client
 import json
 import os
 import re
@@ -65,6 +66,10 @@ UNNAMED = {"sp.", "sp", "spp.", "cf.", "aff.", "nr.", "gen.", "uncultured", "env
 
 class FetchError(RuntimeError):
     pass
+
+
+class _Incomplete(Exception):
+    """A download that ended before the whole file arrived: worth another try."""
 
 
 def snake(obj):
@@ -516,7 +521,9 @@ def download_genome(acc: str, dest: Path, *, api_key: str | None = None, api: st
             with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as fh:
                 shutil.copyfileobj(r, fh, 1 << 20)
             if not zipfile.is_zipfile(part):
-                raise FetchError(f"{acc}: the download is not a zip file")
+                # most often a transfer cut short (urllib does not raise when a stream ends
+                # early), so it is tried again like a network error
+                raise _Incomplete(f"{acc}: the download is not a complete zip file")
             with zipfile.ZipFile(part) as zf:
                 if not any(is_fasta_name(i.filename) for i in zf.infolist()):
                     raise FetchError(f"{acc}: no genome FASTA in the download (suppressed or withdrawn?)")
@@ -530,7 +537,8 @@ def download_genome(acc: str, dest: Path, *, api_key: str | None = None, api: st
         except FetchError as exc:
             last = exc
             break
-        except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile, _Incomplete,
+                http.client.HTTPException) as exc:
             last = exc
         time.sleep(wait)
     try:
