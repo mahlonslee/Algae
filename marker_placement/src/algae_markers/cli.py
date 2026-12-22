@@ -87,7 +87,8 @@ def cmd_extract(a, tools: Toolbox) -> int:
 
 
 def cmd_run(a, tools: Toolbox) -> int:
-    pp = PlaceParams(threads=a.threads, tree=a.tree, n_neighbours=a.neighbours, tie_consensus=a.tie_consensus)
+    pp = PlaceParams(threads=a.threads, tree=a.tree, n_neighbours=a.neighbours, tie_consensus=a.tie_consensus,
+                     check_mosaics=not a.no_mosaic_check)
     report = run_pipeline(a.bins, a.refs, a.out, tools, ExtractParams(threads=a.threads), pp)
     for b in report["bins"]:
         print(f"{b['bin']}\tnuclear: {b['nuclear_lineage'].split(';')[-1] if b['nuclear_lineage'] else '-'} "
@@ -182,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--neighbours", type=int, default=15)
     p.add_argument("--tie-consensus", type=float, default=PlaceParams.tie_consensus,
                    help="share of the near-best BLAST hits that must agree on a name (1.0 = strict LCA)")
+
+    p.add_argument("--no-mosaic-check", action="store_true",
+                   help="skip the chimera and short-reference check on loci that look new")
 
     p = sub.add_parser("calibrate", help="measure novelty thresholds by leave-one-taxon-out tests")
     p.add_argument("--refs", type=Path, required=True, help="folder holding 18S/, 16S_plastid/, rbcL/")
