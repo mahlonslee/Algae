@@ -748,7 +748,15 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
     c = comp.get("completeness")
     d = comp.get("duplication_tier")
     tier_basis = "raw"
-    if c is not None and rel.get("calibrated") and params.relative_tiering:
+    no_set = lineage_without_set(comp.get("lineage_set", ""), _dominant_clades(calls, params), params)
+    if (c is not None and no_set and params.tier_on_reference_without_set
+            and comp_ref.get("completeness") is not None):
+        c, d = comp_ref["completeness"], comp_ref.get("duplication_tier", comp_ref.get("duplication"))
+        tier_basis = "reference"
+        flags.append(f"tier_on_reference_set: {no_set} has no BUSCO set of its own, so the tier uses the "
+                     f"eukaryota table ({c}% complete, {d}% duplicated) instead of "
+                     f"{comp.get('lineage_set')} ({comp.get('completeness')}%)")
+    elif c is not None and rel.get("calibrated") and params.relative_tiering:
         c = rel["completeness"]
         tier_basis = "relative"
         flags.append(f"tier_on_relative_completeness: {c}% of the {rel['markers_total']} genes that all "
@@ -771,7 +779,7 @@ def evaluate_bin(name, contigs, *, tiara=None, votes=None, depths=None, circular
                                + (" or linked to it" if params.hq_accepts_linked_rrna else ""))
     else:
         tier = "LQ"
-        reasons.append(f"completeness {c}%{' (relative)' if tier_basis == 'relative' else ''} "
+        reasons.append(f"completeness {c}%{f' ({tier_basis})' if tier_basis != 'raw' else ''} "
                        f"/ {params.tier_duplication} duplication {d}% below MQ")
 
     result.summary = {
@@ -894,8 +902,24 @@ def marker_set_fit(lineage_set: str, clades, params: Params) -> str | None:
     fits = [set_stem(s) for s in params.clade_marker_sets[clade]]
     if used in fits:
         return None
+    if set(fits) <= set(UNIVERSAL_MARKER_SETS):
+        return (f"marker_set_mismatch: the bin is {clade}, which has no BUSCO set of its own, but was graded "
+                f"on {lineage_set}, a set for another group, so completeness reads low; a eukaryota_odb12 "
+                f"table (reference markers) grades it")
     return (f"marker_set_mismatch: the bin is {clade} but was graded on {lineage_set}, so completeness "
             f"reads low; grade it with {fits[0]}_odb12 (add that set to euk_qc scan-markers --lineage)")
+
+
+def lineage_without_set(lineage_set: str, clades, params: Params) -> str | None:
+    """The bin's clade when the first clade of params.clade_marker_sets among its dominant clades
+    has only universal sets (eukaryota) and the bin was graded on another set; else None."""
+    if not lineage_set or set_stem(lineage_set) in UNIVERSAL_MARKER_SETS:
+        return None
+    clade = next((c for c in params.clade_marker_sets if c in clades), None)
+    if clade is None:
+        return None
+    fits = {set_stem(s) for s in params.clade_marker_sets[clade]}
+    return clade if fits and fits <= set(UNIVERSAL_MARKER_SETS) else None
 
 
 def _dominant_clades(calls, params) -> set:

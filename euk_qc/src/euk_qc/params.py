@@ -39,6 +39,12 @@ DEFAULT_CLADE_MARKER_SETS = {
     "Stramenopiles": ["stramenopiles"],
     "Alveolata": ["alveolata"],
     "Euglenozoa": ["euglenozoa"],
+    # No BUSCO set of their own (odb12.2 has none for haptophytes or cryptophytes; research/
+    # completeness-ceiling/marker-sources.md). Only eukaryota fits: a finished Guillardia genome
+    # reads 51% on stramenopiles_odb12.2 and a Diacronema genome 65%, against 94 and 98% on eukaryota.
+    "Haptophyta": ["eukaryota"],
+    "Cryptophyceae": ["eukaryota"],
+    "Cryptophyta": ["eukaryota"],
 }
 UNIVERSAL_MARKER_SETS = ["eukaryota"]
 
@@ -120,6 +126,9 @@ class Params:
     ploidy_requires_tiara: bool = False     # True: no Tiara calls means no ploidy call
     # flag a bin graded on a BUSCO set that does not fit its lineage (marker_set_mismatch)
     clade_marker_sets: dict = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_CLADE_MARKER_SETS.items()})
+    # a bin whose lineage fits only eukaryota (above) but was graded on another group's set is
+    # tiered on the reference (eukaryota) table when one is given (tier_basis "reference")
+    tier_on_reference_without_set: bool = True
 
     # --- chimera (GUNC-like) ------------------------------------------------------
     chimera_ranks: list = field(default_factory=lambda: ["domain", "kingdom", "phylum"])
