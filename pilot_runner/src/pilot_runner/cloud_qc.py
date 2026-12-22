@@ -88,6 +88,26 @@ def code_fingerprint(pkg_dir: Path) -> str:
     return h.hexdigest()
 
 
+def lineage_fingerprint(path: Path) -> str:
+    """sha256 of what decides a BUSCO lineage folder's scores in euk_qc scan-markers: its marker
+    names (hmms/), scores_cutoff and the kept list bacteria_blind.txt, if any. Two copies of
+    eukaryota_odb12.2, one with the 71-marker kept list and one without, grade the same bin
+    differently with the same code. Line endings and the order of lines do not count.
+    '' when the folder is missing."""
+    path = Path(path)
+    if not path.is_dir():
+        return ""
+    h = hashlib.sha256()
+    hmms = sorted(f.name for f in (path / "hmms").glob("*.hmm")) if (path / "hmms").is_dir() else []
+    h.update(("hmms:" + ",".join(hmms) + "\n").encode())
+    for name in ("scores_cutoff", "bacteria_blind.txt"):
+        f = path / name
+        lines = sorted(l.strip() for l in f.read_text(encoding="utf-8", errors="replace").splitlines()
+                       if l.strip()) if f.is_file() else []
+        h.update((name + ":" + "\n".join(lines) + "\n\0").encode())
+    return h.hexdigest()
+
+
 def package_dir(python: str, name: str, env: dict | None = None) -> Path:
     """Where `python` imports package `name` from (raises OSError if it cannot)."""
     res = subprocess.run([python, "-c", f"import os, {name}; print(os.path.dirname(os.path.abspath({name}.__file__)))"],
@@ -141,6 +161,10 @@ def run(args) -> dict:
     for n in list(spec.get("markers_lineages", [])) + list(spec.get("reference_lineages", [])):
         if not (Path(args.busco_dir) / n).is_dir():
             raise Failed(f"marker set {n} is not in --busco-dir {args.busco_dir}")
+        want_set = spec.get("lineage_fingerprints", {}).get(n, "")
+        if want_set and lineage_fingerprint(Path(args.busco_dir) / n) != want_set and not args.ignore_fingerprints:
+            raise Failed(f"marker set {n} here is not the PC's copy (markers, scores_cutoff or the "
+                         "bacteria_blind.txt kept list differ)")
     bins_dir, org_dir = work / "bins", work / "organelle_candidates"
     candidates, organelle_files = spec["candidates"], spec["organelle_files"]
 

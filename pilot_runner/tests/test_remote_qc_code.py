@@ -156,3 +156,43 @@ def test_eukcc_is_asked_for_beside_the_reference_scan(tmp):
     req = request(tmp)
     assert req["eukcc"] is True and req["reference_lineages"] == ["eukaryota_odb12.2"]
     assert req["reference_markers"] == "", "the cloud runs the PC's scan, not compleasm as well"
+
+
+# ---------------------------------------------------------------------------- the marker sets themselves
+
+def marker_set(d, kept=None, crlf=False):
+    (d / "hmms").mkdir(parents=True, exist_ok=True)
+    for m in ("m1", "m2", "m3"):
+        (d / "hmms" / f"{m}.hmm").write_text("HMM")
+    nl = "\r\n" if crlf else "\n"
+    (d / "scores_cutoff").write_text(nl.join(["m1\t10", "m2\t20", "m3\t30"]) + nl, newline="")
+    if kept is not None:
+        (d / "bacteria_blind.txt").write_text(nl.join(kept) + nl, newline="")
+    return d
+
+
+def test_lineage_fingerprint_sees_the_kept_list_not_line_endings(tmp):
+    a = marker_set(tmp / "a" / "eukaryota_odb12.2", kept=["m1", "m2"])
+    b = marker_set(tmp / "b" / "eukaryota_odb12.2", kept=["m2", "m1"], crlf=True)
+    c = marker_set(tmp / "c" / "eukaryota_odb12.2")                      # no kept list: all markers
+    assert cloud_qc.lineage_fingerprint(a) == cloud_qc.lineage_fingerprint(b)
+    assert cloud_qc.lineage_fingerprint(a) != cloud_qc.lineage_fingerprint(c)
+    assert cloud_qc.lineage_fingerprint(tmp / "missing") == ""
+
+
+def test_cloud_refuses_a_marker_set_that_scores_differently(tmp, monkeypatch):
+    pc_sets = tmp / "sets"
+    marker_set(pc_sets / "stramenopiles_odb12.2")
+    marker_set(pc_sets / "x_eukaryota" / "eukaryota_odb12.2", kept=["m1", "m2"])
+    cfg = ref_cfg(tmp)
+    run(cfg, only=[JOB])
+    fp = request(tmp)["lineage_fingerprints"]
+    assert set(fp) == {"stramenopiles_odb12.2", "eukaryota_odb12.2"} and all(fp.values())
+    kit = tmp / "busco"
+    marker_set(kit / "stramenopiles_odb12.2")
+    marker_set(kit / "eukaryota_odb12.2")                                 # the kept list was left behind
+    assert cloud(tmp, JOB, monkeypatch, extra=["--busco-dir", str(kit)]) == 1
+    res = json.loads((tmp / "inbox" / f"{JOB}.qcres.json").read_text())
+    assert "eukaryota_odb12.2" in res["error"] and "kept list" in res["error"]
+    marker_set(kit / "eukaryota_odb12.2", kept=["m1", "m2"], crlf=True)   # the PC's copy: accepted
+    assert cloud(tmp, JOB, monkeypatch, extra=["--busco-dir", str(kit)]) == 0

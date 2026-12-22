@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 from .config import Config
+from .cloud_qc import lineage_fingerprint
 from .stages import StageError, log
 
 PACKAGE_VERSION = 1
@@ -76,6 +77,20 @@ def _fingerprint(path: str) -> dict:
     if p.is_file():
         return {p.name: p.stat().st_size}
     return {}
+
+
+def _lineage_paths(cmd: list[str]) -> list[str]:
+    """The --lineage arguments of a euk_qc scan-markers command, as given."""
+    paths, on = [], False
+    for a in cmd:
+        if a == "--lineage":
+            on = True
+            continue
+        if on and a.startswith("--"):
+            on = False
+        if on:
+            paths.append(a)
+    return paths
 
 
 def _lineage_names(cmd: list[str]) -> list[str]:
@@ -168,6 +183,10 @@ def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str],
         "reference_markers_format": q.get("reference_markers_format", "busco"),
         "eukcc": bool(c.get("eukcc")),        # reported beside the grade, never graded
         "euk_qc_code": euk_qc_code(cfg),
+        # the cloud's copy of each marker set must score as the PC's (its kept list above all)
+        "lineage_fingerprints": {Path(p.replace("\\", "/")).name: lineage_fingerprint(Path(p))
+                                 for k in ("markers", "reference_markers") if c.get(k)
+                                 for p in _lineage_paths([str(a) for a in c[k]])},
         "extra_args": [str(a) for a in q["extra_args"]],
         "extra_files": extra,
         "evidence": [k for k in ("taxdump", "lineages", "organelle_subjects") if q[k]],
