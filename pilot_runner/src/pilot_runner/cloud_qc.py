@@ -30,7 +30,8 @@ import time
 from pathlib import Path
 
 RESULT_MEMBERS = ("diamond.tsv", "markers.out", "rrna.out", "euk_qc", "organelles", "cloud_qc.log",
-                  "host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out")
+                  "host_screen.tsv", "host_screen.bins.tsv", "contig_depth.tsv", "rrna_links.out",
+                  "reference_markers.out", "eukcc")
 REQUEST_MEMBERS = ("bins", "organelle_candidates", "host_screen.tsv", "host_screen.bins.tsv",
                    "contig_depth.tsv", "rrna_links.out", "extra", "job.json")
 
@@ -71,11 +72,14 @@ def run(args) -> dict:
     work.mkdir(parents=True)
     logf = open(work / "cloud_qc.log", "w", encoding="utf-8")
 
-    def call(cmd: list[str], what: str) -> None:
+    def call(cmd: list[str], what: str, env: dict | None = None) -> None:
         logf.write("$ " + " ".join(cmd) + "\n")
         logf.flush()
         t0 = time.monotonic()
-        res = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=work)
+        try:
+            res = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=work, env=env)
+        except OSError as exc:
+            raise Failed(f"{what} could not start: {exc}") from exc
         logf.write(f"[exit {res.returncode} after {time.monotonic() - t0:.1f}s]\n\n")
         logf.flush()
         if res.returncode != 0:
@@ -147,6 +151,7 @@ def run(args) -> dict:
             qargs += ["--markers-format", fmt]
             if "marker_list" in spec["extra_files"]:
                 qargs += ["--marker-list", str(extra / spec["extra_files"]["marker_list"])]
+        qargs += _reported_scores(args, spec, work, bins_dir, candidates, call, logf)
         qargs += spec["extra_args"]
         call([py, "-m", "euk_qc", "run", "--bins", str(bins_dir), "--out", str(qc_out)] + qargs, "euk_qc")
     if organelle_files:
@@ -158,6 +163,71 @@ def run(args) -> dict:
     shutil.rmtree(work / "markers.out" / "work", ignore_errors=True)
     logf.close()
     return spec
+
+
+def _bin_stem(name: str) -> str:
+    """The bin name euk_qc uses: the file name without its FASTA suffix (and .gz)."""
+    if name.endswith(".gz"):
+        name = name[:-3]
+    for suf in (".fasta", ".fna", ".fa"):
+        if name.endswith(suf):
+            return name[: -len(suf)]
+    return name
+
+
+def _reported_scores(args, spec, work, bins_dir, candidates, call, logf) -> list[str]:
+    """compleasm on a second marker set and EukCC 2, for euk_qc's --reference-markers and
+    --eukcc. Both are reported beside the grade and never set it, so a failure here is
+    logged and the job goes on without that score."""
+    qargs: list[str] = []
+    env_path = os.pathsep.join(p for p in (args.euk_tool_dir, os.environ.get("PATH", "")) if p)
+    lineage = spec.get("reference_markers") or ""
+    if lineage:
+        dst = work / "reference_markers.out"
+        try:
+            if not args.compleasm or not args.reference_library:
+                raise Failed("--compleasm and --reference-library are needed for reference_markers")
+            for name in candidates:
+                call([args.compleasm, "run", "-a", str(bins_dir / name), "-o", str(dst / _bin_stem(name)),
+                      "-l", lineage, "-L", args.reference_library, "-t", str(args.threads)],
+                     f"compleasm {name}",
+                     env={**os.environ, "PATH": os.pathsep.join([str(Path(args.compleasm).parent), env_path])})
+            qargs += ["--reference-markers", str(dst),
+                      "--reference-markers-format", spec.get("reference_markers_format", "busco")]
+        except Failed as exc:
+            logf.write(f"reference_markers skipped: {exc}\n\n")
+            logf.flush()
+    if spec.get("eukcc"):
+        dst = work / "eukcc"
+        try:
+            if not args.eukcc or not args.eukcc_db:
+                raise Failed("--eukcc and --eukcc-db are needed for eukcc")
+            # --no_merge: score each bin as it is; without it EukCC 2 merges bins it thinks belong together.
+            # Its placement step (epa-ng on db_base) needs more than 14 GB of memory.
+            call([args.eukcc, "folder", "--out", str(dst), "--threads", str(args.threads),
+                  "--db", args.eukcc_db, "--no_merge", str(bins_dir)],
+                 "EukCC", env={**os.environ, "PATH": os.pathsep.join([str(Path(args.eukcc).parent), env_path])})
+            tables = [str(dst / t) for t in ("eukcc.tsv", "bad_quality.tsv") if (dst / t).is_file()]
+            if not tables:
+                raise Failed("EukCC wrote no eukcc.tsv")
+            qargs += ["--eukcc"] + tables
+        except Failed as exc:
+            logf.write(f"eukcc skipped: {exc}\n\n")
+            logf.flush()
+    _keep_only(work / "reference_markers.out", ("full_table.tsv", "full_table_busco_format.tsv", "summary.txt"))
+    _keep_only(work / "eukcc", ("eukcc.tsv", "bad_quality.tsv"))
+    return qargs
+
+
+def _keep_only(folder: Path, names: tuple[str, ...]) -> None:
+    """Drop a tool's working files (alignments, proteins) so the result package stays small."""
+    if not folder.is_dir():
+        return
+    for p in sorted(folder.rglob("*"), reverse=True):
+        if p.is_file() and p.name not in names:
+            p.unlink()
+        elif p.is_dir() and not any(p.iterdir()):
+            p.rmdir()
 
 
 PART_UNIT = 1_000_000          # --part-mb counts these
@@ -197,6 +267,13 @@ def main(argv=None) -> int:
     ap.add_argument("--python", default="")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--ignore-fingerprints", action="store_true")
+    ap.add_argument("--compleasm", default="", help="compleasm program, for a request's reference_markers")
+    ap.add_argument("--reference-library", default="",
+                    help="folder holding the reference marker set (e.g. eukaryota_odb12.2/) for compleasm -L")
+    ap.add_argument("--eukcc", default="", help="EukCC 2 program, for a request's eukcc")
+    ap.add_argument("--eukcc-db", default="", help="unpacked EukCC 2 database folder")
+    ap.add_argument("--euk-tool-dir", default="",
+                    help="put first on PATH for compleasm and EukCC (miniprot, hmmer, metaeuk, epa-ng, pplacer)")
     ap.add_argument("--part-mb", type=int, default=0,
                     help="split a result tar bigger than this many MB (10^6 bytes) into "
                          "<job>.qcres.parts/ for copying in pieces; 0 = never")

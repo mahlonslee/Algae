@@ -42,6 +42,14 @@ DEFAULT_CLADE_MARKER_SETS = {
 }
 UNIVERSAL_MARKER_SETS = ["eukaryota"]
 
+# EukProt data sets whose proteins are another organism's under the wrong name. Their DIAMOND
+# hits are ignored, and build-db leaves them out.
+# EP00970, "Alexandrium tamarense" (a dinoflagellate): 81% of its 20,916 proteins hit one
+# Thalassiosira pseudonana bin, at the same identity as T. pseudonana's own RefSeq proteins.
+# Every T. pseudonana locus then tied a diatom with a dinoflagellate, so the bin's lineage
+# stopped at Eukaryota or read Dinophyceae, and a 33 Mb diatom genome was called not_algal.
+MISLABELLED_EUKPROT_SETS = ["EP00970"]
+
 PLASTID_PROK_CLADES = ["Cyanobacteriota", "Cyanobacteria", "Cyanophyceae"]
 MITO_PROK_CLADES = ["Alphaproteobacteria"]
 
@@ -53,6 +61,8 @@ class Params:
     contig_majority: float = 0.50       # share of a contig's vote weight a clade needs
     min_loci_for_call: int = 2          # loci a contig needs before votes can remove it
     locus_overlap: float = 0.5          # blastx hits overlapping this much are one locus
+    # EukProt sets (EPnnnnn) whose hits are ignored; [] uses every hit
+    ignore_eukprot_sets: list = field(default_factory=lambda: list(MISLABELLED_EUKPROT_SETS))
 
     # --- organelles ---------------------------------------------------------
     organelle_vote_fraction: float = 0.5   # share of loci hitting organelle-encoded proteins

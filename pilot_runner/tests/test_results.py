@@ -634,3 +634,92 @@ def test_reference_sets_built_with_package_defaults(tmp):
         (refs / "18S" / "meta.json").write_text(json.dumps({"marker": "18S", "thresholds": cut(values)}))
         _, rep = make_report(cfg, store)
         assert by(rep["rollup"]["thresholds"], marker="18S", set="default")["genus"] == expected
+
+
+# --------------------------------------------------------------------------- host 18S vs the genome
+
+FUNGUS = "Eukaryota;Obazoa;Opisthokonta;Fungi;Ascomycota;Pezizomycotina;Eurotiomycetes;Eurotiales;Eurotiales_X"
+
+
+def write_ani_tsv(folder: Path, rows):
+    """ani.tsv as genome_ani writes it (only the columns the report reads), without
+    importing genome_ani, so these tests run where it is not checked out."""
+    folder.mkdir(parents=True, exist_ok=True)
+    cols = ["bin", "call", "ani", "af_query", "best_ref", "best_organism", "best_group", "flags"]
+    with open(folder / "ani.tsv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, cols, delimiter="\t")
+        w.writeheader()
+        for r in rows:
+            w.writerow({c: r.get(c, "") for c in cols})
+
+
+def red_alga_with_fungal_rdna(cfg, other_18s=True, alga="algal_lineage_no_plastid", tier="HQ"):
+    """SRR29605939 ns1bin0000 in small: an HQ red alga whose primary 18S (the longest locus)
+    is a fungal rDNA contig; its own three 18S copies hit Galdieria. No plastid marker."""
+    root = cfg.results_dir / "SRR0000002"
+    pls = [placement("bin.1:18S_x:4", "18S", 100.0, FUNGUS, "known_species")]
+    loci = [locus("bin.1:18S_x:4", "bin.1", "18S")]
+    if other_18s:
+        pls += [placement(f"bin.1:18S_x:{i}", "18S", 99.9, CYAN, "known_species") for i in (1, 2, 3)]
+        loci += [locus(f"bin.1:18S_x:{i}", "bin.1", "18S") for i in (1, 2, 3)]
+    write_job(root, [qc("bin.1", tier, 88.9, 0.5, alga=alga, plastid_bp=0,
+                        lineage="d__Eukaryota;p__Rhodophyta;c__Cyanidiophyceae")],
+              [{"bin": "bin.1", "n_18S": len(loci), "nuclear_lineage": FUNGUS, "nuclear_novelty": "known_species",
+                "nuclear_best_identity": 100.0,
+                "flags": "multiple_18S_lineages,host_fungus,no_plastid_marker" if other_18s
+                else "host_fungus,no_plastid_marker"}], pls, loci)
+    write_ani_tsv(root / "ani", [{"bin": "bin.1", "call": "known_species", "ani": "99.34", "af_query": "99.9",
+                                  "best_ref": "GCA_000341545.2", "best_organism": "Galdieria sulphuraria 074W",
+                                  "best_group": "Rhodophyta"}])
+
+
+def test_fungal_18s_does_not_override_an_algal_genome(tmp):
+    cfg, store = setup(tmp)
+    red_alga_with_fungal_rdna(cfg)
+    _, rep = make_report(cfg, store)
+    b = by(rep["bins"], job="SRR0000002", bin="bin.1")
+    assert b["call"] == "known_species" and b["algal"] == "yes"
+    assert b["novelty_basis"].startswith("genome ANI 99.34% to Galdieria sulphuraria")
+    assert b["nuclear_taxon"] == "Bangiophyceae / Galdieria" and b["class"] == "Bangiophyceae"
+    assert b["nuclear_identity"] == "99.9" and b["algal_group"] == "red_algae"
+    assert b["matches_expected_genus"] == "yes"
+    assert results.HOST_18S_OVERRULED in b["needs_review"]
+    assert "host_fungus 18S set aside, genome ANI 99.34% to Galdieria sulphuraria 074W, 3 of 4 18S loci" \
+        in b["flags"]
+    s = by(rep["samples"], job="SRR0000002")
+    assert s["best_call"] == "known_species" and s["best_taxon"] == "Bangiophyceae / Galdieria"
+    assert s["algal_genomes"] >= 1 and s["expected_genus_found"] == "yes"
+
+
+def test_genome_ani_alone_is_enough(tmp):
+    cfg, store = setup(tmp)
+    red_alga_with_fungal_rdna(cfg, other_18s=False)
+    _, rep = make_report(cfg, store)
+    b = by(rep["bins"], job="SRR0000002", bin="bin.1")
+    assert b["call"] == "known_species" and b["nuclear_taxon"] == "" and b["nuclear_identity"] == ""
+    assert results.HOST_18S_OVERRULED in b["needs_review"]
+    assert by(rep["samples"], job="SRR0000002")["best_taxon"] == "d__Eukaryota;p__Rhodophyta;c__Cyanidiophyceae"
+
+
+@pytest.mark.parametrize("alga,tier,call", [("not_algal", "HQ", "host"), ("undetermined", "MQ", "host"),
+                                            ("algal_lineage_no_plastid", "rejected", "rejected")])
+def test_host_veto_stands_without_an_algal_genome(tmp, alga, tier, call):
+    cfg, store = setup(tmp)
+    red_alga_with_fungal_rdna(cfg, alga=alga, tier=tier)
+    _, rep = make_report(cfg, store)
+    b = by(rep["bins"], job="SRR0000002", bin="bin.1")
+    assert b["call"] == call and b["nuclear_taxon"].startswith("Ascomycota")
+    assert results.HOST_18S_OVERRULED not in b["needs_review"]
+
+
+def test_lone_host_18s_on_an_algal_vote_stays_host_but_is_flagged(tmp):
+    # the coral sample: euk_qc's vote says alga, the only 18S says animal, no ANI, no plastid
+    cfg, store = setup(tmp)
+    _, rep = make_report(cfg, store)
+    coral = by(rep["bins"], job="SRR0000003", bin="bin.1")
+    assert coral["call"] == "host" and results.HOST_18S_UNCONFIRMED in coral["needs_review"]
+
+
+def test_host_of_without_algae_markers():
+    assert results._host_of(FUNGUS) == "fungus" and results._host_of(CORAL) == "animal"
+    assert results._host_of(CYAN) == "" and results._host_of("") == ""

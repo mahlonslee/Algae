@@ -47,6 +47,8 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .params import MISLABELLED_EUKPROT_SETS
+
 NCBI = "https://ftp.ncbi.nlm.nih.gov"
 EUKPROT_PROTEINS = "https://ndownloader.figshare.com/files/34434377"   # EukProt_proteins.v03.2021_11_22.tgz, 5.5 GB
 EUKPROT_METADATA = "https://ndownloader.figshare.com/files/34436246"   # EukProt_included_data_sets.v03.2021_11_22.txt
@@ -626,7 +628,8 @@ class Build:
                        "eukprot": [str(p) for p in eukprot] if eukprot else None,
                        "eukprot_size": eukprot[1].stat().st_size if eukprot else None,
                        "viral": sorted(str(p) for p in viral_files),
-                       "eukprot_all": self.eukprot_all, "missing": missing}
+                       "eukprot_all": self.eukprot_all,
+                       "eukprot_mislabelled": MISLABELLED_EUKPROT_SETS, "missing": missing}
         stats = None
         if marker.exists() and faa.exists() and tmap.exists() and osub.exists():
             old = json.loads(marker.read_text(encoding="utf-8"))
@@ -843,9 +846,14 @@ class Build:
 
     def _add_eukprot(self, w, tax, rows, tgz, name_taxid, refseq_species) -> dict:
         info = {}
+        n_mislabelled = 0
         for r in rows:
             eid = (r.get("EukProt_ID") or "").strip()
             if not eid:
+                continue
+            if eid in MISLABELLED_EUKPROT_SETS:
+                info[eid] = None
+                n_mislabelled += 1
                 continue
             if not self.eukprot_all and eukprot_skipped(r):
                 info[eid] = None
@@ -859,7 +867,8 @@ class Build:
                 continue
             info[eid] = t
         st = {"data_sets_listed": len(info), "data_sets_used": 0, "proteins": 0,
-              "skipped_animal_fungus_plant_or_in_refseq": sum(1 for v in info.values() if v is None),
+              "skipped_animal_fungus_plant_or_in_refseq": sum(1 for v in info.values() if v is None) - n_mislabelled,
+              "skipped_mislabelled": n_mislabelled,
               "taxid_only_eukaryota": sum(1 for v in info.values() if v == EUKARYOTA)}
         n0 = w.n
         with tarfile.open(tgz, "r|gz") as tar:
@@ -886,7 +895,7 @@ class Build:
                              f"{tgz} and the metadata file, or use --no-eukprot")
         log(f"combine: EukProt {st['data_sets_used']} data sets, {st['proteins']:,} proteins "
             f"({st['skipped_animal_fungus_plant_or_in_refseq']} sets skipped as animal, fungus, "
-            f"land plant or already in RefSeq)")
+            f"land plant or already in RefSeq, {n_mislabelled} as mislabelled)")
         return st
 
     def _self_test(self, dmnd: Path, faa: Path, total: int) -> str:

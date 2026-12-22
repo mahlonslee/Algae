@@ -153,7 +153,7 @@ Size and time (estimates; `-PlanOnly` prints the real figure for the day's RefSe
 
 The build ends with a self-test: it searches a sample of the database's own proteins and fails unless they come back with a taxid. Rules can be replaced with `--rules rules.json` (a list like `DEFAULT_RULES` in `src/euk_qc/refdb.py`), and `--max-assemblies 30` makes a small trial database.
 
-Known limits: proteins from one RefSeq non-redundant `WP_` accession found in two picked bacteria get the first one's taxid (this only blurs taxa within a picked family). EukProt transcriptome data sets carry some contaminant proteins under the protist's name, as all such collections do; the per-locus LCA and the 2-locus minimum blunt this, and `--no-eukprot` is there to compare.
+Known limits: proteins from one RefSeq non-redundant `WP_` accession found in two picked bacteria get the first one's taxid (this only blurs taxa within a picked family). EukProt transcriptome data sets carry some contaminant proteins under the protist's name, as all such collections do; the per-locus LCA and the 2-locus minimum blunt this, and `--no-eukprot` is there to compare. One set is worse than that: EP00970, filed as the dinoflagellate *Alexandrium tamarense*, holds *Thalassiosira pseudonana* (diatom) proteins, and it made every *T. pseudonana* bin `not_algal`. `build-db` leaves it out, and `run` and `organelles` ignore its hits in databases that already have it (`ignore_eukprot_sets` in params.py), so no rebuild is needed.
 
 ## Tests
 

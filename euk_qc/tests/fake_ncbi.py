@@ -125,6 +125,8 @@ EUKPROT = [
     ("EP00003", "Homo_sapiens", "Homo", "Eukaryota;Amorphea;Obazoa;Opisthokonta;Holozoa;Metazoa;Homo"),
     ("EP00004", "Chlorophyta_sp_XYZ", "N/A", "Eukaryota;Archaeplastida;Chloroplastida;Chlorophyta"),
     ("EP00005", "Homonyma_sp_A1", "Homonyma", "Eukaryota;Archaeplastida;Chloroplastida;Chlorophyta;Homonyma"),
+    # really a diatom's proteins (params.MISLABELLED_EUKPROT_SETS)
+    ("EP00970", "Alexandrium_tamarense", "Alexandrium", "Eukaryota;Diaphoretickes;Sar;Alveolata;Dinophyceae;Alexandrium"),
 ]
 
 

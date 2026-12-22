@@ -155,7 +155,10 @@ def test_build_end_to_end_with_diamond(mirror, tmp_path):
     assert all(tmap[k] == 227086 for k in truth["eukprot"]["EP00002"])
     assert all(tmap[k] == 3041 for k in truth["eukprot"]["EP00004"])   # genus unknown -> Chlorophyta
     assert all(tmap[k] == 999011 for k in truth["eukprot"]["EP00005"])  # not the cnidarian homonym
+    assert not any(k.startswith("EP00970") for k in tmap)  # another organism's proteins: left out
     assert build["eukprot"]["data_sets_used"] == 3
+    assert build["eukprot"]["skipped_mislabelled"] == 1
+    assert build["eukprot"]["skipped_animal_fungus_plant_or_in_refseq"] == 2
     # viruses from the RefSeq release viral division, not per assembly
     assert "GCF_000859985.2" not in _plan(out)
     assert tmap["YP_000000201.1"] == 10298 and tmap["YP_000000202.1"] == 181082
