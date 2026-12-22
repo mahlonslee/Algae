@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ramcap
-from .config import Config
+from .config import Config, trim_mode
 from .sightings import write_job as write_sightings
 from .jobs import Job, Run, host_names
 from .results import LINKED_18S_SUFFIX
@@ -310,9 +310,107 @@ def stage_fetch(ctx: Context, out: Path, *, ahead_of_other_job: bool = False) ->
             _net_run(ctx, cfg.command("stream", acc=run.acc, max_spots=max_spots, out=out),
                      f"streaming {run.acc}", cleanup=clean)
         info.update(_collect_fastq(out, run))
+        trim = trim_mode(r, ctx.job.name)
+        if trim == "auto":
+            info.update(_adapter_check(ctx, out, run, info))
+            trim = info.get("adapter_check") == "trim"
+        if trim:
+            info.update(_trim_adapters(ctx, out, run, info))
         runs_out.append(info)
     (out / "reads.json").write_text(json.dumps({"runs": runs_out}, indent=1), encoding="utf-8")
     return {"runs": runs_out, "fastq_gb": round(sum(x["bytes"] for x in runs_out) / 1e9, 2)}
+
+
+def _trim_adapters(ctx: Context, out: Path, run: Run, info: dict) -> dict:
+    """Trim adapters from one paired run with fastp ([run] adapter_trim). The trimmed files take
+    the raw files' names, so the assembler and every later step read them as before. Single-end
+    runs are left as they are. Returns the facts kept in reads.json and the state file."""
+    if "r1" not in info:
+        log.info("%s: single-end run, not trimmed", run.acc)
+        return {"trim": "skipped (single-end)"}
+    r1, r2 = out / info["r1"], out / info["r2"]
+    o1, o2 = out / f"{run.acc}_1.trim.fastq", out / f"{run.acc}_2.trim.fastq"
+    report = out / f"{run.acc}.fastp.json"
+    for p in (o1, o2):
+        p.unlink(missing_ok=True)
+    res = ctx.run("fetch", ctx.cfg.command("trim", r1=r1, r2=r2, o1=o1, o2=o2, json=report,
+                                           html=out / f"{run.acc}.fastp.html",
+                                           trim_threads=min(ctx.threads, 8), acc=run.acc))
+    ctx.check("fetch", res, f"adapter trimming {run.acc}")
+    if not (o1.is_file() and o2.is_file() and o1.stat().st_size and o2.stat().st_size):
+        raise StageError(f"{run.acc}: adapter trimming wrote no reads")
+    o1.replace(r1)
+    o2.replace(r2)
+    facts = {"trim": "done", "bytes": r1.stat().st_size + r2.stat().st_size}
+    try:
+        facts.update(trim_report_facts(json.loads(report.read_text(encoding="utf-8"))))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.warning("%s: could not read the trimming report %s (%s)", run.acc, report, e)
+    return facts
+
+
+def _head_fastq(src: Path, dst: Path, reads: int) -> int:
+    """Copy the first `reads` records of a FASTQ (4 lines each). Returns the records copied."""
+    n = 0
+    with open(src, "rb") as fi, open(dst, "wb") as fo:
+        for i, line in enumerate(fi):
+            if i >= 4 * reads:
+                break
+            fo.write(line)
+            n = i
+    return (n + 1) // 4
+
+
+def _adapter_check(ctx: Context, out: Path, run: Run, info: dict) -> dict:
+    """[run] adapter_trim = "auto": trim the first adapter_check_pairs pairs with commands.trim
+    and decide from the share of bases it removes. The sample files are deleted; the report is
+    kept as <acc>.adapter_check.json."""
+    if "r1" not in info:
+        return {"adapter_check": "skipped (single-end)"}
+    r = ctx.cfg.run
+    pairs, cut = int(r["adapter_check_pairs"]), float(r["adapter_trim_min_pct"])
+    tmp = out / "adapter_check"
+    tmp.mkdir(exist_ok=True)
+    try:
+        s1, s2, o1, o2 = (tmp / f"{run.acc}_{x}.fastq" for x in ("1", "2", "1.trim", "2.trim"))
+        got = min(_head_fastq(out / info["r1"], s1, pairs), _head_fastq(out / info["r2"], s2, pairs))
+        report = out / f"{run.acc}.adapter_check.json"
+        res = ctx.run("fetch", ctx.cfg.command("trim", r1=s1, r2=s2, o1=o1, o2=o2, json=report,
+                                               html=tmp / f"{run.acc}.check.html",
+                                               trim_threads=min(ctx.threads, 8), acc=run.acc))
+        ctx.check("fetch", res, f"adapter check {run.acc}")
+        facts = trim_report_facts(json.loads(report.read_text(encoding="utf-8")))
+    finally:
+        remove_tree(tmp)
+    before = facts["trim_bases_before"]
+    pct = round(100.0 * (before - facts["trim_bases_after"]) / before, 2) if before else 0.0
+    decision = "trim" if pct >= cut else "no trim"
+    log.info("%s: adapter check on %d pairs: %.1f%% of bases removed (cut-off %.1f%%): %s",
+             run.acc, got, pct, cut, decision)
+    return {"adapter_check": decision, "adapter_check_pairs": got, "adapter_check_pct": pct,
+            "adapter_check_cutoff_pct": cut}
+
+
+def trim_report_facts(rep: dict) -> dict:
+    """Facts from a fastp (-j) or cutadapt (--json) report of a paired run."""
+    if "adapter_cutting" in rep:                                  # fastp
+        before, after = rep["summary"]["before_filtering"], rep["summary"]["after_filtering"]
+        return {"trim": "fastp",
+                "trim_reads_with_adapter": int(rep["adapter_cutting"]["adapter_trimmed_reads"]),
+                "trim_adapter_bases": int(rep["adapter_cutting"]["adapter_trimmed_bases"]),
+                "trim_bases_before": int(before["total_bases"]),
+                "trim_bases_after": int(after["total_bases"]),
+                "trim_reads_dropped": int(before["total_reads"]) - int(after["total_reads"])}
+    if rep.get("tag") == "Cutadapt report" or "read_counts" in rep:  # cutadapt
+        rc, bc = rep["read_counts"], rep["basepair_counts"]
+        return {"trim": "cutadapt",
+                "trim_reads_with_adapter": int(rc["read1_with_adapter"] or 0) + int(rc["read2_with_adapter"] or 0),
+                # bases lost to adapters and the length filter; cutadapt does not count them apart
+                "trim_adapter_bases": int(bc["input"]) - int(bc["output"]),
+                "trim_bases_before": int(bc["input"]),
+                "trim_bases_after": int(bc["output"]),
+                "trim_reads_dropped": 2 * (int(rc["input"]) - int(rc["output"]))}
+    raise KeyError("neither a fastp nor a cutadapt report")
 
 
 def read_fetch(ctx: Context) -> list[dict]:

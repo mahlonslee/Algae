@@ -26,6 +26,9 @@ min_cap_gbp = 4.0         # never lower a job's read cap below this
 fetch_ahead = 1           # download the next job while this one assembles
 keep_sra = true           # keep downloaded .sra files on D: (small runs only; big runs are streamed)
 keep_fastq = false
+adapter_trim = false      # true: trim every run after the download; "auto": only runs whose first 200k pairs lose >= adapter_trim_min_pct % of bases (see "Adapter trimming" in README.md)
+adapter_trim_jobs = []    # jobs always trimmed, e.g. ["SRR31784488"]
+adapter_trim_min_pct = 5.0
 keep_graph = false        # true copies each assembly graph to D: (large)
 skip_single_end = true    # one shortlist run is single-end; bm-graph's single-end input is untested
 stop_after_same_failures = 3  # stop the batch when this many jobs in a row fail at the same step
@@ -47,6 +50,7 @@ fasterq_dump = 'C:\bio\sratoolkit\bin\fasterq-dump.exe'  # ADJUST
 fastq_dump = 'C:\bio\sratoolkit\bin\fastq-dump.exe'      # ADJUST
 bm_graph = 'C:\LLM Projects\Algae_ID\crates\bm-graph\target\release\bm-graph.exe'   # ADJUST
 diamond = 'C:\bio\bin\diamond.exe'                       # ADJUST
+fastp = 'fastp'           # only when commands.trim uses fastp
 python = ''               # '' = the Python running the runner
 
 [env]

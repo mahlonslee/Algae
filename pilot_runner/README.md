@@ -173,6 +173,34 @@ The depth target rests on STAT's estimate, which names the nearest reference and
 
 At most `ram_retries` restarts per attempt; a job that does not fit even at `min_cap_gbp` fails with a message that says so. Other assembler failures are not retried at a lower cap. The cap used is in the step's facts (`read_cap_gbp`, and `ram_attempts` when it changed) and in `pilot_summary.tsv` (`read_cap_gbp`). `{ram_target_gb}` is available in `[commands] assemble` for passing the target to the assembler instead of `{max_ram_gb}`.
 
+### Adapter trimming (off by default)
+
+With `[run] adapter_trim = true` the fetch step ends by trimming adapters with fastp
+(`commands.trim`: adapters only, found from the pair overlap; no quality filter or poly-G trim).
+The trimmed files replace the raw ones under the same names, so the assembler and every later
+step read them as before, and when fetch-ahead is on the trimming runs while the previous job
+assembles. The fetch facts record `trim_reads_with_adapter`, `trim_adapter_bases` and the bases
+before and after. Single-end runs are not trimmed. Trimming changes the reads, so a trimmed
+assembly is not comparable byte for byte with an untrimmed one; it is meant for samples whose
+contigs end in Nextera read-through (FCS-adaptor, tool trials of 2026-12-22). Trial numbers:
+`research/holiday-lanes/patches/lane05/README.md` in the project files.
+
+To trim only the samples that need it:
+
+- `adapter_trim = "auto"` runs `commands.trim` on the first `adapter_check_pairs` (200,000) read
+  pairs of each paired run first, which takes a few seconds. The run is trimmed in full only when
+  that check removes at least `adapter_trim_min_pct` (5) % of the bases. The fetch facts record
+  `adapter_check` (`trim` or `no trim`), `adapter_check_pct` and the cut-off used, and the check's
+  report is kept as `<acc>.adapter_check.json`.
+- `adapter_trim_jobs = ["SRR31784488"]` trims the named jobs always, whatever `adapter_trim` says.
+
+The 5 % cut-off rests on three samples only. SRR31784488 loses 14.5 % of its bases, and trimming
+it cut assembly memory by 39 %. SRR7479581 loses 3.0 %, where the gain was small (5 % less time).
+Coral SRR10571397 loses 0.2 %. Revisit it as more trimmed jobs come in.
+
+On Windows, where fastp has no official build, set `commands.trim` to the cutadapt line in the
+comment in `config.py` (cutadapt is installed with pip into the runner's Python).
+
 ## The results report
 
 ```

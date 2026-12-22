@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import Config, ConfigError, load_config
+from .config import Config, ConfigError, load_config, trim_wanted
 from .jobs import build_jobs, select_jobs
 from .report import write_summary
 from .results import write_report
@@ -89,6 +89,9 @@ def cmd_check(cfg: Config, a) -> int:
     for name in ("prefetch", "fasterq_dump", "fastq_dump", "bm_graph", "python"):
         hit = _which(cfg.tool(name))
         (notes if hit else problems).append(f"tool {name}: {hit or 'NOT FOUND: ' + cfg.tool(name)}")
+    if trim_wanted(cfg.run) and (cfg.raw["commands"].get("trim") or [""])[0] == "{fastp}":
+        hit = _which(cfg.tool("fastp"))
+        (notes if hit else problems).append(f"tool fastp ([run] adapter_trim): {hit or 'NOT FOUND: ' + cfg.tool('fastp')}")
     q = cfg.raw["qc"]
     if q["diamond_db"]:
         hit = _which(cfg.tool("diamond"))

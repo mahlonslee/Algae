@@ -43,6 +43,17 @@ DEFAULTS: dict = {
         "min_free_data_gb": 50,
         "keep_sra": True,
         "keep_fastq": False,
+        # Adapter trimming (commands.trim: fastp, or cutadapt on Windows) at the end of the fetch
+        # step, before assembly. Off by default: it changes the reads, so the assembly differs from
+        # an untrimmed run. Paired runs only. false = never; true = every run; "auto" = trim a run
+        # when a quick check of its first adapter_check_pairs read pairs, with the same command,
+        # removes at least adapter_trim_min_pct % of their bases.
+        "adapter_trim": False,
+        "adapter_trim_jobs": [],      # job names always trimmed, whatever adapter_trim says
+        "adapter_check_pairs": 200000,
+        # 5 %: SRR31784488 loses 14.5 % (trimming cut assembly memory 39 %), SRR7479581 3.0 % (small
+        # gain), coral SRR10571397 0.2 %. Set from these three samples only (lane 5, 2026-12-22).
+        "adapter_trim_min_pct": 5.0,
         "keep_graph": False,
         "keep_work": False,
         "keep_failed_work": False,    # never delete a failed job's finished steps, even when short of space
@@ -84,6 +95,7 @@ DEFAULTS: dict = {
         "fasterq_dump": "fasterq-dump",
         "fastq_dump": "fastq-dump",
         "bm_graph": "bm-graph",
+        "fastp": "fastp",
         "diamond": "diamond",
     },
     "env": {},                        # extra environment for every tool
@@ -98,6 +110,16 @@ DEFAULTS: dict = {
         "assemble": ["{bm_graph}", "--out", "{out}", "--threads", "{threads}", "--pairs", "{pairs}",
                      "--max-bases", "{max_bases}", "--max-ram-gb", "{max_ram_gb}"],
         "assemble_single": [],
+        # [run] adapter_trim: adapters only (-Q: no quality filter, -G: no poly-G trim), Nextera and
+        # TruSeq found from the pair overlap; {json} keeps fastp's report beside the reads.
+        # On Windows, where fastp has no official build, cutadapt (pip) does the same job:
+        #   trim = ['{python}', '-m', 'cutadapt', '-j', '{trim_threads}',
+        #           '-a', 'CTGTCTCTTATACACATCT', '-a', 'AGATCGGAAGAGC',
+        #           '-A', 'CTGTCTCTTATACACATCT', '-A', 'AGATCGGAAGAGC', '-m', '15',
+        #           '--json', '{json}', '-o', '{o1}', '-p', '{o2}', '{r1}', '{r2}']
+        "trim": ["{fastp}", "-i", "{r1}", "-I", "{r2}", "-o", "{o1}", "-O", "{o2}",
+                 "--detect_adapter_for_pe", "-Q", "-G", "-w", "{trim_threads}",
+                 "-j", "{json}", "-h", "{html}"],
         "bin": ["{python}", "-m", "opus_onephase.run", "--tier", "{graph}", "--out", "{out}",
                 "--no-uemb", "--algae"],
         "diamond": ["{diamond}", "blastx", "-q", "{query}", "-d", "{diamond_db}", "-o", "{out}",
@@ -350,6 +372,19 @@ def validate(cfg: Config) -> None:
             raise ConfigError("[run] ram_over_growth must be from 1 to 2")
         if float(r["min_cap_gbp"]) <= 0 or int(r["ram_retries"]) < 0:
             raise ConfigError("[run] min_cap_gbp must be positive and ram_retries 0 or more")
+    if not (isinstance(r["adapter_trim"], bool) or r["adapter_trim"] == "auto"):
+        raise ConfigError('[run] adapter_trim must be true, false or "auto"')
+    if not (isinstance(r["adapter_trim_jobs"], list)
+            and all(isinstance(j, str) and j for j in r["adapter_trim_jobs"])):
+        raise ConfigError("[run] adapter_trim_jobs must be a list of job names")
+    if isinstance(r["adapter_check_pairs"], bool) or not isinstance(r["adapter_check_pairs"], int) \
+            or r["adapter_check_pairs"] < 1000:
+        raise ConfigError("[run] adapter_check_pairs must be a whole number, 1000 or more")
+    if isinstance(r["adapter_trim_min_pct"], bool) or not isinstance(r["adapter_trim_min_pct"], (int, float)) \
+            or not 0 <= r["adapter_trim_min_pct"] < 100:
+        raise ConfigError("[run] adapter_trim_min_pct must be a number from 0 to below 100")
+    if trim_wanted(r) and not cfg.raw["commands"].get("trim"):
+        raise ConfigError("[run] adapter_trim or adapter_trim_jobs needs commands.trim")
     if int(r["fetch_ahead"]) < 0:
         raise ConfigError("[run] fetch_ahead must be 0 or more")
     for name, tmpl in cfg.raw["commands"].items():
@@ -411,3 +446,15 @@ def validate(cfg: Config) -> None:
         if co["name"] in seen:
             raise ConfigError(f"coassembly name {co['name']} used twice")
         seen.add(co["name"])
+
+
+def trim_wanted(run_cfg: dict) -> bool:
+    """True when any job may be adapter-trimmed ([run] adapter_trim or adapter_trim_jobs)."""
+    return run_cfg.get("adapter_trim") not in (False, None) or bool(run_cfg.get("adapter_trim_jobs"))
+
+
+def trim_mode(run_cfg: dict, job_name: str):
+    """How the fetch step treats one job's reads: False, True (always) or "auto" (check first)."""
+    if job_name in (run_cfg.get("adapter_trim_jobs") or []):
+        return True
+    return run_cfg.get("adapter_trim", False)

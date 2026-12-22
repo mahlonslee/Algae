@@ -100,6 +100,23 @@ elif tool == "fastq-dump":                       # stream the first N spots
     out.mkdir(parents=True, exist_ok=True)
     reads(out / f"{acc}_1.fastq", acc, 1)
     reads(out / f"{acc}_2.fastq", acc, 2)
+elif tool == "fastp":                            # adapter trimming: drop the last 10 bases of each read
+    i1, i2, o1, o2 = (Path(opt(x)) for x in ("-i", "-I", "-o", "-O"))
+    before = after = nreads = 0
+    for src, dst in ((i1, o1), (i2, o2)):
+        lines = src.read_text().splitlines()
+        with open(dst, "w") as fh:
+            for j in range(0, len(lines), 4):
+                h, seq, plus, qual = lines[j:j + 4]
+                before += len(seq)
+                after += len(seq) - 10
+                nreads += 1
+                fh.write(f"{h}\n{seq[:-10]}\n{plus}\n{qual[:-10]}\n")
+    Path(opt("-j")).write_text(json.dumps({
+        "summary": {"before_filtering": {"total_reads": nreads, "total_bases": before},
+                    "after_filtering": {"total_reads": nreads, "total_bases": after}},
+        "adapter_cutting": {"adapter_trimmed_reads": nreads, "adapter_trimmed_bases": before - after}}))
+    Path(opt("-h")).write_text("<html></html>")
 elif tool == "bm-graph":
     out = Path(opt("--out"))
     for pair in opt("--pairs").split(";"):
