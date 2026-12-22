@@ -48,7 +48,10 @@ UNIVERSAL_MARKER_SETS = ["eukaryota"]
 # Thalassiosira pseudonana bin, at the same identity as T. pseudonana's own RefSeq proteins.
 # Every T. pseudonana locus then tied a diatom with a dinoflagellate, so the bin's lineage
 # stopped at Eukaryota or read Dinophyceae, and a 33 Mb diatom genome was called not_algal.
-MISLABELLED_EUKPROT_SETS = ["EP00970"]
+# EP00982, "Pelagococcus subviridis" (a pelagophyte): 8,449 of its proteins hit one Micromonas
+# pusilla (green alga) bin at a median 100% identity, the same as M. pusilla's own RefSeq
+# proteins at the loci both hit; at most 376 hit any other calibration bin.
+MISLABELLED_EUKPROT_SETS = ["EP00970", "EP00982"]
 
 PLASTID_PROK_CLADES = ["Cyanobacteriota", "Cyanobacteria", "Cyanophyceae"]
 MITO_PROK_CLADES = ["Alphaproteobacteria"]
