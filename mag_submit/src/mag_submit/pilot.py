@@ -26,12 +26,23 @@ def _path(v: str | None, base: Path | None = None) -> Path | None:
     return p
 
 
+# best first; a tier not listed here is compared as it stands
+TIER_RANK = {"HQ": 0, "MQ": 1, "LQ": 2, "unscored": 3, "rejected": 4}
+
+
 def qc_tier(row: dict) -> str:
-    """The bin's euk_qc tier. pilot_bins.tsv's `tier` can be raised from MQ to HQ by the report
-    when placement found a nuclear 18S that euk_qc could not look for; a submission claims only
-    what euk_qc found (the rRNA presence comes from its nuclear_rrna), so it uses `qc_tier`.
-    Tables written before that column existed have only `tier`."""
-    return row.get("qc_tier") or row.get("tier", "")
+    """The tier a submission claims: never better than euk_qc's tier, nor than the report's.
+
+    pilot_bins.tsv's `tier` can be raised from MQ to HQ by the report when placement found a
+    nuclear 18S that euk_qc could not look for; a submission claims only what euk_qc found (the
+    rRNA presence comes from its nuclear_rrna), so the raise is not taken. The report can also
+    lower `tier` ([report] mix_caps_hq: a second species over 12% of the bin makes an HQ bin MQ);
+    that is taken, or the deposit would claim HQ for a bin the report grades MQ.
+    Tables written before the qc_tier column existed have only `tier`."""
+    qc, rep = row.get("qc_tier") or "", row.get("tier") or ""
+    if qc in TIER_RANK and rep in TIER_RANK:
+        return qc if TIER_RANK[qc] >= TIER_RANK[rep] else rep
+    return qc or rep
 
 
 @dataclass
