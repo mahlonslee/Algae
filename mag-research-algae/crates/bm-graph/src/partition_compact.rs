@@ -1122,6 +1122,66 @@ struct DeadEntry<const N: usize> {
     cov1: f32,
 }
 
+/// Cuts the nodes of a freshly built graph so that every k-mer in `entries` (canonical k-mer, orientation it is
+/// entered in) starts a node. A mercy bridge can join the interior of another bridge's gap path; the joined path is
+/// one unitig until the bridge's own link is added, so the node has to be cut before that link can be made.
+fn split_at_entries<const N: usize>(g: &mut Graph, entries: &crate::io::FxHashMap<([u64; N], u8), ()>, c: &Kctx) {
+    let k = c.k;
+    let n = g.nodes.len();
+    // Global end 2u+1 moves to the last piece of node u; every other end keeps its number.
+    let mut right_end: Vec<u32> = (0..n).map(|u| (2 * u + 1) as u32).collect();
+    let mut inner: Vec<(u32, u32)> = Vec::new();
+    for u in 0..n {
+        let n_km = g.nodes[u].seq.len() + 1 - k;
+        let mut cuts: Vec<usize> = Vec::new(); // k-mer index that starts a new piece
+        for_kmers::<N, _>(&g.nodes[u].seq, c, |p, x| {
+            let (key, o) = x.canon();
+            if p > 0 && entries.contains_key(&(key.0, o)) {
+                cuts.push(p);
+            }
+            if p + 1 < n_km && entries.contains_key(&(key.0, o ^ 1)) {
+                cuts.push(p + 1);
+            }
+        });
+        cuts.sort_unstable();
+        cuts.dedup();
+        if cuts.is_empty() {
+            continue;
+        }
+        cuts.push(n_km);
+        let whole = std::mem::take(&mut g.nodes[u].seq);
+        let per_km = g.nodes[u].sum / n_km as f64;
+        let mut st = 0usize;
+        let mut left = u;
+        for (i, &en) in cuts.iter().enumerate() {
+            let nk = (en - st) as u32;
+            let piece = Node { seq: whole[st..en + k - 1].to_vec(), sum: per_km * nk as f64, nk, alive: true, prof: Vec::new() };
+            if i == 0 {
+                g.nodes[u] = piece;
+            } else {
+                let v = g.nodes.len();
+                g.nodes.push(piece);
+                inner.push(((2 * left + 1) as u32, (2 * v) as u32));
+                left = v;
+            }
+            st = en;
+        }
+        right_end[u] = (2 * left + 1) as u32;
+    }
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); 2 * g.nodes.len()];
+    let moved = |e: u32| if e & 1 == 1 { right_end[(e >> 1) as usize] } else { e };
+    for (e, lst) in std::mem::take(&mut g.adj).into_iter().enumerate() {
+        adj[moved(e as u32) as usize] = lst.into_iter().map(moved).collect();
+    }
+    for (a, b) in inner {
+        adj[a as usize].push(b);
+        adj[b as usize].push(a);
+    }
+    g.adj = adj;
+    g.unk = g.nodes.iter().map(|nd| nd.nk).collect();
+    g.uloc = (0..g.nodes.len()).map(|i| (i as u32, 0, false)).collect();
+}
+
 fn add_mercy_to_graph<const N: usize>(
     g: &mut Graph,
     reads: &Reads,
@@ -1810,9 +1870,11 @@ fn add_mercy_to_graph<const N: usize>(
             has_adj: false,
         };
         let mut mini_ug = build_unitigs::<N>(&mut mini_t, threads, false);
-        let mini_g = build_graph::<N>(&mini_t, &mut mini_ug, threads);
+        let mut mini_g = build_graph::<N>(&mini_t, &mut mini_ug, threads);
         drop(mini_ug);
         drop(mini_t);
+        let entries: crate::io::FxHashMap<([u64; N], u8), ()> = splice_links.iter().map(|(_, km, o)| ((km.0, *o), ())).collect();
+        split_at_entries::<N>(&mut mini_g, &entries, &c);
 
         let base_u = g.nodes.len();
         // Index mini_g endpoints: (canon_kmer, entry_orient) -> new global end in g
@@ -2801,6 +2863,46 @@ mod tests {
                 2 => run_spill_check!(2),
                 _ => run_spill_check!(4),
             }
+        }
+    }
+
+    #[test]
+    fn mercy_bridges_that_share_gap_kmers_match_monolithic() {
+        // Two strains differ by one base on each side of a low-coverage stretch. Each strain's single spanning read
+        // bridges its own two dead ends, and both bridges run through the same k-mers in the middle.
+        let k = 21usize;
+        let g1 = gen_genome(400, 4242);
+        let mut g2 = g1.clone();
+        let flip = |b: u8| if b == b'A' { b'C' } else { b'A' };
+        g2[185] = flip(g2[185]);
+        g2[245] = flip(g2[245]);
+        let mut st: Vec<Vec<u8>> = Vec::new();
+        for (g, l_end, r_start) in [(&g1, 195usize, 240usize), (&g2, 206, 225)] {
+            for _ in 0..5 {
+                st.push(g[60..l_end].to_vec());
+                st.push(g[r_start..370].to_vec());
+            }
+            st.push(g[150..290].to_vec());
+        }
+        let refs: Vec<&[u8]> = st.iter().map(|v| v.as_slice()).collect();
+        let reads = make_reads(&refs);
+        for abstain in [false, true] {
+            let mut t = build_table_ex_ram_flat::<1>(
+                &reads, FlatSeqs::default(), FlatSeqs::default(), &[], k, k, 4, 2, true, 1, 0, -1e9, abstain, 0.0, false,
+            );
+            let mut ug = build_unitigs::<1>(&mut t, 2, false);
+            let a = build_graph::<1>(&t, &mut ug, 2);
+            let (b, _) = build_graph_partitioned::<1>(
+                &reads, FlatSeqs::default(), FlatSeqs::default(), k, k, 4, 2, true, 1, 0, -1e9, abstain, 4.0,
+            );
+            let key = |g: &Graph| {
+                let mut v: Vec<(Vec<u8>, usize)> = g.nodes.iter().enumerate().filter(|(_, n)| n.alive)
+                    .map(|(i, n)| { let r = crate::pe_scaffold::rc_seq(&n.seq); (n.seq.clone().min(r), g.adj[2 * i].len() + g.adj[2 * i + 1].len()) }).collect();
+                v.sort(); v
+            };
+            let (ka, kb) = (key(&a), key(&b));
+            eprintln!("abstain {abstain}: mono {:?} part {:?}", ka.iter().map(|x| (x.0.len(), x.1)).collect::<Vec<_>>(), kb.iter().map(|x| (x.0.len(), x.1)).collect::<Vec<_>>());
+            assert_eq!(ka, kb);
         }
     }
 }
