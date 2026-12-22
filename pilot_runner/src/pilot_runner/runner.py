@@ -565,7 +565,9 @@ class Runner:
                                   "Last error: %s. Fix it, then run again with --retry-failed.",
                                   self.breaker, st.get("error", ""))
                         break
-            if not self.breaker:
+            if not self.breaker and not self.worker:
+                # a worker does not sit on its lane waiting for the cloud: the supervisor starts
+                # a worker again for the job once its result is back
                 self._wait_for_remote()
             self.stop_after.set()
             with self.cond:

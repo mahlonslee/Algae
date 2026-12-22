@@ -39,6 +39,7 @@ from pathlib import Path
 
 from .config import Config, ConfigError, load_config
 from .jobs import Job, build_jobs, select_jobs
+from .remote_qc import result_ready
 from .report import write_summary
 from .runner import acquire_batch_lock, active_workers, adopt_marker
 from .stages import fetch_estimate_gb
@@ -82,6 +83,7 @@ class Supervisor:
         self.not_before: dict[str, float] = {}
         self.stopping = False
         self._last_status = None
+        self._cloud_deadline: float | None = None   # when to stop waiting for cloud QC results
 
     # ------------------------------------------------------------------ its own small file
     def _load_memo(self) -> None:
@@ -104,9 +106,19 @@ class Supervisor:
     def _needs_fetch(self, st: dict, job: Job) -> bool:
         return st["stages"]["assemble"]["status"] != "done" and not self._reads_ready(st, job)
 
+    def _at_cloud(self, st: dict, job: Job) -> bool:
+        """Its QC was handed to a cloud session ([qc] remote) and the result is not back yet.
+
+        Nothing can be done for it until then: a worker started for it would find nothing to
+        do (or wait for the result while holding a lane), so it is not handed out."""
+        return st["status"] not in TERMINAL and st["stages"]["qc"]["status"] == "remote" \
+            and not result_ready(self.cfg, job.name)
+
     def _open(self, st: dict, job: Job) -> bool:
         """Still to be worked on by this run."""
         if job.name in self.memo["held"]:
+            return False
+        if self._at_cloud(st, job):
             return False
         if st["status"] == "failed":
             return job.name in self.retry
@@ -285,10 +297,31 @@ class Supervisor:
                 n_fetch += 1
         self._write_status(states, busy | {n for n, _ in started})
         if busy or started:
+            self._cloud_deadline = None
             return True
         if self.stopping or self.memo["breaker"]:
             return False
-        return bool(waiting) or cooling
+        if waiting or cooling:
+            self._cloud_deadline = None
+            return True
+        return self._wait_for_cloud(states)
+
+    def _wait_for_cloud(self, states: dict) -> bool:
+        """Nothing else to do: wait for cloud QC results as the plain runner does, for up to
+        [qc] remote_wait_minutes, then end (a later run finishes the jobs)."""
+        at_cloud = [j.name for j in self.jobs if self._at_cloud(states[j.name], j)]
+        if not at_cloud:
+            return False
+        if self._cloud_deadline is None:
+            minutes = float(self.cfg.raw["qc"]["remote_wait_minutes"])
+            self._cloud_deadline = time.monotonic() + minutes * 60
+            if minutes > 0:
+                log.info("%d job(s) waiting for cloud QC; checking for up to %.0f min", len(at_cloud), minutes)
+        if time.monotonic() < self._cloud_deadline:
+            return True
+        log.info("%d job(s) still waiting for cloud QC: %s. Run again once the results are in %s.",
+                 len(at_cloud), ", ".join(at_cloud), self.cfg.raw["qc"]["remote_inbox"])
+        return False
 
     @staticmethod
     def _age_s(worker: dict) -> float:
@@ -308,7 +341,7 @@ class Supervisor:
         counts: dict[str, int] = {}
         for j in self.jobs:
             key = "running" if j.name in busy else "held" if j.name in self.memo["held"] \
-                else states[j.name]["status"]
+                else "cloud_qc" if self._at_cloud(states[j.name], j) else states[j.name]["status"]
             counts[key] = counts.get(key, 0) + 1
         running = []
         for name in sorted(busy):
@@ -485,7 +518,9 @@ def cmd_status(cfg: Config, a) -> int:
     held = memo.get("held") or {}
     for j in sel:
         st = store.load(j.name)
-        key = "running" if j.name in busy else "held" if j.name in held else st["status"]
+        key = "running" if j.name in busy else "held" if j.name in held \
+            else "cloud_qc" if st["status"] not in TERMINAL and st["stages"]["qc"]["status"] == "remote" \
+            and not result_ready(cfg, j.name) else st["status"]
         counts[key] = counts.get(key, 0) + 1
         if key == "pending" and len(nxt) < 5:
             nxt.append(j.name + (" (reads down)" if st["stages"]["fetch"]["status"] == "done"
