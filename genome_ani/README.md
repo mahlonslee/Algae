@@ -111,6 +111,14 @@ Measured on the cloud build machine (one process hashes about 4.5 Mbp a second; 
 
 How many genomes the catalog holds is not known until `catalog` runs (NCBI could not be reached from the build machine); it prints the count and total size per group. Expect a few thousand assemblies and one to two thousand species.
 
+## Second opinion from skani (`skani-check`)
+
+Near the 95% line this package reads 1 to 2 points above skani on real sister species (the 22 Dec 2026 tool trial: 7 of 300 blind-test calls were `known_species` here and new by skani, all flagged `ani_near_cutoff`). `skani-check` re-measures such bins with pyskani, skani's alignment-based ANI as a Python package (`pip install pyskani`; it has Linux, macOS and Windows wheels). It is the only command that needs a third-party package.
+
+    python -m genome_ani skani-check --ani-dir out --bins bins\ --genomes-dir X:\ani_genomes
+
+It reads `ani.tsv` and `ani_hits.tsv` from a `search` output folder, takes the bins carrying `ani_near_cutoff` (`--flags` for others, `--all` for every bin with a hit), and compares each with its best reference and up to two more within 3 points under the line (`--max-refs`). Reference sequence is needed, not sketches: NCBI references are downloaded into `--genomes-dir` once and kept there (`--no-download` uses only what is there); a genome added with `add` is found there as `<id>.fa` (or `.fna`, `.fasta`, `.gz`, `.zip`). It writes `skani_check.tsv` (per bin: genome_ani's call and ANI, skani's best ANI and AF, and a flag) and `skani_check_hits.tsv` (per reference). Flags: `skani_agrees`, `skani_says_new` (here known species, skani under 95% or under 25% of the bin), `skani_says_known` (the reverse) and `skani_unchecked` (no reference sequence, or pyskani missing). **`ani.tsv` is not changed**: the calls stay genome_ani's, and the flag is for review.
+
 ## Tests
 
 ```

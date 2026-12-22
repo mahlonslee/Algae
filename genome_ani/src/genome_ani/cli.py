@@ -11,11 +11,15 @@ from pathlib import Path
 
 from . import __version__
 from .catalog import (API, CYANIDIALES_REPS, DEFAULT_TAXA, FetchError, add_local, build_catalog, check_sketches,
-                      extend_catalog, fetch, find_fasta, ncbi_flags)
+                      download_genome, extend_catalog, fetch, find_fasta, ncbi_flags)
 from .db import DEFAULT_INDEX_SCALED, Database, build_index, sketch_dir, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED
 from .search import (BIN_COLUMNS, DEFAULT_CANDIDATES, DEFAULT_MIN_AF, DEFAULT_MIN_ANI, DEFAULT_MIN_ASSESSED_PCT,
                      DEFAULT_MIN_SCREEN_HITS, DEFAULT_MIN_WINDOW_HITS, DEFAULT_WINDOW, HIT_COLUMNS, result_rows, search)
+from .skani_check import DEFAULT_COMPRESSION as SKANI_COMPRESSION
+from .skani_check import DEFAULT_FLAGS as SKANI_DEFAULT_FLAGS
+from .skani_check import DEFAULT_MAX_REFS as SKANI_MAX_REFS
+from .skani_check import skani_check
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -113,6 +117,23 @@ def _parser() -> argparse.ArgumentParser:
                    help="reference genomes compared in detail per bin")
     s.add_argument("--min-screen-hits", type=int, default=DEFAULT_MIN_SCREEN_HITS)
     s.add_argument("--min-window-hits", type=int, default=DEFAULT_MIN_WINDOW_HITS)
+
+    k = sub.add_parser("skani-check", help="second opinion from pyskani on bins near the species line "
+                       "(adds skani_check.tsv beside ani.tsv; changes no call)")
+    k.add_argument("--ani-dir", required=True, type=Path, help="a search --out folder (ani.tsv, ani_hits.tsv)")
+    k.add_argument("--bins", nargs="+", required=True, type=Path, help="the same bin FASTA files or folders")
+    k.add_argument("--genomes-dir", required=True, type=Path,
+                   help="where reference genomes are kept: NCBI ones are downloaded here once and reused")
+    k.add_argument("--flags", default=",".join(SKANI_DEFAULT_FLAGS),
+                   help="re-measure bins carrying any of these ani.tsv flags (comma list)")
+    k.add_argument("--all", action="store_true", help="re-measure every bin with a reference hit")
+    k.add_argument("--max-refs", type=int, default=SKANI_MAX_REFS, help="references per bin, closest first")
+    k.add_argument("--min-ani", type=float, default=DEFAULT_MIN_ANI)
+    k.add_argument("--min-af", type=float, default=DEFAULT_MIN_AF)
+    k.add_argument("--compression", type=int, default=SKANI_COMPRESSION, help="pyskani compression (default 125)")
+    k.add_argument("--no-download", action="store_true", help="use only genomes already in --genomes-dir")
+    k.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"))
+    k.add_argument("--api", default=API, help=argparse.SUPPRESS)
     return p
 
 
@@ -247,5 +268,18 @@ def _run(args) -> int:
         for b in bins:
             calls[b["call"]] = calls.get(b["call"], 0) + 1
         _log(f"{len(bins)} bins: " + ", ".join(f"{v} {k}" for k, v in sorted(calls.items())))
+        return 0
+    if args.cmd == "skani-check":
+        if args.max_refs < 1 or args.compression < 1:
+            raise ValueError("--max-refs and --compression must be 1 or more")
+        dl = None if args.no_download else (
+            lambda acc, dest: download_genome(acc, dest, api_key=args.api_key, api=args.api))
+        r = skani_check(args.ani_dir, find_fasta(args.bins), args.genomes_dir,
+                        flags=[f.strip() for f in args.flags.split(",") if f.strip()], every=args.all,
+                        max_refs=args.max_refs, min_ani=args.min_ani, min_af=args.min_af,
+                        compression=args.compression, download=dl, log=_log)
+        _log(f"skani-check: {r['checked']} bins re-measured: "
+             + (", ".join(f"{v} {k}" for k, v in sorted(r["flags"].items())) or "none")
+             + f" ({r['seconds']} s; ani.tsv unchanged)")
         return 0
     return 2

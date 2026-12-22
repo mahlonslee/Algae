@@ -307,6 +307,7 @@ class JobOutputs:
     placements: list[dict]
     loci: list[dict]
     ani: list[dict] = field(default_factory=list)   # genome_ani's ani.tsv
+    skani: list[dict] = field(default_factory=list)  # genome_ani skani-check's skani_check.tsv ([ani] skani_check)
     organelles: list[dict] = field(default_factory=list)    # qc/organelles/organelles.tsv
     paired: list[dict] = field(default_factory=list)        # qc/organelles/paired.tsv
     qc_dir: Path | None = None                               # the qc/euk_qc folder read (its <bin>.nuclear.fa)
@@ -327,8 +328,8 @@ def find_outputs(cfg: Config, job_name: str, archived: bool = True) -> JobOutput
         org = qc_dir.parent / "organelles"
         if qc or bins or (org / "organelles.tsv").is_file():
             return JobOutputs(src, qc, bins, read_tsv(pl_dir / "placements.tsv"), read_tsv(pl_dir / "loci.tsv"),
-                              read_tsv(ani_dir / "ani.tsv"), read_tsv(org / "organelles.tsv"),
-                              read_tsv(org / "paired.tsv"), qc_dir)
+                              read_tsv(ani_dir / "ani.tsv"), read_tsv(ani_dir / "skani_check.tsv"),
+                              read_tsv(org / "organelles.tsv"), read_tsv(org / "paired.tsv"), qc_dir)
     return JobOutputs("", [], [], [], [])
 
 
@@ -513,6 +514,8 @@ def held_back_only_by_rrna(qc: dict | None) -> bool:
 
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
                     "low_assessed_fraction")
+# pyskani's second opinion ([ani] skani_check): review flags only, never a change of call
+SKANI_REVIEW_FLAGS = ("skani_says_new", "skani_says_known", "skani_unchecked")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
 
 
@@ -659,6 +662,8 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     ani_call = ani.get("call", "")
     a_flags = _flags(ani.get("flags", ""), ",")
     review += [f"ani_{f}" if not f.startswith("ani_") else f for f in a_flags if f in ANI_REVIEW_FLAGS]
+    if ani.get("skani_flag") in SKANI_REVIEW_FLAGS:
+        review.append(ani["skani_flag"])
     ani_org = ani.get("best_organism", "")
     borderline = "ani_near_cutoff" in a_flags
     if ani_call == "known_species" and borderline and call.startswith(("new_", "organelle:new_")):
@@ -811,6 +816,9 @@ def job_rows(cfg: Config, job, st: dict, rules: NoveltyRules, count_tiers) -> tu
         pls_by.setdefault(b, []).append(p)
     glob = cfg.raw["place"]["circular_glob"]
     ani_by = {r.get("bin", ""): r for r in out.ani if r.get("bin")}
+    for r in out.skani:
+        if r.get("bin") in ani_by:
+            ani_by[r["bin"]] = {**ani_by[r["bin"]], "skani_flag": r.get("flag", "")}
     org_by = {r.get("file", ""): r for r in out.organelles if r.get("file")}
     paired_by = {r.get("bin", ""): r for r in out.paired if r.get("bin")}
     org_names = [n for n, r in org_by.items() if r.get("category") in ORGANELLE_TYPES]

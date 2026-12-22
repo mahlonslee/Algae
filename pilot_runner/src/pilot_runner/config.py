@@ -164,6 +164,12 @@ DEFAULTS: dict = {
         "min_ani": 95.0,
         "min_af": 25.0,               # aligned fraction of the bin, percent
         "extra_args": [],
+        # Second opinion from pyskani (alignment-based ANI) on bins flagged ani_near_cutoff, where
+        # genome_ani's k-mer ANI can read 1 to 2 points high. Adds ani/skani_check.tsv and one review
+        # flag per checked bin (skani_says_new, skani_says_known, skani_agrees or skani_unchecked);
+        # it changes no call and no grade. Needs `pip install pyskani` in the place step's Python.
+        "skani_check": False,
+        "skani_genomes": "",          # folder keeping the genomes it downloads, once each (X:\ani_genomes)
     },
     "report": {
         "novelty_thresholds": "",     # JSON from algae_markers calibrate; '' = algae_markers' own defaults
@@ -391,6 +397,13 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[ani] tiers: a list of HQ, MQ, LQ, unscored")
     if not isinstance(an["extra_args"], list) or not all(isinstance(x, str) for x in an["extra_args"]):
         raise ConfigError("[ani] extra_args must be a list of strings")
+    if not isinstance(an["skani_check"], bool):
+        raise ConfigError("[ani] skani_check must be true or false")
+    if not isinstance(an["skani_genomes"], str):
+        raise ConfigError("[ani] skani_genomes must be a folder path")
+    if an["skani_check"] and an["db"] and not an["skani_genomes"]:
+        raise ConfigError("[ani] skani_check needs skani_genomes: a folder for the reference genomes "
+                          "it downloads (on the scratch drive)")
     seen = set()
     for co in cfg.raw["coassembly"]:
         if not isinstance(co, dict) or not co.get("name") or not co.get("runs"):

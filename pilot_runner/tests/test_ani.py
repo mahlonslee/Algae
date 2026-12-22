@@ -117,6 +117,44 @@ def test_report_borderline_ani_does_not_overrule_markers(tmp):
     assert "ani_borderline_same_species" in g["needs_review"] and "ani_near_cutoff" in g["needs_review"]
 
 
+def _skani_row(bin, flag, ani="94.10"):
+    return {"bin": bin, "ga_call": "known_species", "ga_ani": "95.40", "ga_af_query": "88.0",
+            "ga_best_ref": "GCA_1.1", "skani_call": "below_species_line" if flag == "skani_says_new" else "",
+            "skani_ani": ani, "skani_af_query": "85.0", "skani_ref": "GCA_1.1", "flag": flag}
+
+
+@pytest.mark.parametrize("job,flag", [("SRR0000001", "skani_says_new"), ("SRR0000002", "skani_says_new"),
+                                      ("SRR0000002", "skani_agrees"), ("SRR0000002", "skani_unchecked")])
+def test_report_skani_check_adds_a_flag_and_changes_no_call(tmp, job, flag):
+    """[ani] skani_check: pyskani's second opinion (skani_check.tsv beside ani.tsv) shows as a
+    review flag; the bin's call, tier and candidate status are what they are without it."""
+    cfg, store = setup(tmp)
+    rows = [ani_row("bin.1", "known_species", "95.40", "88.0", "GCA_1.1", "X y", flags="ani_near_cutoff")]
+    write_ani(cfg.results_dir / job / "ani", rows)
+    _, before = make_report(cfg, store)
+    WRITE_TSV(cfg.results_dir / job / "ani" / "skani_check.tsv",
+              list(_skani_row("x", "y")), [_skani_row("bin.1", flag), _skani_row("bin.9", "skani_says_new")])
+    _, after = make_report(cfg, store)
+    b0, b1 = by(before["bins"], job=job, bin="bin.1"), by(after["bins"], job=job, bin="bin.1")
+    for k in ("call", "tier", "novel_candidate", "first_genome", "ani_call", "ani"):
+        assert b0[k] == b1[k], k
+    extra = sorted(set(b1["needs_review"].split("; ")) - set(b0["needs_review"].split("; ")))
+    assert extra == ([] if flag == "skani_agrees" else [flag])
+    for k, v in before["rollup"].items():     # the same counts; the listed bins differ only in needs_review
+        assert (len(v) == len(after["rollup"][k])) if isinstance(v, list) else v == after["rollup"][k], k
+
+
+@pytest.mark.parametrize("ani,msg", [
+    ({"db": "x", "skani_check": True}, "skani_genomes"), ({"skani_check": "yes"}, "skani_check"),
+    ({"skani_genomes": 3}, "skani_genomes"),
+])
+def test_bad_skani_settings(tmp, ani, msg):
+    raw = base_config(tmp)
+    raw["ani"] = ani
+    with pytest.raises(ConfigError, match=msg):
+        config_from_dict(raw)
+
+
 def test_report_partial_match_is_not_a_first_genome(tmp):
     cfg, store = setup(tmp)
     write_ani(cfg.results_dir / "SRR0000002" / "ani", [
@@ -221,6 +259,36 @@ def test_place_step_runs_ani_and_archives_it(tmp, alga):
     assert (arch / "params.json").is_file() and not (arch / "input").exists()
     rep = (cfg.data / "report" / "pilot_bins.tsv").read_text(encoding="utf-8-sig")
     assert "Chlorella testensis" in rep
+
+
+def test_place_step_runs_skani_check(tmp):
+    """[ani] skani_check on, with the real genome_ani and pyskani: a bin near the species line is
+    re-measured and skani_check.tsv is archived beside ani.tsv."""
+    pytest.importorskip("pyskani")
+    rng = random.Random(9)
+    ref = _seq(rng, 400_000)
+    db = _build_db(tmp, ref)
+    genomes = tmp / "skani genomes"
+    genomes.mkdir()
+    (genomes / "GCA_7.1.fa").write_text(f">chr1\n{ref}\n")      # an added genome: found by its id, no download
+    extra = tmp / "extra.fa"
+    q = _mutate(rng, ref[:300_000], 0.045)
+    extra.write_text("".join(f">alga_{i} depth=30\n{q[i:i + 15_000]}\n" for i in range(0, len(q), 15_000)))
+    over = dict(paths__genome_ani_src=str(GENOME_ANI_SRC),
+                env={"FAKE_STATE": str(tmp / "fake_state"), "FAKE_BIN_EXTRA": str(extra)})
+    cfg = make(tmp, ani={"db": str(db), "tiers": ["HQ"], "skani_check": True, "skani_genomes": str(genomes)},
+               **over)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    facts = state(cfg, "SRR0000001")["stages"]["place"]["facts"]
+    arch = cfg.results_dir / "SRR0000001" / "ani"
+    ani = (arch / "ani.tsv").read_text()
+    assert "ani_near_cutoff" in ani
+    sk = (arch / "skani_check.tsv").read_text().splitlines()
+    row = dict(zip(sk[0].split("\t"), sk[1].split("\t")))
+    assert row["bin"] == "bin.1" and row["skani_ref"] == "GCA_7.1" and 94 < float(row["skani_ani"]) < 97
+    assert row["flag"] in ("skani_agrees", "skani_says_new")
+    assert facts["skani_flags"] == {row["flag"]: 1}
+    assert not list(genomes.glob("*.zip"))                     # nothing downloaded
 
 
 def test_backfill_command(tmp, alga, capsys):
