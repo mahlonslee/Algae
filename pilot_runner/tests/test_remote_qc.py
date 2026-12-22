@@ -2,6 +2,7 @@
 and the runner finishes the job when it is back. The cloud side is the real cloud_qc module,
 run with the fake tools."""
 import json
+import os
 import sys
 import tarfile
 from pathlib import Path
@@ -318,14 +319,21 @@ def test_reported_scores_run_in_the_cloud(tmp, monkeypatch, score_settings):
     spec = json.loads((tmp / "outbox" / "SRR0000001.qcreq.json").read_text())
     assert spec["reference_markers"] == "eukaryota_odb12.2" and spec["eukcc"] is True
     tools = _scripts(tmp)
-    # the fake programs are python scripts, made runnable with this interpreter
+    # the fake programs are python scripts, made runnable with this interpreter: a shebang
+    # script on Linux, a .cmd wrapper on Windows (which ignores shebangs)
+    prog = {}
     for name in ("compleasm", "eukcc"):
-        w = tools / name
-        w.write_text(f"#!{sys.executable}\n" + (tools / (name + ".py")).read_text())
-        w.chmod(0o755)
+        if os.name == "nt":
+            w = tools / (name + ".cmd")
+            w.write_text(f'@"{sys.executable}" "{tools / (name + ".py")}" %*\r\n')
+        else:
+            w = tools / name
+            w.write_text(f"#!{sys.executable}\n" + (tools / (name + ".py")).read_text())
+            w.chmod(0o755)
+        prog[name] = str(w)
     assert cloud(tmp, "SRR0000001", monkeypatch, extra=[
-        "--compleasm", str(tools / "compleasm"), "--reference-library", str(tmp / "busco_lib"),
-        "--eukcc", str(tools / "eukcc"), "--eukcc-db", str(tmp / "eukcc_db")]) == 0
+        "--compleasm", prog["compleasm"], "--reference-library", str(tmp / "busco_lib"),
+        "--eukcc", prog["eukcc"], "--eukcc-db", str(tmp / "eukcc_db")]) == 0
     argv = json.loads((tmp / "cloud" / "SRR0000001" / "euk_qc" / "argv.json").read_text())
     ref = argv[argv.index("--reference-markers") + 1]
     assert (Path(ref) / "bin.1" / "eukaryota_odb12" / "full_table.tsv").is_file()
