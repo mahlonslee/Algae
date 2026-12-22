@@ -1143,9 +1143,8 @@ fn load_single_fastq_stream_raw(path: &str, threads: usize) -> FastqPacked {
             }
         }
         unsafe { libdeflate_free_decompressor(d); }
-        if in_pos == raw.len() {
-            return parse_fastq_slice_neon(&out[..out_pos], threads);
-        }
+        assert!(in_pos == raw.len(), "{path}: could not be unpacked to the end; the file is damaged or cut short");
+        return parse_fastq_slice_neon(&out[..out_pos], threads);
     }
     parse_fastq_slice_neon(&raw, threads)
 }
@@ -1160,6 +1159,21 @@ fn load_single_fastq_mmap(path: &str, threads: usize) -> FastqPacked {
         return parse_fastq_slice_neon(sl, threads);
     }
     load_single_fastq_stream_raw(path, threads)
+}
+
+/// Wait for the program that unpacked `path` and stop if it failed: a damaged or cut-short file otherwise looks
+/// like a smaller, healthy one.
+fn check_unpacked(path: &str, child: &mut std::process::Child) {
+    let st = child.wait().unwrap_or_else(|e| panic!("{path}: waiting for the decompressor failed: {e}"));
+    assert!(st.success(), "{path}: could not be unpacked to the end ({st}); the file is damaged or cut short, fetch it again");
+}
+
+/// Both files of a pair must hold the same number of reads, unless the base cap ends inside the shared part.
+fn check_pair_counts(r1: &str, r2: &str, n1: usize, n2: usize, capped: bool) {
+    assert!(
+        n1 == n2 || capped,
+        "{r1} holds {n1} reads but {r2} holds {n2}; one of them is damaged, cut short or not its mate"
+    );
 }
 
 /// Fast single-file FASTQ loader: libdeflate + parallel NEON 2-bit pack with seamless pigz fallback.
@@ -1336,7 +1350,7 @@ fn load_single_fastq_pigz(path: &str) -> FastqPacked {
     if qbit_pos > 0 {
         q2.push(cur_qword);
     }
-    gz.child.wait().ok();
+    check_unpacked(path, &mut gz.child);
     debug_assert_eq!(seq.len(), q2.len());
     (seq, q2, off, lens, npos, nb)
 }
@@ -1355,6 +1369,7 @@ fn load_pair(r1: &str, r2: &str, threads: usize) -> Packed {
         let h2 = sc.spawn(|| load_one(r2));
         (h1.join().unwrap(), h2.join().unwrap())
     });
+    check_pair_counts(r1, r2, l1.len(), l2.len(), false);
     let npairs = l1.len().min(l2.len());
     let tot_bases: usize = l1[..npairs].iter().map(|&x| x as usize).sum::<usize>()
         + l2[..npairs].iter().map(|&x| x as usize).sum::<usize>();
@@ -1467,7 +1482,7 @@ fn load_interleaved_stream(path: &str, max_bases: usize) -> Packed {
     let mut hit_cap = false;
 
     loop {
-        let n = reader.read(&mut buf).unwrap_or(0);
+        let n = reader.read(&mut buf).unwrap_or_else(|e| panic!("{path}: read failed: {e}"));
         let using_carry = !carry.is_empty();
         if using_carry {
             carry.extend_from_slice(&buf[..n]);
@@ -1580,10 +1595,15 @@ fn load_interleaved_stream(path: &str, max_bases: usize) -> Packed {
         }
     }
     if let Some(mut ch) = child_guard {
-        let _ = ch.kill();
-        let _ = ch.wait();
+        if hit_cap {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        } else {
+            check_unpacked(path, &mut ch);
+        }
     }
     if (lens.len() & 1) == 1 {
+        assert!(hit_cap, "{path}: holds an odd number of reads ({}), so the last pair is incomplete", lens.len());
         let drop_l = lens.pop().unwrap() as usize;
         nb -= drop_l;
         qnb = qnb.saturating_sub(drop_l);
@@ -1657,6 +1677,7 @@ fn load_pair_ex(r1: &str, r2: &str, per_file_threads: usize, max_bases: usize, b
         })
     };
     let mut npairs = l1.len().min(l2.len());
+    let mut capped = false;
     if max_bases > 0 {
         let mut acc = 0usize;
         let mut cut = npairs;
@@ -1664,11 +1685,13 @@ fn load_pair_ex(r1: &str, r2: &str, per_file_threads: usize, max_bases: usize, b
             acc += l1[p] as usize + l2[p] as usize;
             if acc >= max_bases {
                 cut = p + 1;
+                capped = true;
                 break;
             }
         }
         npairs = cut;
     }
+    check_pair_counts(r1, r2, l1.len(), l2.len(), capped);
     let tot_bases: usize = l1[..npairs].iter().map(|&x| x as usize).sum::<usize>()
         + l2[..npairs].iter().map(|&x| x as usize).sum::<usize>();
     let mut pk = Packed {
@@ -1790,7 +1813,7 @@ fn load_interleaved_fasta_stream(path: &str, max_bases: usize) -> Packed {
     let mut hit_cap = false;
 
     loop {
-        let n = reader.read(&mut buf).unwrap_or(0);
+        let n = reader.read(&mut buf).unwrap_or_else(|e| panic!("{path}: read failed: {e}"));
         let using_carry = !carry.is_empty();
         if using_carry {
             carry.extend_from_slice(&buf[..n]);
@@ -1895,10 +1918,15 @@ fn load_interleaved_fasta_stream(path: &str, max_bases: usize) -> Packed {
         lens.push(cur_len as u16);
     }
     if let Some(mut ch) = child_guard {
-        let _ = ch.kill();
-        let _ = ch.wait();
+        if hit_cap {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        } else {
+            check_unpacked(path, &mut ch);
+        }
     }
     if (lens.len() & 1) == 1 {
+        assert!(hit_cap, "{path}: holds an odd number of reads ({}), so the last pair is incomplete", lens.len());
         let drop_l = lens.pop().unwrap() as usize;
         nb -= drop_l;
         while let Some(&p) = npos.last() {
@@ -1944,7 +1972,7 @@ fn load_single_fasta_stream(path: &str, max_bases_half: usize) -> (Vec<u64>, Vec
     let mut hit_cap = false;
 
     loop {
-        let n = reader.read(&mut buf).unwrap_or(0);
+        let n = reader.read(&mut buf).unwrap_or_else(|e| panic!("{path}: read failed: {e}"));
         let using_carry = !carry.is_empty();
         if using_carry {
             carry.extend_from_slice(&buf[..n]);
@@ -2049,8 +2077,12 @@ fn load_single_fasta_stream(path: &str, max_bases_half: usize) -> (Vec<u64>, Vec
         lens.push(cur_len as u16);
     }
     if let Some(mut ch) = child_guard {
-        let _ = ch.kill();
-        let _ = ch.wait();
+        if hit_cap {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        } else {
+            check_unpacked(path, &mut ch);
+        }
     }
     if bit_pos > 0 {
         seq.push(cur_word);
@@ -2062,12 +2094,14 @@ fn load_single_fasta_stream(path: &str, max_bases_half: usize) -> (Vec<u64>, Vec
 /// ZERO bytes allocated for `q2` (uniform Q37 / `no_qual`).
 fn load_pair_fasta_ex(r1: &str, r2: &str, max_bases: usize) -> Packed {
     let half_cap = if max_bases > 0 { (max_bases + 1) / 2 + 1024 } else { 0 };
-    let ((s1, l1, n1, _), (s2, l2, n2, _)) = std::thread::scope(|s| {
+    let ((s1, l1, n1, nb1), (s2, l2, n2, nb2)) = std::thread::scope(|s| {
         let h1 = s.spawn(|| load_single_fasta_stream(r1, half_cap));
         let h2 = s.spawn(|| load_single_fasta_stream(r2, half_cap));
         (h1.join().unwrap(), h2.join().unwrap())
     });
     let npairs = l1.len().min(l2.len());
+    // Each file stops near half the cap on its own, so counts may differ once a cap is set and reached.
+    check_pair_counts(r1, r2, l1.len(), l2.len(), half_cap > 0 && nb1.max(nb2) >= half_cap);
     let mut seq = Vec::with_capacity((s1.len() + s2.len()).min(if max_bases > 0 { max_bases / 32 + 1024 } else { usize::MAX }));
     let mut lens = Vec::with_capacity(npairs * 2);
     let mut npos = Vec::new();
@@ -2530,7 +2564,8 @@ mod stagea_io_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-        fn interleaved_stream_bit_exact_vs_pairs_and_max_bases() {
+    #[test]
+    fn interleaved_stream_bit_exact_vs_pairs_and_max_bases() {
         let dir = std::env::temp_dir().join(format!("bm_graph_io_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let r1_p = dir.join("r1.fq");
@@ -2573,6 +2608,50 @@ mod stagea_io_tests {
         assert_eq!(b_cap.n(), 4);
         assert_eq!(a_cap.seq, b_cap.seq);
         assert_eq!(a_cap.q2, b_cap.q2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fastq(n: usize, mate: u8) -> String {
+        (0..n).map(|i| format!("@r{i}/{mate}\n{}\n+\n{}\n", "ACGTTGCA".repeat(12 + i % 3), "I".repeat(8 * (12 + i % 3)))).collect()
+    }
+
+    fn message(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
+        let e = std::panic::catch_unwind(f).expect_err("damaged input was accepted");
+        e.downcast_ref::<String>().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn damaged_or_unequal_input_is_refused() {
+        let dir = std::env::temp_dir().join(format!("bm_io_damaged_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = |name: &str, b: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, b).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let gz = |p: &str| Command::new("gzip").args(["-c", p]).output().unwrap().stdout;
+        let r1 = w("1.fq", fastq(400, 1).as_bytes());
+        let r2 = w("2.fq", fastq(400, 2).as_bytes());
+        let short = w("2short.fq", fastq(300, 2).as_bytes());
+        let z = gz(&r2);
+        let r2_gz = w("2.fq.gz", &z);
+        let cut_gz = w("2cut.fq.gz", &z[..z.len() / 2]);
+
+        for ram in [0.0, 8.0] {
+            let load = |b: &str, cap: usize| load_reads_ex(&[(r1.clone(), b.to_string())], &[], 2, cap, ram).n();
+            assert_eq!(load(&r2, 0), 800);
+            assert_eq!(load(&r2_gz, 0), 800);
+            // A cap that ends inside the shared part never reaches the missing reads.
+            assert!(load(&short, 20_000) < 600);
+        }
+        let (a, b) = (r1.clone(), short.clone());
+        assert!(message(move || { load_reads_ex(&[(a, b)], &[], 2, 0, 8.0); }).contains("holds 400 reads but"));
+        let c = cut_gz.clone();
+        assert!(message(move || { load_single_fastq_pigz(&c); }).contains("damaged or cut short"));
+        let c = cut_gz.clone();
+        assert!(message(move || { load_interleaved_stream(&c, 0); }).contains("damaged or cut short"));
+        let c = w("odd.fq", fastq(3, 1).as_bytes());
+        assert!(message(move || { load_interleaved_stream(&c, 0); }).contains("odd number of reads"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
