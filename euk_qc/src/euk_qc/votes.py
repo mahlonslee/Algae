@@ -183,6 +183,13 @@ def _cluster_blastx(hits: list[Hit], overlap: float) -> list[list[Hit]]:
 def build_votes(raw: dict[str, dict[str, list[Hit]]], taxonomy: Taxonomy,
                 params, organelle_subjects: dict[str, str] | None = None) -> dict[str, ContigVote]:
     organelle_subjects = organelle_subjects or {}
+    # dropped before the loci are built, so a mislabelled protein cannot set a locus's best
+    # score or its LCA; a locus with no other hit has no vote
+    ignored = tuple(f"{s}_" for s in params.ignore_eukprot_sets)
+    if ignored:
+        raw = {contig: {q: [h for h in hits if not h.subject.startswith(ignored)]
+                        for q, hits in queries.items()}
+               for contig, queries in raw.items()}
     taxonomy.prepare({h.key for qs in raw.values() for hs in qs.values() for h in hs})
     votes: dict[str, ContigVote] = {}
     for contig, queries in raw.items():
@@ -194,6 +201,8 @@ def build_votes(raw: dict[str, dict[str, list[Hit]]], taxonomy: Taxonomy,
             else:
                 groups.append(hits)
         for hits in groups:
+            if not hits:
+                continue
             best = max(h.bitscore for h in hits)
             top = [h for h in hits if h.bitscore >= params.top_hit_fraction * best]
             lins = [taxonomy.lineage(h.key) for h in top]
