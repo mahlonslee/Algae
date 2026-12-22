@@ -295,3 +295,17 @@ def test_assemble_command_can_name_the_job(tmp):
     assert worker(cfg, A).run() == 0
     assert state(cfg, A)["status"] == "done"
     assert any(c["tool"] == "bm-graph" and f"lane-{A}" in c["args"] for c in calls(tmp))
+
+
+def test_plan_shows_an_assemble_command_with_job(tmp, capsys):
+    """`pilot plan` prints the first job's assemble command: it must fill in `{job}` too, or a
+    config written for resman makes `plan` fail with "unknown placeholder 'job'"."""
+    from types import SimpleNamespace
+    from pilot_runner.cli import cmd_plan
+    raw = base_config(tmp)
+    raw["commands"]["assemble"] = raw["commands"]["assemble"] + ["--label", "lane-{job}"]
+    cfg = config_from_dict(raw)
+    a = SimpleNamespace(only=None, slice=None, limit=None, no_coassembly=False)
+    assert cmd_plan(cfg, a) == 0
+    first = select_jobs(build_jobs(cfg), cfg)[0].name
+    assert f"lane-{first}" in capsys.readouterr().out

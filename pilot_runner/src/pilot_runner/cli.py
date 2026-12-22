@@ -227,7 +227,7 @@ def cmd_plan(cfg: Config, a) -> int:
             cfg.command("prefetch", acc=r.acc, sra_dir=cfg.sra_cache)) if fetch_mode(cfg, r, alone=len(j.runs) == 1) == "prefetch"
             else subprocess.list2cmdline(cfg.command("stream", acc=r.acc, max_spots="<N>", out=w / "fetch")))
         print("  assemble:", subprocess.list2cmdline(cfg.command(
-            "assemble", out=w / "assemble", threads=cfg.run["threads"], pairs=f"{w}/fetch/{r.acc}_1.fastq,{w}/fetch/{r.acc}_2.fastq",
+            "assemble", job=j.name, out=w / "assemble", threads=cfg.run["threads"], pairs=f"{w}/fetch/{r.acc}_1.fastq,{w}/fetch/{r.acc}_2.fastq",
             singles="", reads_dir=w / "fetch", max_bases=int(j.cap_gbp * 1e9), max_ram_gb=cfg.run["max_ram_gb"],
             ram_target_gb=f'{float(cfg.run["max_ram_gb"]) * float(cfg.run["ram_target_fraction"]):.1f}')))
         print("  bin:     ", subprocess.list2cmdline(cfg.command("bin", graph=w / "assemble", out=w / "bin",
