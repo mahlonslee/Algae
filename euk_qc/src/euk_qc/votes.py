@@ -223,7 +223,12 @@ def build_votes(raw: dict[str, dict[str, list[Hit]]], taxonomy: Taxonomy,
 
 def consensus(loci: list[Locus], majority: float) -> Lineage:
     """Walk down the ranks; keep a name while it holds more than `majority`
-    of the total vote weight (CAT's rule)."""
+    of the total vote weight (CAT's rule).
+
+    A locus with no name at a rank but one deeper is in a lineage without that rank (NCBI
+    gives diatoms, red algae and haptophytes no kingdom). When such loci hold the majority
+    the rank is left empty and the walk goes on with them, as in core.bin_lineage. Without
+    this, one Viridiplantae hit on a diatom contig ended the walk at the domain."""
     total = sum(l.weight for l in loci)
     if total <= 0:
         return EMPTY
@@ -231,10 +236,13 @@ def consensus(loci: list[Locus], majority: float) -> Lineage:
     active = list(loci)
     for i in range(len(RANKS)):
         tally: dict[str, float] = {}
+        skip = 0.0
         for l in active:
             name = l.lineage.ranks[i]
             if name:
                 tally[name] = tally.get(name, 0.0) + l.weight
+            elif any(l.lineage.ranks[i + 1:]):
+                skip += l.weight
         if not tally:
             ranks.append(None)
             continue
@@ -245,6 +253,9 @@ def consensus(loci: list[Locus], majority: float) -> Lineage:
             # here but one deeper is in a lineage without this rank: it must not go on to
             # name the ranks below (p__Evosea;c__Chrysophyceae)
             active = [l for l in active if l.lineage.ranks[i] == name or not any(l.lineage.ranks[i:])]
+        elif skip / total > majority:
+            ranks.append(None)          # the majority's lineage has no such rank
+            active = [l for l in active if not l.lineage.ranks[i]]
         else:
             ranks.extend([None] * (len(RANKS) - i))
             break
