@@ -37,7 +37,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .db import read_tsv, safe_name, sketch_dir, sketch_path, write_tsv
+from .db import misnamed, read_tsv, right_name, safe_name, sketch_dir, sketch_path, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED, Sketch, is_fasta_name, sketch_fasta
 
 API = "https://api.ncbi.nlm.nih.gov/datasets/v2"
@@ -162,8 +162,12 @@ def report_row(rep: dict, group: str) -> dict:
     acc = rep.get("current_accession") or rep.get("accession") or ""
     atyp = (info.get("atypical") or {}).get("is_atypical")
     warn = (info.get("atypical") or {}).get("warnings") or []
+    taxid = org.get("tax_id", "")
+    fix = right_name(acc, name)
+    if fix:
+        name, taxid, group = fix["organism"], fix["taxid"], fix["group"]
     return {
-        "id": acc, "organism": name, "taxid": org.get("tax_id", ""), "group": group,
+        "id": acc, "organism": name, "taxid": taxid, "group": group,
         "level": info.get("assembly_level", ""), "refseq_category": info.get("refseq_category", ""),
         "bp": int(float(stats.get("total_sequence_length") or 0)),
         "contig_n50": int(float(stats.get("contig_n50") or 0)),
@@ -178,7 +182,8 @@ def report_row(rep: dict, group: str) -> dict:
 
 def ncbi_flags(db: Path) -> dict:
     """Accession -> NCBI's flag for assemblies NCBI marks atypical (its warnings, such as
-    "contaminated", when the catalog recorded them; else "atypical"). Read from the db's
+    "contaminated", when the catalog recorded them; else "atypical"), and "misnamed at NCBI as
+    ..." for those in the packaged list of misnamed assemblies. Read from the db's
     catalog_all.tsv, or catalog.tsv; empty when the db has no catalog (local genomes)."""
     for name in ("catalog_all.tsv", "catalog.tsv"):
         p = Path(db) / name
@@ -187,6 +192,10 @@ def ncbi_flags(db: Path) -> dict:
             for r in read_tsv(p):
                 if (r.get("atypical") or "").strip().lower() == "yes":
                     out[r.get("id", "")] = (r.get("atypical_reasons") or "").strip() or "atypical"
+                e = misnamed().get((r.get("id") or "").split(".")[0])
+                if e and (r.get("organism") or "").startswith((e["ncbi_organism"], e["organism"])):
+                    old = out.get(r["id"])
+                    out[r["id"]] = f"misnamed at NCBI as {e['ncbi_organism']}" + (f"; {old}" if old else "")
             return out
     return {}
 
@@ -376,7 +385,8 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
     An assembly already in the catalog (the same accession, another version of it, or its
     RefSeq or GenBank copy) is left as it is, name included: its sketch already carries that
     name. Others are taken from catalog_all.tsv; NCBI is asked, once, only for accessions
-    that are in neither file. Running it again adds nothing."""
+    that are in neither file. Running it again adds nothing. Assemblies NCBI misnames
+    (data/misnamed_assemblies.tsv) get their right name in both files."""
     db = Path(db)
     if not (db / "catalog.tsv").exists():
         raise ValueError(f"no catalog.tsv in {db}: run the catalog command first")
@@ -389,6 +399,7 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
     catalog = read_tsv(db / "catalog.tsv")
     has_all = (db / "catalog_all.tsv").exists()
     everything = read_tsv(db / "catalog_all.tsv") if has_all else []
+    renamed = _rename_misnamed(catalog) + _rename_misnamed(everything)
     in_catalog: dict[str, dict] = {}
     for r in catalog:
         in_catalog.setdefault(_same_assembly(r["id"]), r)
@@ -437,7 +448,7 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
                 add(e, pick(found[key], e["accession"]))
             else:
                 unknown.append(e["accession"])
-    if added:
+    if added or renamed:
         by_id = {r["id"]: r for r in everything}
         for r in added:
             if r["id"] in by_id:
@@ -453,6 +464,17 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
         _update_summary(db, catalog, len(everything) if has_all else None, [r["id"] for r in added])
     return {"listed": len(listed), "present": present, "added": added, "unknown": unknown,
             "added_gb": round(sum(_bp(r) for r in added) / 1e9, 3), "asked_ncbi": asked}
+
+
+def _rename_misnamed(rows: list[dict]) -> int:
+    """Give the assemblies NCBI misnames their right name in rows; returns how many were changed."""
+    n = 0
+    for r in rows:
+        e = right_name(r["id"], r.get("organism", ""))
+        if e:
+            r.update(organism=e["organism"], taxid=e["taxid"], group=e["group"], species_key=species_key(e["organism"]))
+            n += 1
+    return n
 
 
 def _update_summary(db: Path, catalog: list[dict], n_all: int | None, added_ids: list[str]) -> None:

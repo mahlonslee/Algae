@@ -36,6 +36,7 @@ import uuid
 from array import array
 from bisect import bisect_left
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from .kmers import Sketch, threshold
@@ -57,6 +58,24 @@ def safe_name(s: str) -> str:
     """A file name for an id: letters, digits, dot, dash and underscore only."""
     out = "".join(c if c.isalnum() or c in "._-" else "_" for c in s)
     return out or "_"
+
+
+MISNAMED = Path(__file__).parent / "data" / "misnamed_assemblies.tsv"
+
+
+@lru_cache(maxsize=None)
+def misnamed() -> dict[str, dict]:
+    """Accession without its version -> the entry of the packaged list of assemblies NCBI misnames."""
+    with open(MISNAMED, newline="", encoding="utf-8") as fh:
+        rows = csv.DictReader((ln for ln in fh if not ln.startswith("#")), delimiter="\t")
+        return {r["accession"].split(".")[0]: r for r in rows}
+
+
+def right_name(acc: str, organism: str) -> dict | None:
+    """The entry (organism, taxid, group) to use for an assembly NCBI misnames, else None. Only while
+    the name is still NCBI's wrong one: an assembly NCBI has renamed keeps its new name."""
+    e = misnamed().get((acc or "").split(".")[0])
+    return e if e and (organism or "").startswith(e["ncbi_organism"]) else None
 
 
 def write_tsv(path: Path, columns: list[str], rows: list[dict]) -> None:
@@ -219,6 +238,10 @@ class Database:
                                int(float(r.get("bp") or 0)), int(float(r.get("hashes") or 0)),
                                r.get("source", ""), r.get("level", ""), r.get("sketch", ""))
                         for r in rows]
+        for g in self.genomes:       # sketches made before an assembly was found to be misnamed
+            e = right_name(g.id, g.organism)
+            if e:
+                g.organism, g.group = e["organism"], e["group"]
         if len(self.genomes) != int(self.meta["genomes"]):
             raise ValueError(f"{self.path}: {files['genomes']} does not match index.json; rebuild the index")
         n = int(self.meta["values"])

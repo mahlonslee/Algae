@@ -32,6 +32,8 @@ skani 0.4.0 ships Linux and macOS binaries only, and the plan keeps the pipeline
 | `no_close_genome` | No catalog genome shares a quarter of the bin at about 87% identity or more: no genome of this species or a close relative |
 | `not_assessed` | Too little sequence (under 100 sampled words, about 20 kb), or less than 50% of the bin's bp in assessable windows (mostly short contigs; flag `low_assessed_fraction`). The best hit is still listed. |
 
+A few assemblies carry the wrong species name at NCBI. `misnamed_assemblies.tsv` (packaged) lists them with the right name and the evidence, such as GCA_019702425.1, filed as *Pelagococcus subviridis* but 99.96% identical to *Micromonas pusilla* CCMP1545. The right name is used in every search, also with sketches made earlier, and `best_ref_ncbi_flag` says `misnamed at NCBI as ...`.
+
 `unchecked_assemblies_in_genus` marks a `new_species` or `no_close_genome` call in a genus where NCBI has assemblies that the database leaves out (the column `genus_not_compared` counts them, such as `Micromonas:34`). One species name can cover several species, so the call stands only after the bin has been compared with those assemblies too.
 
 Flags: `ani_near_cutoff` (best ANI from 94 to 96.5, where the k-mer estimate and skani can fall on different sides of 95; see the comparison below), `partial_match_at_species_level` (95% or more, but over less than 25% of the bin: a shared fragment, contamination, a chimera, or a fragmentary reference), `two_species_at_95` (two different named species both at 95% or more: a taxonomy problem in the references), `low_assessed_fraction` (under 50% of the bin assessed; the call is `not_assessed`).
