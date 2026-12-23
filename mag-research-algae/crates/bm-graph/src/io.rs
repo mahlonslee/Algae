@@ -2633,6 +2633,8 @@ mod stagea_io_tests {
         let r1 = w("1.fq", fastq(400, 1).as_bytes());
         let r2 = w("2.fq", fastq(400, 2).as_bytes());
         let short = w("2short.fq", fastq(300, 2).as_bytes());
+        let whole = std::fs::read(&r2).unwrap();
+        let mid_read = w("2mid.fq", &whole[..whole.len() / 2]);
         let z = gz(&r2);
         let r2_gz = w("2.fq.gz", &z);
         let cut_gz = w("2cut.fq.gz", &z[..z.len() / 2]);
@@ -2645,6 +2647,8 @@ mod stagea_io_tests {
             assert!(load(&short, 20_000) < 600);
         }
         let (a, b) = (r1.clone(), short.clone());
+        assert!(message(move || { load_reads_ex(&[(a, b)], &[], 2, 0, 8.0); }).contains("holds 400 reads but"));
+        let (a, b) = (r1.clone(), mid_read);
         assert!(message(move || { load_reads_ex(&[(a, b)], &[], 2, 0, 8.0); }).contains("holds 400 reads but"));
         let c = cut_gz.clone();
         assert!(message(move || { load_single_fastq_pigz(&c); }).contains("damaged or cut short"));

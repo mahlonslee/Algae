@@ -1260,7 +1260,24 @@ fn finalize_graph(
     );
 }
 
+/// End the process at once when any thread panics. The release build aborts on a panic, and on Windows an abort is
+/// handed to Windows Error Reporting, which can keep the process alive with nobody there to answer it: a refused
+/// read file then looked like an endless assembly. The usual panic message is still printed first.
+fn end_on_panic() {
+    #[cfg(windows)]
+    win::no_crash_dialogs(); // a failed allocation aborts without passing the panic hook
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        #[cfg(windows)]
+        win::end_process(101);
+        #[cfg(not(windows))]
+        std::process::exit(101);
+    }));
+}
+
 fn main() {
+    end_on_panic();
     // Release macOS libmalloc large-allocation cache immediately to OS (saves 8-15 GB peak footprint!).
     #[cfg(not(windows))]
     if std::env::var_os("MallocLargeCache").is_none() {
