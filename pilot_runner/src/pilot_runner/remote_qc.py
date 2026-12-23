@@ -170,7 +170,7 @@ def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str],
         info = tarfile.TarInfo("job.json")
         info.size, info.mtime = len(data), int(time.time())
         tar.addfile(info, io.BytesIO(data))
-    os.replace(tmp, outbox / f"{job}.qcreq.tar.gz")
+    _when_free(os.replace, tmp, outbox / f"{job}.qcreq.tar.gz")
     spec["sha256"] = _sha256(outbox / f"{job}.qcreq.tar.gz")
     _write_json(outbox / f"{job}.qcreq.json", spec)
     log.info("%s: cloud QC request %s written (%.1f MB)", job, spec["request_id"],
@@ -178,10 +178,28 @@ def write_request(cfg: Config, job: str, qc_dir: Path, *, candidates: list[str],
     return spec["request_id"]
 
 
+BUSY_TRIES = 10         # about 9 s in all, as atomic_write_text allows
+
+
+def _when_free(fn, *args):
+    """Do a move, replace or delete, trying again while Windows says the file is in use.
+
+    A package that was just written or copied in is often held for a moment by something else
+    (antivirus scanning it, the indexer, the tool that copied it). Without this, that moment
+    fails the job at qc although its result is good. Bounded: after BUSY_TRIES the error stands."""
+    for attempt in range(BUSY_TRIES):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if attempt == BUSY_TRIES - 1:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+
+
 def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    _when_free(os.replace, tmp, path)
 
 
 def _read_json(path: Path) -> dict | None:
@@ -230,10 +248,10 @@ def _join_parts(inbox: Path, job: str, res: dict) -> None:
                                      "sha256; copy it again")
                 with open(pdir / name, "rb") as src:
                     shutil.copyfileobj(src, out, 1 << 20)
-        os.replace(tmp, tar_path)
+        _when_free(os.replace, tmp, tar_path)
     finally:
         if tmp.exists():
-            tmp.unlink()
+            _when_free(tmp.unlink)
 
 
 def result_ready(cfg: Config, job: str) -> bool:
@@ -286,7 +304,9 @@ def _file_taken(outbox: Path, inbox: Path, job: str, rid: str) -> None:
     for src in (outbox / f"{job}.qcreq.tar.gz", outbox / f"{job}.qcreq.json",
                 inbox / f"{job}.qcres.json", inbox / f"{job}.qcres.tar.gz"):
         if src.exists():
-            shutil.move(str(src), str(taken / f"{rid}.{src.name.split('.', 1)[1]}"))
+            # shutil.move looked up at call time; doing it again after a failed try is safe (a
+            # copy across drives is simply made again over the first one)
+            _when_free(lambda a, b: shutil.move(a, b), str(src), str(taken / f"{rid}.{src.name.split('.', 1)[1]}"))
     pdir = _parts_dir(inbox, job)
     if pdir.is_dir():          # joined and checked: the tar under taken/ is the copy kept
-        shutil.rmtree(pdir)
+        _when_free(lambda d: shutil.rmtree(d), pdir)
