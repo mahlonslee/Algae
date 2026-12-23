@@ -91,7 +91,7 @@ def write_qc(path: Path, rows):
         mk = {k: r.get(k) for k in ("completeness", "duplication", "duplication_effective", "strict_score")}
         out.append({**r, "markers": mk, "markers_before_cleaning": {},
                     "chimera": {"status": r.get("chimera", "pass")},
-                    "nuclear_rrna": [], "flags": _split(r.get("flags", ""), "|"),
+                    "nuclear_rrna": r.get("nuclear_rrna", []), "flags": _split(r.get("flags", ""), "|"),
                     "reasons": _split(r.get("reasons", ""), "|")})
     QC_WRITE(path, out)
 

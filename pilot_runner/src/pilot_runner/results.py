@@ -514,6 +514,54 @@ def held_back_only_by_rrna(qc: dict | None) -> bool:
     return rule == "any" or missing == ["18S"]
 
 
+# A bin's linked 18S (link-rrna tied an rDNA component outside the bin to it through the graph)
+# must name the same organism as the bin. Ace Lake SRR7528442 ns1bin0000: a 754 bp partial 18S
+# of Mantoniella antarctica (component depth 119, bin 11.9) was linked to a Micromonas genome
+# (99.3% ANI, 1,505 of 1,537 contigs' proteins), and it alone made the bin HQ. Depth is no test:
+# rDNA is high-copy (C. reinhardtii's linked components read 33 to 69 copies). The lineage is.
+LINKED_18S_OTHER = "linked_18S_other_organism"
+LINKED_18S_NOT_HQ = "HQ only with a linked 18S of another organism"
+PR2_GENUS_RANK = 7          # PR2 lineages: domain;supergroup;division;subdivision;class;order;family;genus;species
+RRNA_TYPES_ALL = ("18S", "28S", "5.8S")
+
+
+def _pr2_names(lineage: str) -> list[str]:
+    """PR2 ranks, with placeholders ("Chlorophyta_X", "Dinophyceae_XXX", "Novel-clade-2") as ""."""
+    out = []
+    for x in (lineage or "").split(";"):
+        x = x.strip()
+        out.append("" if (not x or "_X" in x or x.startswith(("Novel-clade", "Clade_"))) else x)
+    return out
+
+
+def linked_18s_conflict(linked_lineage: str, own_18s_lineage: str, bin_genus: str) -> str:
+    """Why a linked 18S names another organism than the bin, or "".
+
+    - The bin's own 18S (placed in the bin) and the linked one name different taxa at a rank
+      where both have a real name (placeholders skipped).
+    - The linked 18S names a genus, and it is not the bin's genus (genome ANI's known species,
+      or a g__ in euk_qc's protein lineage), synonyms allowed."""
+    ln = _pr2_names(linked_lineage)
+    if not any(ln):
+        return ""
+    own = _pr2_names(own_18s_lineage)
+    for rank, (a, b) in enumerate(zip(own, ln)):
+        if a and b and a != b:
+            return f"the bin's own 18S says {a}, the linked one {b}"
+    genus = ln[PR2_GENUS_RANK] if len(ln) > PR2_GENUS_RANK else ""
+    if genus and bin_genus and genus not in genus_names(bin_genus) and bin_genus not in genus_names(genus):
+        return f"the linked 18S says {genus}, the bin's genome {bin_genus}"
+    return ""
+
+
+def hq_without_linked_rrna(qc: dict) -> bool:
+    """Whether euk_qc's rRNA rule for HQ holds on the rRNA found in the bin alone."""
+    own = set(_flags(qc.get("nuclear_rrna", ""), ","))
+    if (qc.get("hq_rrna_rule") or "any").strip() == "all":
+        return all(t in own for t in RRNA_TYPES_ALL)
+    return bool(own & {"18S", "28S"})
+
+
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
                     "low_assessed_fraction", "unchecked_assemblies_in_genus", "two_species_mix")
 # genome_ani two_species_mix: 12% or more of the bin is closer to a second species in the catalog,
@@ -667,6 +715,18 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         review.append(HOST_18S_OVERRULED)
     elif host and alga in ALGAL_CALLS and tier != "rejected":
         review.append(HOST_18S_UNCONFIRMED)    # euk_qc says alga, nothing else to back it: kept as host
+    linked_conflict = ""
+    if linked.get("nuclear_lineage") and kind == "nuclear_bin":
+        ani_genus = (ani.get("best_organism", "").split() or [""])[0] if ani.get("call") == "known_species" else ""
+        qc_genus = next((t[3:] for t in (qc.get("lineage") or "").split(";") if t.startswith("g__")), "")
+        linked_conflict = linked_18s_conflict(linked["nuclear_lineage"], summ.get("nuclear_lineage", ""),
+                                              ani_genus or qc_genus)
+    if linked_conflict:
+        review.append(LINKED_18S_OTHER)
+        if tier == "HQ" and _flags(qc.get("nuclear_rrna_linked", ""), ",") and not hq_without_linked_rrna(qc):
+            # the linked component was all that met the rRNA rule: without it the bin is MQ
+            tier = "MQ"
+            qc_reasons = (qc_reasons + " | " if qc_reasons else "") + f"{LINKED_18S_NOT_HQ} ({linked_conflict})"
     # Genome-level check (genome_ani): a bin at 95% ANI or more over 25% of its nuclear
     # contigs to a published genome is that species, whatever the markers say (a marker gap
     # is a gap in the marker references, which lack many sequenced species).
@@ -804,6 +864,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "ani_call": ani_call, "ani": ani.get("ani", ""), "ani_af": ani.get("af_query", ""),
         "ani_ref": ani.get("best_ref", ""), "ani_organism": ani_org, "ani_group": ani.get("best_group", ""),
         "ani_mix_pct": ani.get("second_closer_pct", ""), "ani_mix_with": ani.get("mix_with", ""),
+        "linked_18S_conflict": linked_conflict,
         "first_genome": "yes" if first_genome else "",
         "organelle_protein_loci": prot.get("loci", ""), "organelle_protein_close": prot.get("close", ""),
         "organelle_protein_taxid": prot.get("taxid", ""), "organelle_protein_taxid_loci": prot.get("taxid_loci", ""),
@@ -929,7 +990,8 @@ BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind
                "organelle_protein_taxid_loci", "organelle_protein_median",
                "novelty", "novelty_basis", "novelty_source", "call", "algal", "algal_group", "novel_candidate",
                "matches_expected_genus", "needs_review", "class", "flags", "reasons",
-               "ani_mix_pct", "ani_mix_with"]   # appended: genome_ani two_species_mix
+               "ani_mix_pct", "ani_mix_with",   # appended: genome_ani two_species_mix
+               "linked_18S_conflict"]           # appended: a linked 18S of another organism
 
 
 # --------------------------------------------------------------------------- roll-up
