@@ -77,6 +77,21 @@ def wait_for(pred, timeout=40):
     return False
 
 
+def only_lane_workers_left(cfg, n=2):
+    """The supervisor's own list holds just `n` lane workers, and each holds its job lock.
+
+    A test that is about to act on "the workers" from outside (kill the supervisor, `stop --now`)
+    waits for this first. A worker is listed from the moment it is started, but takes its lock only
+    once its Python is up, which can take seconds on a loaded PC; and a download worker comes and
+    goes. Until both have settled, "the locks held now" is not "the workers that exist"."""
+    try:
+        workers = json.loads((cfg.data / "supervisor" / "supervisor.json").read_text(encoding="utf-8"))["workers"]
+    except (OSError, ValueError, KeyError):
+        return False                # not written yet, or being replaced: look again
+    return len(workers) == n and all(w.get("role") == "lane" for w in workers.values()) \
+        and set(workers) <= set(active_workers(cfg))
+
+
 def cli(tmp, *args):
     env = dict(os.environ, PYTHONPATH=SRC + os.pathsep + os.environ.get("PYTHONPATH", ""))
     return subprocess.Popen([sys.executable, "-m", "pilot_runner.supervisor", *args,
@@ -165,9 +180,12 @@ def test_coassembly_runs_with_no_other_lane(tmp):
 # --------------------------------------------------------------------------- stops and crashes
 
 def test_supervisor_killed_workers_carry_on_and_a_new_one_takes_over(tmp):
-    cfg, _ = setup(tmp, sleep="bm-graph:4")
+    cfg, _ = setup(tmp, sleep="bm-graph:8")
     p = cli(tmp, "run", "--unmanaged", "--poll", "0.1", "--fetch-ahead", "2")
     assert wait_for(lambda: count(tmp, "bm-graph") >= 2), p.stdout.read() if p.poll() is not None else ""
+    # the downloads ahead are over and both lane workers hold their locks: no worker is still on
+    # its way to a lock when the supervisor is killed (it would turn up after the checks below)
+    assert wait_for(lambda: only_lane_workers_left(cfg)), p.stdout.read() if p.poll() is not None else ""
     running = [n for n in active_workers(cfg) if state(cfg, n)["stages"]["assemble"]["status"] == "running"]
     assert len(running) == 2
     if os.name == "nt":
@@ -260,7 +278,9 @@ def test_restart_does_not_count_against_a_job(tmp):
 
 
 def test_stop_file(tmp):
-    cfg, _ = setup(tmp, sleep="bm-graph:2")
+    # a long assembly: both lanes are still assembling when STOP is dropped, even if one worker
+    # took seconds longer to start than the other
+    cfg, _ = setup(tmp, sleep="bm-graph:10")
 
     def drop_stop():
         wait_for(lambda: count(tmp, "bm-graph") >= 2)
@@ -282,6 +302,9 @@ def test_stop_now_ends_the_workers(tmp):
     cfg, _ = setup(tmp, n=3, sleep="bm-graph:30")
     p = cli(tmp, "run", "--unmanaged", "--poll", "0.1")
     assert wait_for(lambda: count(tmp, "bm-graph") >= 2), p.stdout.read() if p.poll() is not None else ""
+    # the third job's download worker has come and gone: `stop --now` ends the workers that hold
+    # a lock when it looks, so one still on its way to its lock would be reported "still running"
+    assert wait_for(lambda: only_lane_workers_left(cfg)), p.stdout.read() if p.poll() is not None else ""
     st = cli(tmp, "status")
     out, _ = st.communicate(timeout=60)
     assert "supervisor: running" in out and out.count("\tlane\tassemble\t") == 2, out
