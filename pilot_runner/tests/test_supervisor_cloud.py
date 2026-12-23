@@ -20,6 +20,37 @@ def remote_setup(tmp, n, wait_minutes=0, **over):
                  qc__remote_inbox=str(tmp / "inbox"), qc__remote_wait_minutes=wait_minutes, **over)
 
 
+def explain(cfg, tmp, name):
+    """For an assertion message: where the job stands and why, so that a wait that runs out says
+    what happened (failed at a step with its error, or merely not there yet) without a rerun."""
+    st = state(cfg, name)
+    lines = [f"{name}: status {st['status']!r}, error {st.get('error', '')!r}",
+             "steps: " + ", ".join(f"{k}={v['status']}" + (f" ({v['error']})" if v.get("error") else "")
+                                   for k, v in st["stages"].items()),
+             "history: " + " | ".join(st.get("history", [])[-6:])]
+    for folder in ("outbox", "outbox/taken", "inbox"):
+        d = tmp / folder
+        lines.append(f"{folder}: " + (", ".join(sorted(p.name for p in d.iterdir())) if d.is_dir() else "(none)"))
+    try:
+        memo = (cfg.data / "supervisor" / "supervisor.json").read_text(encoding="utf-8")
+    except OSError as exc:
+        memo = f"(not readable: {exc})"
+    lines.append("supervisor.json: " + memo)
+    for log_name in ("worker.out", "qc.log"):
+        p = cfg.logs_dir / name / log_name
+        if p.is_file():
+            lines.append(f"--- last lines of {log_name}:\n" + "\n".join(
+                p.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]))
+    return "\n".join(lines)
+
+
+def reaches(cfg, name, pred, seconds):
+    """Wait for the job's state to satisfy pred. It ends early when the job has failed: nothing
+    starts a failed job again here, so waiting on would only hide the reason for a minute."""
+    return wait_for(lambda: pred(state(cfg, name)) or state(cfg, name)["status"] == "failed", seconds) \
+        and pred(state(cfg, name))
+
+
 def spy_spawns(s):
     spawned = []
     orig = s._spawn
@@ -63,7 +94,8 @@ def test_jobs_at_the_cloud_are_not_started_again(tmp, monkeypatch):
     s2 = make(cfg, cooldown_s=0.2)
     spawned2 = spy_spawns(s2)
     assert run_with_timeout(s2, 60) == 0
-    assert all(state(cfg, n)["status"] == "done" for n in NAMES[:4])
+    assert all(state(cfg, n)["status"] == "done" for n in NAMES[:4]), \
+        "\n\n".join(explain(cfg, tmp, n) for n in NAMES[:4] if state(cfg, n)["status"] != "done")
     assert sorted(n for n, r in spawned2 if r == "lane") == sorted(NAMES[:4])
     assert count(tmp, "bm-graph") == 4                          # nothing assembled again
 
@@ -76,7 +108,8 @@ def test_a_lane_is_not_held_while_the_cloud_works(tmp):
     t0 = time.monotonic()
     assert run_with_timeout(s, 90) == 0
     took = time.monotonic() - t0
-    assert all(state(cfg, n)["stages"]["qc"]["status"] == "remote" for n in NAMES[:4])
+    assert all(state(cfg, n)["stages"]["qc"]["status"] == "remote" for n in NAMES[:4]), \
+        "\n\n".join(explain(cfg, tmp, n) for n in NAMES[:4])
     assert count(tmp, "bm-graph") == 4
     # the 6 s wait happens once, at the end, in the supervisor; not once per pair of jobs
     assert took < 6 + 25, took
@@ -88,9 +121,10 @@ def test_a_result_that_comes_back_during_the_wait_is_finished(tmp, monkeypatch):
     out = {}
     t = threading.Thread(target=lambda: out.setdefault("rc", s.run()), daemon=True)
     t.start()
-    assert wait_for(lambda: state(cfg, NAMES[0])["stages"]["qc"]["status"] == "remote", 60)
+    assert reaches(cfg, NAMES[0], lambda st: st["stages"]["qc"]["status"] == "remote", 60), \
+        explain(cfg, tmp, NAMES[0])
     assert cloud(tmp, NAMES[0], monkeypatch) == 0
-    assert wait_for(lambda: state(cfg, NAMES[0])["status"] == "done", 60)
+    assert reaches(cfg, NAMES[0], lambda st: st["status"] == "done", 60), explain(cfg, tmp, NAMES[0])
     t.join(60)
     assert not t.is_alive() and out["rc"] == 0       # ends as soon as nothing is left at the cloud
 
