@@ -316,6 +316,46 @@ def test_stop_now_ends_the_workers(tmp):
     assert cfg.stop_file.exists()
 
 
+def test_stop_now_also_ends_a_worker_that_has_no_lock_yet(tmp):
+    """A worker the supervisor has started but whose Python is not up yet holds no lock. `stop --now`
+    ends it too, going by the supervisor's list, and does not report it as still running."""
+    cfg, _ = setup(tmp, n=1)
+    (cfg.data / "supervisor").mkdir(parents=True)
+    slow = str(Path(__file__).resolve().parent / "slow_start")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([SRC, slow, os.environ.get("PYTHONPATH", "")]),
+               PILOT_TEST_WORKER_DELAY="120")
+    p = subprocess.Popen([sys.executable, "-m", "pilot_runner", "run", "--config", str(tmp / "pilot.toml"),
+                          "--worker", "--only", NAMES[0]], env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                            else {"start_new_session": True}))
+    try:
+        assert wait_for(lambda: sup_mod.is_worker_process(p.pid, NAMES[0]), 120)
+        assert active_workers(cfg) == []                    # it is there, and holds no lock
+        (cfg.data / "supervisor" / "supervisor.json").write_text(json.dumps(
+            {"workers": {NAMES[0]: {"role": "lane", "pid": p.pid, "started": "", "retry": False}}}))
+        stop = cli(tmp, "stop", "--now")
+        out, _ = stop.communicate(timeout=120)
+        assert stop.returncode == 0 and "still starting" in out and "still running" not in out, out
+        p.wait(timeout=30)                                  # ended, not left to wake up later
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    assert count(tmp, "prefetch") == 0 and active_workers(cfg) == []
+
+
+def test_a_worker_that_starts_after_stop_does_no_step(tmp):
+    """What makes a late worker harmless: it takes its lock, finds STOP, and ends at once."""
+    cfg, _ = setup(tmp, n=1)
+    cfg.data.mkdir(parents=True)
+    cfg.stop_file.write_text("")
+    jobs = build_jobs(cfg)
+    assert Runner(cfg, select_jobs(jobs, cfg, only=[NAMES[0]]), all_jobs=jobs, worker=True).run() == 0
+    assert count(tmp, "prefetch") == 0 and state(cfg, NAMES[0])["status"] == "pending"
+    assert cfg.stop_file.exists() and active_workers(cfg) == []
+
+
 def test_repeated_failures_at_one_step_stop_the_batch(tmp):
     cfg, _ = setup(tmp, fail="bm-graph:3")
     assert make(cfg, lanes=1).run() == 4

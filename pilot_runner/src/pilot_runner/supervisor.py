@@ -535,24 +535,36 @@ def cmd_stop(cfg: Config, a) -> int:
         except (OSError, ValueError):
             memo = {}
         workers = memo.get("workers") or {}
-        left = 0
-        for name in sorted(busy):
+        kept: set[str] = set()      # workers that could not be ended: they stop after their step
+        # Also the workers the supervisor has started that hold no lock yet: a worker's Python can
+        # take seconds to come up on a loaded PC, and such a worker would otherwise outlive this.
+        for name in sorted(busy | set(workers)):
             pid = (workers.get(name) or {}).get("pid")
-            if not pid or not is_worker_process(int(pid), name):
+            known = bool(pid) and is_worker_process(int(pid), name)
+            if name not in busy:
+                # no lock: ended already, or still starting. If it is starting and cannot be
+                # ended here, it finds STOP when it takes its lock and ends without doing a step.
+                if known and _kill_tree(int(pid)):
+                    print(f"{name}: worker {pid} was still starting; told to end")
+                continue
+            if not known:
                 print(f"{name}: NOT ended: its worker's process could not be identified for certain; "
                       "it stops after its current step")
-                left += 1
+                kept.add(name)
             elif _kill_tree(int(pid)):
                 print(f"{name}: worker {pid} told to end; its current step is redone next time")
             else:
                 print(f"{name}: worker {pid} could NOT be ended; it stops after its current step")
-                left += 1
+                kept.add(name)
+        # A worker that took its lock after the first look ends by itself at once (STOP is there);
+        # wait for it too, so that "still running" names only workers that are really staying.
         end = time.monotonic() + 30
-        while time.monotonic() < end and len(active_workers(cfg)) > left:
+        still = set(active_workers(cfg))
+        while still - kept and time.monotonic() < end:
             time.sleep(0.5)
-        still = active_workers(cfg)
+            still = set(active_workers(cfg))
         if still:
-            print(f"still running: {', '.join(still)}")
+            print(f"still running: {', '.join(sorted(still))}")
             return 1
     return 0
 
