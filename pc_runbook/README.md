@@ -20,7 +20,7 @@ The driver remembers each finished step in `C:\LLM Projects\Algae_ID\work\runboo
 | 10 | `tools` | prep | sra-tools, DIAMOND, BLAST+, MAFFT, FastTree (official Windows builds, same sources as the CI dry run) into `C:\bio`, added to the user PATH | 10 min | |
 | 10a | `pydeps` | prep | pytest and pyhmmer into the solver's `.venv` (pyhmmer confirms the completeness scanner's hits) | 1 min | |
 | 10b | `qc-db` | prep | `euk_qc\scripts\build_qc_db.ps1 -PlanOnly`, then the build: `D:\Algae_Data\db\algae_ref.dmnd`, `taxdump\`, `organelle_subjects.tsv` (12 to 25 GB, about twice that at peak) | a few hours, mostly download | |
-| 11 | `pr2-refs` | prep | Download PR2 5.1.0, `algae_markers build-ref` into `D:\Algae_Data\db\marker_refs` | 5 min | |
+| 11 | `pr2-refs` | prep | Download PR2 5.1.1, `algae_markers build-ref` into `D:\Algae_Data\db\marker_refs` | 5 min | |
 | 12 | `rbcl-build` | prep | `algae_markers build-rbcl-ncbi` | about 1 h, network-bound | No NCBI e-mail given: rerun with `-NcbiEmail` |
 | 13 | `rbcl-calibrate` | prep | `algae_markers calibrate --marker rbcL` (resumes with `--reuse-trials`) | a few hours | |
 | 14 | `rbcl-apply` | prep | Rebuild the rbcL reference from the downloaded records with the calibrated cut-offs | minutes | |

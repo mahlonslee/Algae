@@ -200,7 +200,7 @@ class Thresholds:
         )
 
 
-# Defaults. 18S and plastid 16S were calibrated against PR2 5.1.0 by
+# Defaults. 18S and plastid 16S were calibrated against PR2 5.1.1 by
 # leave-one-taxon-out tests (calibrate.py; results and method in
 # calibration/ and the README). Each cut-off is the identity above which 90%
 # of tests fall whose closest remaining relative shares exactly that rank, so
@@ -234,9 +234,9 @@ DEFAULT_GROUP_THRESHOLDS: dict[str, dict[str, Thresholds]] = {
         "charophytes": Thresholds(species=99.6, genus=97.6, family=95.2, order=95.1, klass=95.0),
         "cryptophytes": Thresholds(species=99.3, genus=98.6, family=97.8, order=96.8, klass=92.2),
         "diatoms": Thresholds(species=98.3, genus=96.1, family=94.0, order=92.2, klass=90.3),
-        "dinoflagellates": Thresholds(species=99.0, genus=95.2, family=92.5, order=89.9, klass=88.7),
-        "euglenids": Thresholds(species=95.5, genus=81.2, family=77.7, order=76.6, klass=70.0),
-        "green_algae": Thresholds(species=99.0, genus=98.3, family=96.4, order=96.3, klass=87.2),
+        "dinoflagellates": Thresholds(species=99.0, genus=95.2, family=92.5, order=89.4, klass=88.7),
+        "euglenids": Thresholds(species=95.5, genus=81.2, family=77.7, order=76.7, klass=70.0),
+        "green_algae": Thresholds(species=99.0, genus=98.3, family=96.4, order=96.3, klass=87.1),
         "haptophytes": Thresholds(species=99.5, genus=98.2, family=95.7, order=95.6, klass=94.8),
         "other_ochrophytes": Thresholds(species=98.9, genus=97.0, family=93.5, order=93.4, klass=92.6),
         "red_algae": Thresholds(species=98.6, genus=97.0, family=92.3, order=90.4, klass=86.5),
@@ -250,8 +250,8 @@ DEFAULT_GROUP_THRESHOLDS: dict[str, dict[str, Thresholds]] = {
 }
 
 DEFAULT_THRESHOLD_STATUS: dict[str, str] = {
-    "18S": "calibrated on PR2 5.1.0, conservative objective (keep 0.9), per lineage",
-    "16S_plastid": "calibrated on PR2 5.1.0, conservative objective (keep 0.9), per lineage",
+    "18S": "calibrated on PR2 5.1.1, conservative objective (keep 0.9), per lineage",
+    "16S_plastid": "calibrated on PR2 5.1.1, conservative objective (keep 0.9), per lineage",
     "rbcL": "provisional, not yet calibrated",
 }
 

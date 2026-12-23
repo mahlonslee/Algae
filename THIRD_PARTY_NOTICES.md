@@ -12,7 +12,7 @@ Upstream code that this project did **not** copy: Xu's GPL-3.0 parts (`tools/spe
 
 ## PR2 (MIT)
 
-The 18S, plastid 16S, mitochondrial 16S and bacterial 16S seed sequences in `marker_placement/src/algae_markers/data/rrna_seeds.fasta`, the test files `marker_placement/tests/data/pr2_mini.fasta.gz` and `query_markers.fasta`, and the calibration tables in `marker_placement/calibration/` are taken from or measured on the [PR2 database](https://github.com/pr2database/pr2database) (version 5.1.0).
+The 18S, plastid 16S, mitochondrial 16S and bacterial 16S seed sequences in `marker_placement/src/algae_markers/data/rrna_seeds.fasta`, the test files `marker_placement/tests/data/pr2_mini.fasta.gz` and `query_markers.fasta`, and the calibration tables in `marker_placement/calibration/` are taken from or measured on the [PR2 database](https://github.com/pr2database/pr2database) (seeds and test files: version 5.1.0; calibration tables: version 5.1.1).
 
 ```
 MIT License

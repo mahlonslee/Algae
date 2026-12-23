@@ -54,7 +54,7 @@ This project exists because of other people's work. This file names them, says w
 | What | Used for | Cite |
 |---|---|---|
 | NCBI SRA Taxonomy Analysis Tool (STAT) and SRA metadata tables, read from NCBI's public cloud bucket `sra-pub-metadata-us-east-1` (AWS Open Data) | Finding algae-rich runs for the shortlists | Katz et al. 2021, *Genome Biol.* 22:270, doi:10.1186/s13059-021-02490-0 |
-| PR2 5.1.0 | 18S and plastid 16S naming, marker seeds, calibration | Guillou et al. 2013, *Nucleic Acids Res.* 41:D597, doi:10.1093/nar/gks1160 |
+| PR2 5.1.1 | 18S and plastid 16S naming, marker seeds, calibration | Guillou et al. 2013, *Nucleic Acids Res.* 41:D597, doi:10.1093/nar/gks1160 |
 | UniProtKB/Swiss-Prot | RbcL seed proteins | The UniProt Consortium 2023, *Nucleic Acids Res.* 51:D523, doi:10.1093/nar/gkac1052 |
 | EukProt v3 | Eukaryote protein reference for the QC database | Richter et al. 2022, *Peer Community J.* 2:e56, doi:10.24072/pcjournal.173 |
 | NCBI RefSeq, GenBank, Taxonomy, Datasets and E-utilities | QC database, rbcL references, lineages, algal genome catalog, sample metadata | Goldfarb et al. 2025, *Nucleic Acids Res.* 53:D243, doi:10.1093/nar/gkae1038 (RefSeq); Schoch et al. 2020, *Database* baaa062, doi:10.1093/database/baaa062 (Taxonomy); O'Leary et al. 2024, *Sci. Data* 11:732, doi:10.1038/s41597-024-03571-y (Datasets); Sayers et al. 2025, *Nucleic Acids Res.* 53:D20, doi:10.1093/nar/gkae979 (GenBank, E-utilities and NCBI resources) |

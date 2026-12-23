@@ -1,4 +1,4 @@
-# Novelty threshold calibration (PR2 5.1.0)
+# Novelty threshold calibration (PR2 5.1.1)
 
 This folder holds the measured cut-offs that turn "percent identity to the closest reference" into a novelty call, and the evidence behind them. They are the package defaults (`taxonomy.py`), so nothing needs passing to use them.
 
@@ -12,7 +12,7 @@ This folder holds the measured cut-offs that turn "percent identity to the close
 Regenerate everything with:
 
 ```
-python -m algae_markers build-ref --pr2 pr2_version_5.1.0_SSU_taxo_long.fasta.gz --out refs --threads 8
+python -m algae_markers build-ref --pr2 pr2_version_5.1.1_SSU_taxo_long.fasta.gz --out refs --threads 8
 python -m algae_markers calibrate --refs refs --marker 18S --out calib --per-group 150 --threads 8
 python -m algae_markers calibrate --refs refs --marker 16S_plastid --out calib --per-group 300 --threads 8
 python scripts/calibration_report.py calib/calibration_18S.json calib/calibration_16S_plastid.json
@@ -54,9 +54,9 @@ The 18S run took just under 2 hours on 4 cores, nearly all of it BLAST; plastid 
 | charophytes | 99.6 | 97.6 | 95.2 | 95.1 | 95.0 |
 | cryptophytes | 99.3 | 98.6 | 97.8 | 96.8 | 92.2 |
 | diatoms | 98.3 | 96.1 | 94.0 | 92.2 | 90.3 |
-| dinoflagellates | 99.0 | 95.2 | 92.5 | 89.9 | 88.7 |
-| euglenids | 95.5 | 81.2 | 77.7 | 76.6 | 70.0 |
-| green algae | 99.0 | 98.3 | 96.4 | 96.3 | 87.2 |
+| dinoflagellates | 99.0 | 95.2 | 92.5 | 89.4 | 88.7 |
+| euglenids | 95.5 | 81.2 | 77.7 | 76.7 | 70.0 |
+| green algae | 99.0 | 98.3 | 96.4 | 96.3 | 87.1 |
 | haptophytes | 99.5 | 98.2 | 95.7 | 95.6 | 94.8 |
 | other ochrophytes | 98.9 | 97.0 | 93.5 | 93.4 | 92.6 |
 | red algae | 98.6 | 97.0 | 92.3 | 90.4 | 86.5 |
@@ -107,10 +107,10 @@ Lineages without a row of their own in the threshold table use the all-lineage v
 
 | Closest remaining reference shares | Tests | 5th percentile | Median | 95th percentile |
 |---|---|---|---|---|
-| species | 569 | 97.8 | 99.9 | 100.0 |
+| species | 570 | 97.8 | 99.9 | 100.0 |
 | genus | 1174 | 94.4 | 99.5 | 100.0 |
 | family | 784 | 82.1 | 98.1 | 99.9 |
-| order | 1088 | 81.9 | 98.0 | 99.9 |
+| order | 1087 | 81.9 | 98.0 | 99.9 |
 | class | 1311 | 85.0 | 96.6 | 99.9 |
 | subdivision | 315 | 85.8 | 93.5 | 98.9 |
 | division | 442 | 85.9 | 93.5 | 98.7 |
