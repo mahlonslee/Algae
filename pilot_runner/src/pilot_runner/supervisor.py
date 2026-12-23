@@ -83,6 +83,7 @@ class Supervisor:
         self.not_before: dict[str, float] = {}
         self.stopping = False
         self._last_status = None
+        self._slow: set[str] = set()                # workers without a lock whose process is still there
         self._cloud_deadline: float | None = None   # when to stop waiting for cloud QC results
 
     # ------------------------------------------------------------------ its own small file
@@ -245,6 +246,19 @@ class Supervisor:
             if name not in self.seen and self._age_s(self.memo["workers"][name]) < self.start_grace_s:
                 starting.add(name)          # started moments ago: it may not have its lock yet
                 continue
+            # No lock is not proof that it is gone: on a loaded PC a worker can take longer than
+            # the grace to reach its lock, and one that is ending lets go of the lock a moment
+            # before its process ends. Its lane is given away only when its process is certainly
+            # not that worker any more; "could not find out" keeps the lane taken.
+            pid = self.memo["workers"][name].get("pid")
+            if pid and worker_process_state(int(pid), name) is not False:
+                if name not in self._slow:
+                    self._slow.add(name)
+                    log.info("%s: worker %s holds no lock yet (or any more) but its process is there; "
+                             "its slot stays taken", name, pid)
+                starting.add(name)
+                continue
+            self._slow.discard(name)
             self._ended(name, self.memo["workers"][name].get("role", "lane"), None, watched=name in self.seen)
         self.seen |= locked - set(self.children)
         busy = locked | set(self.children) | starting
@@ -430,25 +444,74 @@ class Supervisor:
 
 # --------------------------------------------------------------------------- commands
 
-def is_worker_process(pid: int, job_name: str) -> bool:
-    """True only if process `pid` is a pilot_runner worker for this job, going by its command line.
+def _pid_alive(pid: int) -> bool | None:
+    """Is there a running process with this number? None when that cannot be told."""
+    if IS_WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k32.OpenProcess(0x1000, False, int(pid))        # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False if ctypes.get_last_error() == 87 else None     # 87: no such process
+        try:
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return None
+            return code.value == 259                        # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return None
 
-    A pid from supervisor.json can be stale, and Windows hands pids out again, so nothing is
-    ended on the number alone. Anything that cannot be read counts as "no".
+
+def worker_process_state(pid: int, job_name: str) -> bool | None:
+    """Is process `pid` a pilot_runner worker for this job, going by its command line?
+
+    True or False only when that is certain; None when it could not be found out (the lookup
+    failed or timed out, as PowerShell can on a loaded PC). The two callers read None their own
+    safe way: `stop --now` ends nothing on it, and the supervisor frees no lane on it.
+    A pid from supervisor.json can be stale, and Windows hands pids out again, so the number
+    alone says nothing.
     """
     try:
+        alive = _pid_alive(int(pid))
+        if alive is False:
+            return False
         if IS_WINDOWS:
             r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
+                                f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}' -ErrorAction Stop; "
+                                "'found=' + [int]($null -ne $p); if ($p) { $p.CommandLine }"],
                                capture_output=True, text=True, timeout=60)
-            line = r.stdout
+            if r.returncode != 0 or "found=" not in r.stdout:
+                return None
+            head, _, line = r.stdout.partition("found=")
+            if line.startswith("0"):
+                return False                    # no such process
+            line = line[1:]
         else:
             line = Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+    except FileNotFoundError:
+        return None if IS_WINDOWS else False    # Linux: no /proc entry, the process is gone
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return None
     words = [w.strip('"\'') for w in line.split()]
     # the job as a word of its own: a worker for SRR12 is not one for SRR1
     return "pilot_runner" in line and "--worker" in words and job_name in words
+
+
+def is_worker_process(pid: int, job_name: str) -> bool:
+    """True only if it is certain that `pid` is a worker for this job. Unknown counts as "no":
+    nothing is ended on a guess."""
+    return worker_process_state(pid, job_name) is True
 
 
 def _kill_tree(pid: int) -> bool:

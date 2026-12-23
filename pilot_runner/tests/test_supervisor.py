@@ -591,3 +591,68 @@ def test_windows_workers_get_a_console_of_their_own(tmp, monkeypatch):
     monkeypatch.setattr(sup_mod.subprocess, "Popen", FakePopen)
     s._spawn(build_jobs(cfg)[0], "lane")
     assert seen and seen[0] & 0x08000000 and seen[0] & 0x200
+
+
+# --------------------------------------------------------------------------- no lock is not "gone"
+
+def _lockless_worker(cfg, name):
+    """A live process whose command line is a worker's for `name`, holding no lock: a worker
+    that has not reached its lock yet on a loaded PC."""
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "pilot_runner", "run",
+                             "--worker", "--only", name])
+
+
+def test_a_live_worker_without_its_lock_keeps_its_lane(tmp):
+    """After a restart, a worker from the memo that holds no lock but whose process is there is
+    still counted, however long ago it was started: no third job is started beside it."""
+    cfg, _ = setup(tmp, n=3)
+    p = _lockless_worker(cfg, NAMES[0])
+    try:
+        assert wait_for(lambda: sup_mod.is_worker_process(p.pid, NAMES[0]), 120)
+        s = make(cfg, cls=Supervisor, lanes=1, fetch_slots=0)       # start_grace_s is 0 here
+        s.dir.mkdir(parents=True, exist_ok=True)
+        s.memo["workers"][NAMES[0]] = {"role": "lane", "pid": p.pid, "started": "2026-01-01T00:00:00+00:00"}
+        for _ in range(3):
+            assert s.tick()
+            assert s.children == {} and NAMES[0] in s.memo["workers"]
+    finally:
+        p.kill()
+        p.wait()
+    assert s.tick()                                 # its process is gone for certain: the lane is free
+    assert len(s.children) == 1
+    assert s.memo["crashes"] == {}                  # never seen running by this supervisor: no strike
+    for c in s.children.values():
+        c.wait(timeout=60)
+
+
+def test_an_unknown_answer_never_frees_a_lane(tmp, monkeypatch):
+    """If the process lookup fails or times out (PowerShell on a loaded PC), the worker counts
+    as still there. Only a certain "not that worker" gives its lane away."""
+    cfg, _ = setup(tmp, n=3)
+    s = make(cfg, cls=Supervisor, lanes=1, fetch_slots=0)
+    s.dir.mkdir(parents=True, exist_ok=True)
+    s.memo["workers"][NAMES[0]] = {"role": "lane", "pid": 4242, "started": "2026-01-01T00:00:00+00:00"}
+    answers = []
+    monkeypatch.setattr(sup_mod, "worker_process_state", lambda pid, name: answers.append((pid, name)) or None)
+    assert s.tick() and s.tick()
+    assert s.children == {} and answers == [(4242, NAMES[0])] * 2
+    monkeypatch.setattr(sup_mod, "worker_process_state", lambda pid, name: False)
+    assert s.tick()
+    assert len(s.children) == 1
+    for c in s.children.values():
+        c.wait(timeout=60)
+
+
+def test_process_lookup_tells_unknown_from_no(monkeypatch):
+    assert sup_mod.worker_process_state(os.getpid(), NAMES[0]) is False     # alive, not a worker
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    assert sup_mod.worker_process_state(dead.pid, NAMES[0]) is False        # gone for certain
+    monkeypatch.setattr(sup_mod, "_pid_alive", lambda pid: None)
+
+    def boom(*a, **kw):
+        raise subprocess.TimeoutExpired("powershell", 60)
+    monkeypatch.setattr(sup_mod.subprocess, "run", boom)
+    monkeypatch.setattr(sup_mod, "IS_WINDOWS", True)
+    assert sup_mod.worker_process_state(os.getpid(), NAMES[0]) is None      # the lookup timed out
+    assert sup_mod.is_worker_process(os.getpid(), NAMES[0]) is False        # stop --now ends nothing on it
