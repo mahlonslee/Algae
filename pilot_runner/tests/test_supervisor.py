@@ -191,8 +191,13 @@ def test_new_supervisor_fills_only_free_slots(tmp):
     first = make(cfg)
     first.dir.mkdir(parents=True, exist_ok=True)
     assert first.tick()                                 # two lanes and a download start
-    assert wait_for(lambda: len(active_workers(cfg)) >= 2)
-    second = make(cfg)                                  # as after a supervisor crash: it has no children
+    lanes = {n for n, w in first.memo["workers"].items() if w["role"] == "lane"}
+    assert len(lanes) == 2
+    # both lane workers hold their locks (two locks of any kind would not do: one could be the
+    # download worker's). The download worker may still be on its way to its lock, which is
+    # what the start grace is for, so the new supervisor gets one as in real use.
+    assert wait_for(lambda: lanes <= set(active_workers(cfg)))
+    second = make(cfg, start_grace_s=5)                 # as after a supervisor crash: it has no children
     second._load_memo()
     assert second.tick()
     assert second.children == {}                        # both lanes are taken: nothing more is started
@@ -557,8 +562,9 @@ def test_stop_now_names_the_job_exactly(tmp):
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "pilot_runner", "run",
                           "--worker", "--only", "SRR00000101"])
     try:
-        assert wait_for(lambda: "--worker" in Path(f"/proc/{p.pid}/cmdline").read_bytes().decode(), 10)
-        assert sup_mod.is_worker_process(p.pid, "SRR00000101")
+        # is_worker_process reads the command line as the platform gives it (/proc on Linux,
+        # CIM on Windows, which can take a while on a loaded PC)
+        assert wait_for(lambda: sup_mod.is_worker_process(p.pid, "SRR00000101"), 120)
         assert not sup_mod.is_worker_process(p.pid, "SRR0000010")
     finally:
         p.kill()
