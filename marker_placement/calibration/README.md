@@ -55,8 +55,8 @@ The 18S run took just under 2 hours on 4 cores, nearly all of it BLAST; plastid 
 | cryptophytes | 99.3 | 98.6 | 97.8 | 96.8 | 92.2 |
 | diatoms | 98.3 | 96.1 | 94.0 | 92.2 | 90.3 |
 | dinoflagellates | 99.0 | 95.2 | 92.5 | 89.4 | 88.7 |
-| euglenids | 95.5 | 81.2 | 77.7 | 76.6 | 70.0 |
-| green algae | 99.0 | 98.3 | 96.4 | 96.3 | 87.2 |
+| euglenids | 95.5 | 81.2 | 77.7 | 76.7 | 70.0 |
+| green algae | 99.0 | 98.3 | 96.4 | 96.3 | 87.1 |
 | haptophytes | 99.5 | 98.2 | 95.7 | 95.6 | 94.8 |
 | other ochrophytes | 98.9 | 97.0 | 93.5 | 93.4 | 92.6 |
 | red algae | 98.6 | 97.0 | 92.3 | 90.4 | 86.5 |
@@ -107,10 +107,10 @@ Lineages without a row of their own in the threshold table use the all-lineage v
 
 | Closest remaining reference shares | Tests | 5th percentile | Median | 95th percentile |
 |---|---|---|---|---|
-| species | 569 | 97.8 | 99.9 | 100.0 |
+| species | 570 | 97.8 | 99.9 | 100.0 |
 | genus | 1174 | 94.4 | 99.5 | 100.0 |
 | family | 784 | 82.1 | 98.1 | 99.9 |
-| order | 1088 | 81.9 | 98.0 | 99.9 |
+| order | 1087 | 81.9 | 98.0 | 99.9 |
 | class | 1311 | 85.0 | 96.6 | 99.9 |
 | subdivision | 315 | 85.8 | 93.5 | 98.9 |
 | division | 442 | 85.9 | 93.5 | 98.7 |

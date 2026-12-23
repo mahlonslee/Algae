@@ -269,9 +269,9 @@
           ]
         },
         "class": {
-          "balanced_accuracy": 0.5242,
-          "sensitivity": 0.928,
-          "specificity": 0.1204,
+          "balanced_accuracy": 0.5239,
+          "sensitivity": 0.9282,
+          "specificity": 0.1196,
           "n": 2692,
           "fold_thresholds": [
             80.3,
@@ -990,27 +990,27 @@
   "current_thresholds_scored_in_sample": {
     "ranks": {
       "species": {
-        "balanced_accuracy": 0.8146,
-        "sensitivity": 0.9198,
-        "specificity": 0.7093,
+        "balanced_accuracy": 0.8199,
+        "sensitivity": 0.9173,
+        "specificity": 0.7226,
         "n": 2696
       },
       "genus": {
-        "balanced_accuracy": 0.7041,
-        "sensitivity": 0.9191,
-        "specificity": 0.4891,
+        "balanced_accuracy": 0.7078,
+        "sensitivity": 0.9142,
+        "specificity": 0.5014,
         "n": 2696
       },
       "family": {
-        "balanced_accuracy": 0.6168,
-        "sensitivity": 0.9622,
-        "specificity": 0.2714,
+        "balanced_accuracy": 0.6273,
+        "sensitivity": 0.9537,
+        "specificity": 0.3009,
         "n": 1795
       },
       "order": {
-        "balanced_accuracy": 0.5954,
-        "sensitivity": 0.9524,
-        "specificity": 0.2383,
+        "balanced_accuracy": 0.6078,
+        "sensitivity": 0.9483,
+        "specificity": 0.2674,
         "n": 2541
       },
       "class": {
@@ -1050,12 +1050,12 @@
       },
       "diatoms": {
         "trials": 442,
-        "exact_call_accuracy": 0.129,
-        "within_one_step": 0.3145,
-        "two_or_more_steps_too_novel": 0.0181,
-        "false_new_genus_rate": 0.0538,
-        "missed_new_genus_rate": 0.8223,
-        "new_genus_claim_precision": 0.9254
+        "exact_call_accuracy": 0.181,
+        "within_one_step": 0.4163,
+        "two_or_more_steps_too_novel": 0.0294,
+        "false_new_genus_rate": 0.1075,
+        "missed_new_genus_rate": 0.6877,
+        "new_genus_claim_precision": 0.916
       },
       "dinoflagellates": {
         "trials": 36,
@@ -1086,9 +1086,9 @@
       },
       "green_algae": {
         "trials": 805,
-        "exact_call_accuracy": 0.202,
-        "within_one_step": 0.4553,
-        "two_or_more_steps_too_novel": 0.0298,
+        "exact_call_accuracy": 0.2169,
+        "within_one_step": 0.5116,
+        "two_or_more_steps_too_novel": 0.0364,
         "false_new_genus_rate": 0.0847,
         "missed_new_genus_rate": 0.4156,
         "new_genus_claim_precision": 0.9574
@@ -1123,12 +1123,12 @@
     },
     "overall": {
       "trials": 2696,
-      "exact_call_accuracy": 0.2585,
-      "within_one_step": 0.5872,
-      "two_or_more_steps_too_novel": 0.0235,
-      "false_new_genus_rate": 0.074,
-      "missed_new_genus_rate": 0.4131,
-      "new_genus_claim_precision": 0.9585
+      "exact_call_accuracy": 0.272,
+      "within_one_step": 0.6204,
+      "two_or_more_steps_too_novel": 0.0273,
+      "false_new_genus_rate": 0.0813,
+      "missed_new_genus_rate": 0.3896,
+      "new_genus_claim_precision": 0.9563
     }
   },
   "other_objective_thresholds": {
@@ -1358,7 +1358,7 @@
     "dinoflagellates": {
       "genus": {
         "n": 8,
-        "p05": 84.951,
+        "p05": 84.868,
         "median": 90.976,
         "p95": 97.308
       },
@@ -1416,7 +1416,7 @@
         "n": 121,
         "p05": 80.348,
         "median": 83.977,
-        "p95": 86.655
+        "p95": 86.622
       },
       "domain": {
         "n": 117,
