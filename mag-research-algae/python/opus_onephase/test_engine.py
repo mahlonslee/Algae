@@ -311,6 +311,7 @@ def test_euk_ceiling_gate():
     at = np.r_[np.full(2, 2.0), np.ones(18), np.zeros(40)]
     assert gate(at, none, Q=E.Params(euk_markers=True, max_genome_bp_euk_pos=150e6, euk_ceiling_max_dup=0.0601))[0]
     assert not gate(at, none, Q=E.Params(euk_markers=True, max_genome_bp_euk_pos=150e6, euk_ceiling_max_dup=0.0599))[0]
+    assert E.Params().euk_ceiling_max_dup == 0.25                           # the two-eukaryote flag line
     # the default changes nothing: every ceiling is Xu's (16 Mb, or 45 Mb for the sparse class / eukaryote-positive)
     for P0 in (E.Params(euk_markers=True), E.Params(euk_markers=True, max_genome_bp=1e6, max_genome_bp_euk=1.5e6)):
         for a, b, nbac, bp in [(alga, none, 0, 60e6), (alga, second, 0, 60e6), (few, none, 0, 60e6), (alga, none, 40, 60e6),
@@ -353,6 +354,40 @@ def test_bin_ceiling_and_soup_trigger():
     st = E.State(z1=np.zeros(n, np.int64), z2=np.full(n, -1, np.int64), G=n + 16)
     E.recompute_stats(nd, st, P)
     assert E.bin_ceiling(nd, st, P, 0)["ceiling_bp"] == 45e6 and not E.bin_ceiling(nd, st, P, 0)["euk_confirmed"]
+
+
+def test_two_eukaryote_flag_withdraws_confirmed_label():
+    """F1: 59 eukaryote markers, 53 of them twice and 6 once, pass the ploidy-adjusted ceiling gate (they look diploid)
+    while the two-eukaryote flag fires (53 extra copies).  The manifest then says not confirmed and may hold two; the
+    ceiling stays as it was."""
+    n, S = 60, 1
+    L = [800000] * n
+    E_exp = [[x / 150.0] for x in L]
+    y = [[20.0 * E_exp[i][0]] for i in range(n)]
+    g, f = _make_synth_graph(n, S, L, y, E_exp, [])
+    f2 = SimpleNamespace(**vars(f))
+    M0, K, D = len(f.scg_names), 59, 53
+    u = np.r_[np.arange(K), np.zeros(D, np.int64)]                 # first copy on unitig i, the second ones on unitig 59 (set below)
+    u[K:] = n - 1
+    m = np.r_[np.arange(K), np.arange(D)]
+    f2.scg_u = np.r_[f.scg_u, u]
+    f2.scg_m = np.r_[f.scg_m, M0 + m]
+    f2.scg_w = np.r_[f.scg_w, np.ones(len(u))].astype(np.float32)
+    f2.scg_names = list(f.scg_names) + [f"E{i}" for i in range(K)]
+    f2.scg_is_bac, f2.scg_is_ar = np.r_[f.scg_is_bac, np.zeros(K, bool)], np.r_[f.scg_is_ar, np.zeros(K, bool)]
+    f2.scg_is_euk = np.arange(M0 + K) >= M0
+    P = E.Params(euk_markers=True, max_genome_bp_euk_pos=150e6)
+    nd = E.prepare(g, f2, P, verbose=False)
+    st = E.State(z1=np.zeros(n, np.int64), z2=np.full(n, -1, np.int64), G=n + 16)
+    E.recompute_stats(nd, st, P)
+    bc = E.bin_ceiling(nd, st, P, 0)
+    two = E.two_eukaryotes_flag(nd, P, np.arange(n))
+    assert bc["euk_present"] == K and bc["euk_confirmed"], bc
+    assert two is not None and two["present"] == K, two
+    man = E.ceiling_manifest(bc, two)
+    assert man["euk_confirmed"] is False and man["may_hold_two_eukaryotes"] is True, man
+    assert man["ceiling_mb"] == round(bc["ceiling_bp"] / 1e6, 3)
+    assert E.ceiling_manifest(bc, None)["euk_confirmed"] is True and "may_hold_two_eukaryotes" not in E.ceiling_manifest(bc, None)
 
 
 def test_soup_trigger_follows_ceiling(capsys):

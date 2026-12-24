@@ -1365,6 +1365,17 @@ def shatter_counterfactual(f: Dict[str, float], S: int, gp: GateParams, stp: Opt
     return {m: gate_decision(f, S, replace(gp, shatter_euk_exempt=m), stp) for m in SHATTER_EXEMPT}
 
 
+EUK_RESCUE_REASONS = ("soup_scg_dup", "soup_shattered", "soup_strain")
+
+
+def euk_rescue(reason, n_euk_present: int, min_present: int):
+    """The park reason to overturn, or None: a soup-parked polymer that carries >= min_present eukaryote markers
+    (min_present 0 = off). Other reasons (small or shattered replicons) are left as they are."""
+    if min_present > 0 and reason in EUK_RESCUE_REASONS and n_euk_present >= min_present:
+        return reason
+    return None
+
+
 def gate_decision(f: Dict[str, float], S: int, gp: GateParams = GateParams(),
                   stp: Optional[StrainParams] = None) -> Optional[str]:
     """None = keep; otherwise the park reason.  stp (S = 1 only): park strain soups the peel could not rescue."""
