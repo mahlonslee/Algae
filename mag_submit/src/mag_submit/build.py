@@ -6,6 +6,7 @@ and then uploads (NCBI Submission Portal, ENA Webin or genome_uploader).
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ class Mag:
     files: object = None
     clean: fa.CleanResult | None = None
     excluded_organelle: int = 0
+    fingerprint: str = ""
     meta: dict = field(default_factory=dict)
     prov: dict = field(default_factory=dict)
     names: dict = field(default_factory=dict)
@@ -108,6 +110,14 @@ def _select(m: Mag, cfg: Config) -> None:
         m.status, m.reason = "hold", f"flagged for review: {r.get('needs_review')}"
 
 
+def _fingerprint(contigs) -> str:
+    """Identity of a bin's nuclear contigs: order, names and case do not matter."""
+    h = hashlib.sha1()
+    for d in sorted(hashlib.sha1(c.seq.encode()).hexdigest() for c in contigs):
+        h.update(d.encode())
+    return h.hexdigest()[:16]
+
+
 def _registry(out: Path) -> dict[str, str]:
     return {f"{r['job']}:{r['bin']}": r["isolate"] for r in read_tsv(out / "isolates.tsv")
             if r.get("job") and r.get("isolate")}
@@ -141,6 +151,7 @@ def _load_sequences(m: Mag, cfg: Config, pilot: Pilot) -> None:
                                            "(job not archived, or euk_qc ran without FASTA output)")
         return
     contigs = fa.read_fasta(f.nuclear)
+    m.fingerprint = _fingerprint(contigs)
     if cfg.select["organelles"]:
         for p, loc in ((f.plastid, "chloroplast"), (f.mitochondrion, "mitochondrion")):
             if p:
@@ -667,6 +678,9 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
             overrides[r["isolate"]] = r
     accepted = ena_metagenomes()
 
+    prints = {f"{r['job']}:{r['bin']}": r.get("nuclear_sha1", "") for r in read_tsv(out / "isolates.tsv")
+              if r.get("job")}
+
     mags = []
     for r in cand:
         key = f"{r['job']}:{r['bin']}"
@@ -691,6 +705,14 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
         _load_sequences(m, cfg, pilot)
         if m.clean is None:
             continue
+        old = prints.get(m.key, "")
+        if old and old != m.fingerprint:
+            m.check(BOTH, FAIL, "bin_changed", f"{m.key} holds other contigs than when {m.isolate} was assigned (the "
+                                               "job was run again?). Check that it is the same organism and that its "
+                                               "overrides.tsv row still fits, then clear its nuclear_sha1 cell in "
+                                               "isolates.tsv; otherwise give it a new isolate name there")
+        else:
+            prints[m.key] = m.fingerprint
         _quality_checks(m, cfg)
         _metadata(m, cfg, sources, accepted, ov)
         _names(m, ov)
@@ -706,8 +728,9 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
     write_tsv(out / "mags.tsv", MAG_COLUMNS, [_mag_row(m) for m in listed]
               + [_mag_row(m) for m in mags if not m.isolate])
     write_tsv(out / "checks.tsv", CHECK_COLUMNS, [c for m in listed for c in m.checks])
-    write_tsv(out / "isolates.tsv", ["isolate", "job", "bin"],
-              sorted(({"isolate": v, "job": k.split(":", 1)[0], "bin": k.split(":", 1)[1]} for k, v in reg.items()),
+    write_tsv(out / "isolates.tsv", ["isolate", "job", "bin", "nuclear_sha1"],
+              sorted(({"isolate": v, "job": k.split(":", 1)[0], "bin": k.split(":", 1)[1],
+                       "nuclear_sha1": prints.get(k, "")} for k, v in reg.items()),
                      key=lambda x: x["isolate"]))
     if not (out / "overrides.tsv").exists():
         write_tsv(out / "overrides.tsv", OVERRIDE_COLUMNS,
