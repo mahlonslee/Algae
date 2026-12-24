@@ -106,3 +106,20 @@ def test_a_set_aside_host_18s_is_not_compared_with_the_linked_one(tmp_path):
         row, = [r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR0000009"]
     assert "host_18S_overruled" in row["needs_review"]
     assert row["linked_18S_conflict"] == "" and row["tier"] == "HQ"
+
+
+@pytest.mark.parametrize("ani_org", ["uncultured Micromonas", "[Micromonas] commoda", "Mamiellophyceae sp. UTEX LB 991"])
+def test_an_ncbi_name_that_does_not_start_with_the_genus_is_no_conflict(tmp_path, ani_org):
+    """The first word of such names is not a genus, so a correct linked 18S looked foreign and HQ became MQ."""
+    cfg, store = make_cfg(tmp_path)
+    row = _job(cfg, store, [], MICRO, ani_org)
+    assert row["linked_18S_conflict"] == "" and row["tier"] == "HQ"
+
+
+@pytest.mark.parametrize("name,genus", [
+    ("Micromonas commoda", "Micromonas"), ("uncultured Micromonas", "Micromonas"), ("[Myrmecia] bisecta", "Myrmecia"),
+    ("Trebouxiophyceae sp. KSI-1", ""), ("Chlorophyta sp.", ""), ("uncultured alga", ""), ("", ""),
+])
+def test_ncbi_genus(name, genus):
+    from pilot_runner.results import ncbi_genus
+    assert ncbi_genus(name) == genus

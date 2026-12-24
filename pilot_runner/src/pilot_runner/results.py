@@ -40,6 +40,7 @@ import io
 import json
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -534,6 +535,17 @@ def _pr2_names(lineage: str) -> list[str]:
     return out
 
 
+_NO_GENUS_WORDS = {"uncultured", "unclassified", "unidentified", "environmental"}
+_HIGHER_TAXON = re.compile(r"(phyta|phytina|phyceae|phycidae|ales|aceae)$")
+
+
+def ncbi_genus(organism: str) -> str:
+    """The genus in an NCBI name, or "" when it gives none: "uncultured Micromonas" -> Micromonas,
+    "[Myrmecia] bisecta" -> Myrmecia, "Trebouxiophyceae sp. KSI-1" -> ""."""
+    w = [x for x in (organism or "").replace("[", "").replace("]", "").split() if x.lower() not in _NO_GENUS_WORDS]
+    return w[0] if w and w[0][:1].isupper() and not _HIGHER_TAXON.search(w[0]) else ""
+
+
 def linked_18s_conflict(linked_lineage: str, own_18s_lineage: str, bin_genus: str) -> str:
     """Why a linked 18S names another organism than the bin, or "".
 
@@ -717,7 +729,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         review.append(HOST_18S_UNCONFIRMED)    # euk_qc says alga, nothing else to back it: kept as host
     linked_conflict = ""
     if linked.get("nuclear_lineage") and kind == "nuclear_bin":
-        ani_genus = (ani.get("best_organism", "").split() or [""])[0] if ani.get("call") == "known_species" else ""
+        ani_genus = ncbi_genus(ani.get("best_organism", "")) if ani.get("call") == "known_species" else ""
         qc_genus = next((t[3:] for t in (qc.get("lineage") or "").split(";") if t.startswith("g__")), "")
         linked_conflict = linked_18s_conflict(linked["nuclear_lineage"], nuc_lin,   # not a host 18S set aside above
                                               ani_genus or qc_genus)
