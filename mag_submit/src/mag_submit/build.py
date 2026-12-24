@@ -410,6 +410,22 @@ def _derep_report_text(m: Mag) -> str:
 # --------------------------------------------------------------------------- outputs
 
 
+def _claims_hq(r: dict) -> bool:
+    """May the deposit call this MAG high quality? euk_qc can grade HQ on completeness relative to the
+    lineage's own gene list, while the deposit states the raw figure. The archives (and genome_uploader,
+    from completeness, contamination and rRNA_presence) judge by the stated figures, so HQ needs both."""
+    comp, cont = _f(r.get("completeness")), _f(r.get("contamination"))
+    return qc_tier(r) == "HQ" and comp is not None and comp >= 90 and cont is not None and cont <= 5
+
+
+def _rrna_for_uploader(m: Mag) -> bool:
+    """genome_uploader calls a MAG high quality when it is >= 90% complete, <= 5% contaminated and
+    rRNA_presence is True. So rRNA is left out for a MAG with such figures that we do not claim as HQ."""
+    comp, cont = _f(m.row.get("completeness")), _f(m.row.get("contamination"))
+    would_be_hq = comp is not None and comp >= 90 and cont is not None and cont <= 5
+    return bool((m.files.qc.get("nuclear_rrna") or "").strip()) and (_claims_hq(m.row) or not would_be_hq)
+
+
 def _q(v) -> str:
     x = _f(v)
     return f"{x:g}" if x is not None else ""
@@ -420,7 +436,6 @@ def _ncbi_rows(mags: list[Mag], cfg: Config) -> tuple[list[dict], list[dict], li
     bios, genomes, tax = [], [], []
     for m in mags:
         me, n, r = m.meta, m.names, m.row
-        tier = qc_tier(r)
         desc = (f"Eukaryotic algal metagenome-assembled genome from SRA run(s) {', '.join(m.jobinfo.runs)}"
                 f" ({me.get('bioprojects', '')}); {'third-party data, ' if p['third_party'] else ''}"
                 f"{r.get('completeness')}% complete by {mt['completeness_software']}")
@@ -439,7 +454,7 @@ def _ncbi_rows(mags: list[Mag], cfg: Config) -> tuple[list[dict], list[dict], li
             "metagenome_source": me.get("metagenome", ""),
             "sample_type": "metagenomic assembly",
             "depth": me.get("depth", ""),
-            "assembly_qual": "High-quality draft genome" if tier == "HQ" else "Medium-quality draft genome",
+            "assembly_qual": "High-quality draft genome" if _claims_hq(r) else "Medium-quality draft genome",
             "assembly_software": " ".join(x for x in (mt["assembly_software"], mt["assembly_software_version"]) if x),
             "binning_software": " ".join(x for x in (mt["binning_software"], mt["binning_software_version"]) if x),
             "bin_param": mt["binning_parameters"],
@@ -517,7 +532,7 @@ def _ena_sample_sheet(mags: list[Mag], cfg: Config) -> str:
             "project name": p["title"],
             "sequencing method": me.get("instrument_model") or me.get("platform", ""),
             "assembly software": " ".join(x for x in (mt["assembly_software"], mt["assembly_software_version"]) if x),
-            "assembly quality": HQ_TEXT if qc_tier(r) == "HQ" else MQ_TEXT,
+            "assembly quality": HQ_TEXT if _claims_hq(r) else MQ_TEXT,
             "binning software": " ".join(x for x in (mt["binning_software"], mt["binning_software_version"]) if x),
             "binning parameters": mt["binning_parameters"],
             "completeness software": mt["completeness_software"],
@@ -748,7 +763,7 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
                 "broad_environment": m.meta.get("env_broad_scale") or ENA_MISSING,
                 "local_environment": m.meta.get("env_local_scale") or ENA_MISSING,
                 "environmental_medium": m.meta.get("env_medium") or ENA_MISSING,
-                "rRNA_presence": "True" if (m.files.qc.get("nuclear_rrna") or "").strip() else "False",
+                "rRNA_presence": "True" if _rrna_for_uploader(m) else "False",
                 "NCBI_lineage": m.names.get("ena_taxid") or m.names.get("lineage", ""),
                 "chromosome_level": "True" if ch else "False",
             })

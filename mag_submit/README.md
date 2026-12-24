@@ -31,7 +31,7 @@ Run `build` again whenever the report changes or after editing a table below; it
 
 ### 1. What gets taken
 
-Only nuclear bins in tier HQ or MQ are considered. The tier is euk_qc's own (the `qc_tier` column of `pilot_bins.tsv`, or `tier` in a report written before that column existed). The pilot report can raise a bin from MQ to HQ when placement found its nuclear 18S, but euk_qc found no rRNA gene in it, so it is submitted as MQ (medium quality, `rRNA_presence` False). Of those:
+Only nuclear bins in tier HQ or MQ are considered. The tier is euk_qc's own (the `qc_tier` column of `pilot_bins.tsv`, or `tier` in a report written before that column existed). The pilot report can raise a bin from MQ to HQ when placement found its nuclear 18S, but euk_qc found no rRNA gene in it, so it is submitted as MQ (medium quality, `rRNA_presence` False). A bin that euk_qc graded HQ on relative completeness but whose stated completeness is under 90% is also described as medium quality, because the archives judge by the stated figure. Of those:
 
 | Status | When |
 |---|---|
