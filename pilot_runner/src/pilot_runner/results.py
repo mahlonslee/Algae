@@ -719,7 +719,7 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     if linked.get("nuclear_lineage") and kind == "nuclear_bin":
         ani_genus = (ani.get("best_organism", "").split() or [""])[0] if ani.get("call") == "known_species" else ""
         qc_genus = next((t[3:] for t in (qc.get("lineage") or "").split(";") if t.startswith("g__")), "")
-        linked_conflict = linked_18s_conflict(linked["nuclear_lineage"], summ.get("nuclear_lineage", ""),
+        linked_conflict = linked_18s_conflict(linked["nuclear_lineage"], nuc_lin,   # not a host 18S set aside above
                                               ani_genus or qc_genus)
     if linked_conflict:
         review.append(LINKED_18S_OTHER)

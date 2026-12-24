@@ -10,7 +10,7 @@ import pytest
 
 from test_ani import ani_row, write_ani
 from test_controls import make_cfg, run, set_state
-from test_results import OST, qc, write_job
+from test_results import FUNGUS as FUNGAL_18S, OST, locus, placement, qc, write_job
 from pilot_runner.results import hq_without_linked_rrna, linked_18s_conflict
 
 MANT = ("Eukaryota;Archaeplastida;Chlorophyta;Chlorophyta_X;Mamiellophyceae;Mamiellales;Mamiellaceae;"
@@ -82,3 +82,27 @@ def test_matching_linked_18s_changes_nothing(tmp_path):
     row = _job(cfg, store, [], MICRO)
     assert row["tier"] == "HQ" and "linked_18S_other_organism" not in row["needs_review"]
     assert row["linked_18S_conflict"] == ""
+
+
+def test_a_set_aside_host_18s_is_not_compared_with_the_linked_one(tmp_path):
+    """A red alga holding one fungal rDNA contig, whose own linked 18S is right: the report already
+    sets the fungal 18S aside (host_18S_overruled), so it cannot make the linked one look foreign."""
+    cfg, store = make_cfg(tmp_path)
+    write_job(cfg.results_dir / "SRR0000009",
+              [qc("ns1bin0000", "HQ", 92.0, 0.5, alga="algal_lineage_no_plastid", plastid_bp=0,
+                  lineage="d__Eukaryota;p__Rhodophyta;c__Cyanidiophyceae", nuclear_rrna=[],
+                  nuclear_rrna_linked=["18S"])],
+              [{"bin": "ns1bin0000", "n_18S": 1, "nuclear_lineage": FUNGAL_18S, "nuclear_novelty": "known_species",
+                "nuclear_best_identity": 100.0, "flags": "host_fungus,no_plastid_marker"},
+               {"bin": "ns1bin0000__linked_18S", "n_18S": 1, "nuclear_lineage": CYANIDIO,
+                "nuclear_novelty": "known_species", "nuclear_best_identity": 100.0}],
+              [placement("ns1bin0000:18S_x:1", "18S", 100.0, FUNGAL_18S, "known_species")],
+              [locus("ns1bin0000:18S_x:1", "ns1bin0000", "18S")])
+    write_ani(cfg.results_dir / "SRR0000009" / "ani", [ani_row("ns1bin0000", "known_species", "99.9", "99.0",
+                                                               "GCF_000091205.1", "Cyanidioschyzon merolae 10D")])
+    set_state(store, "SRR0000009", "done")
+    out, _, _ = run(cfg, store)
+    with open(out / "pilot_bins.tsv", newline="", encoding="utf-8-sig") as fh:
+        row, = [r for r in csv.DictReader(fh, delimiter="\t") if r["job"] == "SRR0000009"]
+    assert "host_18S_overruled" in row["needs_review"]
+    assert row["linked_18S_conflict"] == "" and row["tier"] == "HQ"
