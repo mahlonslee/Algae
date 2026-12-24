@@ -207,12 +207,23 @@ class Eutils:
         data = urllib.parse.urlencode(params).encode()
         url = f"{self.base}/{tool}.fcgi"
         last = None
+        wait = 0.0
         for attempt in range(self.retries + 1):
-            if self.pause:
-                time.sleep(self.pause * (1 + 2 * attempt))
+            time.sleep(max(wait, self.pause * (1 + 2 * attempt)))
+            wait = 0.0
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=self.timeout) as r:
                     return r.read()
+            except urllib.error.HTTPError as exc:
+                last = exc
+                if exc.code in (429, 503):      # NCBI busy: its Retry-After, else 10, 20, 40, 80 s
+                    wait = 10.0 * 2 ** attempt
+                    try:
+                        wait = min(300.0, float(exc.headers.get("Retry-After") or wait))
+                    except ValueError:
+                        pass
+                elif exc.code < 500:
+                    break                       # a bad request stays bad: do not repeat it
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
                 last = exc
         raise FetchError(f"{url}: {last}")
@@ -220,9 +231,14 @@ class Eutils:
     def search_fetch(self, db: str, term: str, **fetch) -> bytes:
         j = json.loads(self.get("esearch", db=db, term=term, usehistory="y", retmode="json", retmax="0"))
         r = j.get("esearchresult", {})
-        if int(r.get("count", 0) or 0) == 0:
+        if "ERROR" in r or "count" not in r:    # a failed search is not "no such sample"
+            raise FetchError(f"esearch {db}: {r.get('ERROR') or j}")
+        n = int(r["count"] or 0)
+        if n == 0:
             return b""
-        return self.get("efetch", db=db, WebEnv=r["webenv"], query_key=r["querykey"], **fetch)
+        # without retmax a history fetch can return only the first 20 records
+        return self.get("efetch", db=db, WebEnv=r["webenv"], query_key=r["querykey"], retstart="0",
+                        retmax=str(n), **fetch)
 
 
 def _chunks(xs: list[str], n: int):
