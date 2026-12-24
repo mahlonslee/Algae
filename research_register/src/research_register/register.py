@@ -227,12 +227,16 @@ class Register:
         h = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
         day = now_utc()[:10]
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)[:40]
-        name = f"{day}_{job}_{bin_}{'_' + safe if safe else ''}_{h}.json"
+        # job and bin come here before add() has checked them; ':' and '/' must not reach a file name
+        who = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{job}_{bin_}")
+        name = f"{day}_{who}{'_' + safe if safe else ''}_{h}.json"
         d = self.root / "raw" / source
         d.mkdir(parents=True, exist_ok=True)
         p = d / name
         if not p.exists():
-            p.write_text(text, encoding="utf-8")
+            tmp = p.with_name(p.name + ".tmp")      # a cut-off write must not stay as the frozen result
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, p)
         return str(p.relative_to(self.root)).replace("\\", "/")
 
     def rebuild_verdicts(self) -> list[dict]:

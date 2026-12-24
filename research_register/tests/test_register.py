@@ -349,3 +349,24 @@ def test_rebuild_waits_for_a_writer(reg):
         with pytest.raises(TimeoutError):
             reg.rebuild_verdicts()
     assert reg.rebuild_verdicts()[0]["verdict"] == "artefact"
+
+
+def test_raw_file_name_is_safe(reg):
+    raw = reg.freeze_raw("mgdb", "../../S", "co:b|1", {"hits": []}, "q")
+    assert raw.startswith("raw/mgdb/") and raw.count("/") == 2 and ":" not in raw and "|" not in raw
+    assert (reg.root / raw).is_file()
+
+
+def test_cut_off_raw_write_is_not_kept(reg, monkeypatch):
+    from pathlib import Path
+    real = Path.write_text
+
+    def cut(self, text, **kw):
+        real(self, text[:3], **kw)
+        raise OSError("disk full")
+    monkeypatch.setattr(Path, "write_text", cut)
+    with pytest.raises(OSError):
+        reg.freeze_raw("mgdb", "S", "b", {"hits": [1]}, "q")
+    monkeypatch.setattr(Path, "write_text", real)
+    raw = reg.freeze_raw("mgdb", "S", "b", {"hits": [1]}, "q")
+    assert "hits" in (reg.root / raw).read_text(encoding="utf-8")
