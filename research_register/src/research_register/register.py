@@ -216,7 +216,7 @@ class Register:
             csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t", restval="").writerow(row)
             f.flush()
             os.fsync(f.fileno())
-        self.rebuild_verdicts()
+        self._rebuild_locked()
         return row
 
     def freeze_raw(self, source: str, job: str, bin_: str, payload, label: str = "") -> str:
@@ -236,6 +236,12 @@ class Register:
         return str(p.relative_to(self.root)).replace("\\", "/")
 
     def rebuild_verdicts(self) -> list[dict]:
+        """Rebuild verdicts.tsv from the evidence. Under the lock: otherwise a reader that started
+        before another writer's add could put its older table over the newer one."""
+        with self._lock():
+            return self._rebuild_locked()
+
+    def _rebuild_locked(self) -> list[dict]:
         cur: dict[tuple, dict] = {}
         counts: dict[tuple, int] = {}
         for e in self.entries():

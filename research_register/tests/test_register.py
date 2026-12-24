@@ -340,3 +340,12 @@ def test_add_after_a_line_without_line_end(reg):
     reg.evidence_path.write_bytes(reg.evidence_path.read_bytes().rstrip(b"\r\n"))
     reg.add(job="S", bin="b2", source="manual", verdict_after="artefact", reason="second")
     assert [(e["bin"], e["verdict_after"]) for e in reg.entries()] == [("b1", "not_algal"), ("b2", "artefact")]
+
+
+def test_rebuild_waits_for_a_writer(reg):
+    reg.add(job="S", bin="b", source="manual", verdict_after="artefact", reason="x")
+    reg.lock_timeout = 0.2
+    with reg._lock():
+        with pytest.raises(TimeoutError):
+            reg.rebuild_verdicts()
+    assert reg.rebuild_verdicts()[0]["verdict"] == "artefact"
