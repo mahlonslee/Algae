@@ -56,6 +56,8 @@ def genus_of(organism: str) -> str:
     """The genus of an unnamed species: 'Ostreococcus sp. Co_Eukbin6' and 'uncultured Bathycoccus' ->
     'Ostreococcus' and 'Bathycoccus'; '' when no genus is given ('uncultured alga')."""
     w = [x for x in (organism or "").split() if x.lower() != "uncultured"]
+    if w and re.search(r"(phyta|phytina|phyceae|phycidae|ales|aceae)$", w[0]):
+        return ""       # 'Trebouxiophyceae sp. KSI-1' names a class, not a genus
     if w and re.match(r"^[A-Z][a-z]+$", w[0]) and (len(w) == 1 or w[1].startswith(("sp", "cf", "aff"))):
         return w[0]
     return ""

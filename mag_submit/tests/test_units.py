@@ -187,3 +187,13 @@ def test_names_from_euk_qc_lineage_and_unnamed_species():
     assert p["organism_proposed"] == "Bathycoccus sp."
     p = propose({"qc_lineage": lin, "ani_call": "new_species", "ani_organism": "Ostreococcus sp. Co_Eukbin6"}, {})
     assert p["organism_proposed"] == "Mamiellophyceae sp."
+
+
+def test_a_class_or_order_in_an_ncbi_name_is_not_a_genus():
+    """'Trebouxiophyceae sp. KSI-1' gave the name 'Trebouxiophyceae sp.' at rank genus, over the bin's own genus."""
+    row = {"ani_call": "known_species", "ani_organism": "Trebouxiophyceae sp. KSI-1", "ani": "99.1",
+           "qc_lineage": "d__Eukaryota;p__Chlorophyta;c__Trebouxiophyceae;g__Chlorella"}
+    p = propose(row, {})
+    assert (p["organism_proposed"], p["name_rank"]) == ("Chlorella sp.", "genus")
+    p = propose({**row, "qc_lineage": "d__Eukaryota;p__Chlorophyta;c__Trebouxiophyceae"}, {})
+    assert (p["organism_proposed"], p["name_rank"]) == ("Trebouxiophyceae sp.", "class")
