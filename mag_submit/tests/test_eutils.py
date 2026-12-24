@@ -56,3 +56,11 @@ def test_eutils_failed_search_is_an_error_and_fetch_asks_for_all():
     fetch_biosamples(Eutils(url, pause=0), ["SAMN1"])
     srv.shutdown()
     assert seen[1]["retmax"] == ["35"]
+
+
+def test_epithets_that_begin_like_sp_cf_or_aff():
+    from mag_submit.naming import binomial
+    assert binomial("Chaetoceros affinis CCMP159") == "Chaetoceros affinis"
+    assert binomial("Ulva spinulosa") == "Ulva spinulosa"
+    for x in ("Chlorella sp. A99", "Chlorella sp A99", "Chlorella cf. vulgaris", "Chlorella aff. vulgaris", "Chlorella spp."):
+        assert binomial(x) == ""

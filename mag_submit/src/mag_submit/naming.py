@@ -47,7 +47,7 @@ def readable_lineage(lineage: str) -> str:
 def binomial(organism: str) -> str:
     """'Chlorella sorokiniana UTEX 1230' -> 'Chlorella sorokiniana'; '' for 'Chlorella sp. A99'."""
     w = (organism or "").split()
-    if len(w) >= 2 and w[0][:1].isupper() and w[1][:1].islower() and not w[1].startswith(("sp", "cf", "aff")):
+    if len(w) >= 2 and w[0][:1].isupper() and w[1][:1].islower() and w[1].rstrip(".") not in ("sp", "spp", "cf", "aff"):
         return f"{w[0]} {w[1]}"
     return ""
 
