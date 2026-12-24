@@ -70,6 +70,26 @@ def test_trim_failure_fails_the_fetch_step(tmp, monkeypatch):
     assert not [c for c in calls(tmp) if c["tool"] == "bm-graph"]
 
 
+def test_a_trimmed_file_held_open_for_a_moment_does_not_fail_the_step(tmp, monkeypatch):
+    """Windows: an antivirus scan of a file just written refuses the rename for a moment."""
+    import os
+    real, refused = os.replace, []
+
+    def replace(src, dst, **kw):
+        if str(src).endswith("_2.trim.fastq") and len(refused) < 2:
+            refused.append(str(src))
+            raise PermissionError(13, "the file is in use", str(src))
+        return real(src, dst, **kw)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(type(tmp), "replace", lambda self, dst: replace(self, dst))    # Path.replace before 3.13 too
+    monkeypatch.setattr("pilot_runner.system.time.sleep", lambda s: None)
+    cfg = make(tmp, True)
+    assert run(cfg, ["SRR0000001"]) == 0
+    assert len(refused) == 2
+    facts = StateStore(cfg.state_dir).load("SRR0000001")["stages"]["fetch"]["facts"]["runs"][0]
+    assert facts["trim"] == "fastp"
+
+
 def test_bad_setting_is_refused(tmp):
     raw = base_config(tmp)
     raw["run"]["adapter_trim"] = "yes"

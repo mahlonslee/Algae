@@ -339,8 +339,9 @@ def _trim_adapters(ctx: Context, out: Path, run: Run, info: dict) -> dict:
     ctx.check("fetch", res, f"adapter trimming {run.acc}")
     if not (o1.is_file() and o2.is_file() and o1.stat().st_size and o2.stat().st_size):
         raise StageError(f"{run.acc}: adapter trimming wrote no reads")
-    o1.replace(r1)
-    o2.replace(r2)
+    from .system import _replace_retry
+    _replace_retry(o1, r1)      # just written: on Windows a virus scan can hold them for a moment
+    _replace_retry(o2, r2)
     facts = {"trim": "done", "bytes": r1.stat().st_size + r2.stat().st_size}
     try:
         facts.update(trim_report_facts(json.loads(report.read_text(encoding="utf-8"))))
