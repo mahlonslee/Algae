@@ -315,3 +315,18 @@ def test_gather_backs_off_10_then_20_s_on_503(eutils, tmp_path, monkeypatch):
     finally:
         srv.shutdown()
     assert waits[:3] == [0.4, 10.0, 20.0]
+
+
+def test_cut_off_write_is_fetched_again(eutils, tmp_path, monkeypatch):
+    real = Path.write_text
+
+    def cut(self, text, **kw):
+        real(self, text[:5], **kw)
+        raise KeyboardInterrupt
+    out = tmp_path / "o"
+    args = ["--table", str(_table(tmp_path)), "--runs", "all", "--out", str(out), "--pause", "0"]
+    monkeypatch.setattr(Path, "write_text", cut)
+    with pytest.raises(KeyboardInterrupt):
+        eutils.main(args)
+    monkeypatch.setattr(Path, "write_text", real)
+    assert not list(out.glob("*.md"))

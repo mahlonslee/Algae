@@ -323,7 +323,9 @@ def main(argv=None) -> int:
                     no_bp.append(r)  # likewise left for a retry
                     continue
                 no_bp_written += 1
-            (a.out / f"{r}.md").write_text(render(row, s, j, cols), encoding="utf-8")
+            tmp = a.out / f"{r}.md.tmp"     # an existing .md counts as done, so it must be whole
+            tmp.write_text(render(row, s, j, cols), encoding="utf-8")
+            os.replace(tmp, a.out / f"{r}.md")
             written += 1
         if len(todo) > BLOCK:
             print(f"  {min(start + BLOCK, len(todo))} of {len(todo)} runs looked up, {written} written", flush=True)
