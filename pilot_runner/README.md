@@ -69,6 +69,56 @@ python -m pilot_runner sightings --config pilot.toml                    # sighti
 
 To start again automatically after a restart, `python -m pilot_runner autostart --config pilot.toml` prints a one-line `schtasks` command that starts the runner when you log on. It only prints it; nothing is changed until you run that line.
 
+## Worker mode: several runners on one data folder
+
+`python -m pilot_runner run --worker --config pilot.toml --only JOB` runs exactly one job and is meant to be started by a supervisor, which keeps the queue and decides how many workers run at once. Without `--worker` the runner behaves as described above. A worker differs from the plain runner in these ways only:
+
+| A worker | The plain runner |
+|---|---|
+| Locks `<data>\locks\JOB.lock`, for as long as it lives | Locks `<data>\runner.lock` |
+| Exits with code 3 if another worker is on the job, or if a plain runner (or `reset`, `ani`, `import-graphs`) holds `runner.lock` | Exits with code 3 if another plain runner holds the lock, or if any worker is running. `reset`, `ani` and `import-graphs` refuse in the same cases |
+| Obeys the `STOP` file and leaves it in place, so one `STOP` stops every worker; whoever started them clears it | Deletes a `STOP` left from the last session when it starts |
+| Tidies unfinished output (`*.partial`, `<job>.old`) of its own job only | Tidies it for every job |
+| Writes `logs\JOB\runner.log` | Writes `logs\runner.log` |
+| Does not write `pilot_summary.tsv` or the report (run `status` and `report` for those) | Refreshes both after every job |
+| When scratch is short, removes a failed job's leftovers only while holding that job's lock | Removes the oldest failed job's leftovers |
+
+The outcome of a worker is read from the job's state file, as always: its exit code is 0 whether the job finished or failed, 3 when a lock was held, 130 when it was stopped. `--retry-failed` works as usual.
+
+`--until fetch` (workers only) downloads the job's reads and stops, leaving them on scratch for the worker that assembles the job later. It does nothing if the reads are already down or no longer needed, and downloads them again if they have gone missing. This is how a supervisor downloads ahead: the plain runner's own download-ahead needs the next job in the same process.
+
+## The supervisor: one queue, several jobs at once
+
+```
+python -m pilot_runner.supervisor run    --config pilot.toml              # two lanes, one download ahead
+python -m pilot_runner.supervisor run    --config pilot.toml --lanes 1    # one job at a time
+python -m pilot_runner.supervisor status --config pilot.toml              # what runs, what is next, what is held
+python -m pilot_runner.supervisor stop   --config pilot.toml              # STOP file: workers finish their step
+python -m pilot_runner.supervisor stop   --config pilot.toml --now        # also end the workers at once
+python -m pilot_runner.supervisor run    --config pilot.toml --retry-failed
+python -m pilot_runner.supervisor adopt  --config pilot.toml --from D:\...\lane2 --from-work S:\...\lane2
+```
+
+It starts one worker per job and decides only which job goes next and how many run at once. `run` takes the same `--only`, `--slice`, `--limit` and `--no-coassembly` as the runner. Use it or the plain `run`, not both: each refuses while the other works on the data folder.
+
+| | |
+|---|---|
+| Lanes (`--lanes`, default 2) | Each takes one job from assembly to the archive, in shortlist order, a job whose reads are already down first. A co-assembly runs with no other lane busy. `[run] threads` is per lane, so set it to 12 for two lanes |
+| Downloads ahead (`--fetch-slots`, default 1; `--fetch-ahead`, default `[run] fetch_ahead`) | While the lanes are busy, a `--until fetch` worker downloads the next job's reads, as long as fewer than `fetch_ahead` jobs have reads waiting and scratch has room for the reads, every lane's assembly and the reserve |
+| Memory | The supervisor does not measure memory. More than one lane is refused unless `[commands] assemble` goes through the resman wrapper (or `--unmanaged` is given) |
+| What it remembers | Nothing about what is done: that is each job's state file. What is running is whatever holds a job lock. Its own `<data>\supervisor\supervisor.json` holds each worker's role, jobs held back, and the run of failures |
+| Supervisor killed or crashed | The workers carry on (they run in their own process group). Start it again: it finds them by their locks and fills only the free slots |
+| Restart or power cut | Everything stops. Start it again: each job resumes at the step that was cut off, with no strike against it |
+| A worker dies while the supervisor watches | The job is started once more. If its worker dies again the job is held back (see `status` and `logs\<job>\worker.out`) until `--retry-failed` |
+| A job fails a step | Recorded by the runner as always; the lane takes the next job. `--retry-failed` gives failed and held jobs another go |
+| 3 jobs in a row fail at one step (`stop_after_same_failures`) | Nothing new is started, exit code 4, and it stays stopped until `--retry-failed` |
+| `STOP` file | Nothing new starts, each worker finishes its current step, then the supervisor exits. The next `run` clears it |
+| Ctrl+C | The supervisor exits and the workers carry on. `stop --now` ends them |
+| Summary and report | Refreshed by the supervisor after each job, and at the end |
+| Logs | `logs\supervisor.log`, `logs\<job>\runner.log` and `worker.out`, and each tool's log as before. `<data>\supervisor\status.json` has the current picture for other programs |
+
+`adopt` is for switching from two plain runners on separate data folders to the supervisor: with everything stopped, it moves each job's state file, results, logs and (with `--from-work`) scratch folder from the other data folder into this one. It never moves a job over one that already has work here.
+
 ## The sightings log: what a job saw but could not finish
 
 Organisms outside the pipeline's scope (giant genomes such as dinoflagellates, *Euglena* or kelps at low depth, non-algal eukaryotes, algae too incomplete to keep) are written down from outputs the job already has, with no extra tool runs, so the find can be handed to later work or to other groups. When a job is archived, `results\<job>\sightings\sightings.tsv` gets one row per sighting:

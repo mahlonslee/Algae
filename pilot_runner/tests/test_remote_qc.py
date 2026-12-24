@@ -89,6 +89,49 @@ def test_qc_waits_for_the_cloud_then_finishes(tmp, monkeypatch):
     assert len(list((tmp / "outbox" / "taken").iterdir())) == 4
 
 
+def _busy_moves(monkeypatch, times):
+    """shutil.move as on Windows when something else holds the file: the first `times` tries
+    for each file fail with PermissionError. Returns the list of failed tries."""
+    refused, real = [], remote_qc.shutil.move
+
+    def move(src, dst, *a, **kw):
+        if sum(1 for r in refused if r == src) < times:
+            refused.append(src)
+            raise PermissionError(13, "The process cannot access the file because it is being used "
+                                      "by another process", src)
+        return real(src, dst, *a, **kw)
+    monkeypatch.setattr(remote_qc.shutil, "move", move)
+    monkeypatch.setattr(remote_qc.time, "sleep", lambda s: None)
+    return refused
+
+
+def test_a_result_file_in_use_for_a_moment_does_not_fail_the_job(tmp, monkeypatch):
+    """Windows: antivirus or a copy tool can hold a just-arrived package briefly. Filing it under
+    outbox/taken is tried again, and the job finishes on its good result."""
+    cfg = make(tmp)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert cloud(tmp, "SRR0000001", monkeypatch) == 0
+    refused = _busy_moves(monkeypatch, times=3)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "done" and st["stages"]["qc"]["attempts"] == 1, st
+    assert len(refused) == 4 * 3                                # each of the four files, three times
+    assert not list((tmp / "outbox").glob("*.qcreq.*")) and not list((tmp / "inbox").glob("*.qcres.*"))
+    assert len(list((tmp / "outbox" / "taken").iterdir())) == 4
+
+
+def test_a_result_file_that_stays_in_use_fails_the_step_after_a_bounded_wait(tmp, monkeypatch):
+    cfg = make(tmp)
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert cloud(tmp, "SRR0000001", monkeypatch) == 0
+    refused = _busy_moves(monkeypatch, times=10 ** 6)
+    run(cfg, only=["SRR0000001"])
+    st = state(cfg, "SRR0000001")
+    assert st["status"] == "failed" and "PermissionError" in st["error"], st
+    assert len(refused) == remote_qc.BUSY_TRIES                 # it gave up, and did not hang
+    assert (tmp / "inbox" / "SRR0000001.qcres.json").is_file()  # nothing was lost
+
+
 def test_cloud_runs_the_pcs_euk_qc_arguments(tmp, monkeypatch):
     """euk_qc run gets the same flags, in the same order, as a local run (paths aside)."""
     (tmp / "local").mkdir()

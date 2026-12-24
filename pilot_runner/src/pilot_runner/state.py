@@ -48,6 +48,22 @@ def new_state(job: str) -> dict:
     }
 
 
+def _read_text(path: Path) -> str:
+    """Read a state file that another process may be replacing at this moment.
+
+    A worker writes its job's state while the supervisor, `status` or the report reads it. On
+    Windows, opening a file in the instant it is being replaced is refused (access denied); the
+    replace takes well under a millisecond, so a few tries always get through. The file is
+    never treated as damaged for this: only unreadable content is.
+    """
+    for attempt in range(20):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    return path.read_text(encoding="utf-8")
+
+
 class StateStore:
     def __init__(self, folder: Path):
         self.folder = Path(folder)
@@ -63,7 +79,7 @@ class StateStore:
             if not p.exists():
                 return new_state(job)
             try:
-                st = json.loads(p.read_text(encoding="utf-8"))
+                st = json.loads(_read_text(p))
             except (ValueError, UnicodeDecodeError):
                 # Should not happen (writes are atomic), but never let one bad file stop the batch.
                 bad = p.with_name(p.name + f".corrupt-{int(time.time())}")
