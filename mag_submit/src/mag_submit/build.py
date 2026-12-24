@@ -219,14 +219,20 @@ def _quality_checks(m: Mag, cfg: Config) -> None:
 def _value(vals: list[tuple[str, str]], fieldname: str, m: Mag,
            fallback: list[tuple[str, str]] = ()) -> tuple[str, str]:
     """The source BioSamples' value (one per run); the shortlist's only when no run has one.
-    Warns when the runs of a co-assembly disagree."""
+    When the runs of a co-assembly disagree the field is left empty, as genome_uploader does: one
+    run's date or coordinates are not the co-assembly's. A value only some runs have is used, with a warning."""
     for group in (vals, fallback):
         good = [(v, p) for v, p in group if v and not is_missing(v)]
         if not good:
             continue
         distinct = list(dict.fromkeys(v for v, _ in good))
         if len(distinct) > 1:
-            m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"runs differ: {' | '.join(distinct[:4])}; the first is used")
+            m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"runs differ: {' | '.join(distinct[:4])}; "
+                                                              "left empty, set it in overrides.tsv")
+            return "", ""
+        if len(good) < len(group):
+            m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"only {len(good)} of {len(group)} runs give a value "
+                                                              f"({distinct[0]}): confirm it holds for all")
         return good[0]
     return "", ""
 
@@ -257,7 +263,7 @@ def _metadata(m: Mag, cfg: Config, sources: dict[str, dict], accepted: set[str],
     put("isolation_source", *_value([(s.get("isolation_source", ""), "source BioSample") for s in src],
                                     "isolation_source", m, [(s.get("source", ""), "shortlist") for s in sl]))
     for k in ("env_broad_scale", "env_local_scale", "env_medium"):
-        if not meta[k] and defaults.get(k):
+        if not meta[k] and defaults.get(k) and not any(c["check"] == f"co-assembly_{k}" for c in m.checks):
             put(k, defaults[k], f"suggested from habitat {habitat}")
     org_src = next((s.get("source_organism") for s in src if s.get("source_organism")), "")
     origin = "source BioSample"
