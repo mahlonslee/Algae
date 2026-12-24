@@ -333,3 +333,10 @@ def test_rejected_bin_is_not_seeded_as_a_candidate(reg, tmp_path):
                  "S1\tb1\tnuclear_bin\trejected\tnew_species_candidate\trejected\t\n", encoding="utf-8")
     seed_from_pilot(reg, p, "run1")
     assert reg.rebuild_verdicts()[0]["verdict"] == "unresolved"
+
+
+def test_add_after_a_line_without_line_end(reg):
+    reg.add(job="S", bin="b1", source="manual", verdict_after="not_algal", reason="first")
+    reg.evidence_path.write_bytes(reg.evidence_path.read_bytes().rstrip(b"\r\n"))
+    reg.add(job="S", bin="b2", source="manual", verdict_after="artefact", reason="second")
+    assert [(e["bin"], e["verdict_after"]) for e in reg.entries()] == [("b1", "not_algal"), ("b2", "artefact")]

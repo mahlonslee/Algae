@@ -205,8 +205,17 @@ class Register:
         }
         row = {k: _clean(v) for k, v in row.items()}
         row["entry_id"] = self._next_entry_id()
+        # a write cut short, or a hand edit, can leave the last line without its line end: the new
+        # row would then be glued to it and both lost
+        with open(self.evidence_path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            glue = f.read(1) != b"\n"
         with open(self.evidence_path, "a", encoding="utf-8", newline="") as f:
+            if glue:
+                f.write("\r\n")
             csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t", restval="").writerow(row)
+            f.flush()
+            os.fsync(f.fileno())
         self.rebuild_verdicts()
         return row
 
