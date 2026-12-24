@@ -370,3 +370,14 @@ def test_cut_off_raw_write_is_not_kept(reg, monkeypatch):
     monkeypatch.setattr(Path, "write_text", real)
     raw = reg.freeze_raw("mgdb", "S", "b", {"hits": [1]}, "q")
     assert "hits" in (reg.root / raw).read_text(encoding="utf-8")
+
+
+def test_labels_use_the_latest_pipeline_run(reg):
+    from research_register.labels import label_for
+    reg.add(job="S", bin="b", source="pipeline", method="pilot:run1", verdict_after="candidate_new_species",
+            result="kind=nuclear_bin; nuclear_taxon=Chlorella", reason="r")
+    reg.add(job="S", bin="b", source="pipeline", method="pilot:run2", verdict_after="known_species", target="GCA_9",
+            result="kind=nuclear_bin; nuclear_taxon=Bathycoccus; ani=99.1; ani_af=80; ani_organism=Bathycoccus prasinos",
+            reason="r")
+    lab = label_for(reg.rebuild_verdicts()[0]["verdict"], reg.history("S", "b"))
+    assert lab["taxonomic_placement"] == "Bathycoccus" and lab["reference_accession"] == "GCA_9"
