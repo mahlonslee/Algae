@@ -28,6 +28,8 @@ Reference assemblies of corals, anemones, sponges and lichens sometimes contain 
 
   `conflict_contigs.fa` holds the bin's contigs that matched the host (call `host` in `host_screen.tsv`). `--min-containment 0` matters: a reference scaffold is often much longer than the bin's pieces of it, so only a small share of its words is in `conflict.hsk` and the default 0.3 would call it `clean`. With it, a row has call `host` when `host_hits` is at least `--min-hits` (default 3). Those rows are the reference contigs to add to the exclude list. Then rebuild the host sketch. `hosts/prepare_hosts.py` runs the same two steps for its symbiont check (`symbiont_check`), with the normal thresholds, because there the check genome is a whole genome and covers the scaffold.
 
+- `build --subtract alga.hsk` leaves out k-mers that the host shares with an alga. Without it, a plant sketch calls a green alga's 18S contig host: 38 to 56% of the sampled words of five green algal 18S genes are in *Arabidopsis* rDNA, and an rRNA contig has no protein votes for the guard above to work with. `hosts/prepare_hosts.py` does this with each host's symbiont-check algae; a plant host without any (such as `zostera_marina`) is not protected.
+
 ## Use
 
 ```

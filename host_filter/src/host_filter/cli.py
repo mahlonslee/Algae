@@ -38,6 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--exclude", help="file listing sequence ids of the reference to leave out "
                                      "(for example symbiont contigs inside a coral assembly)")
 
+    b.add_argument("--subtract", nargs="+", default=[],
+                   help="sketch(es) of algae whose k-mers are left out of the host sketch (the "
+                        "conserved rRNA genes that plants and green algae share)")
+
     i = sub.add_parser("info", help="describe sketch files")
     i.add_argument("sketch", nargs="+")
 
@@ -67,7 +71,7 @@ def cmd_build(args) -> int:
         exclude = {l.split()[0] for l in Path(args.exclude).read_text(encoding="utf-8-sig").splitlines()
                    if l.strip() and not l.startswith("#")}
     sk = build(args.fasta, args.name, k=args.k, scaled=args.scaled, threads=args.threads,
-               exclude=exclude, progress=_progress)
+               exclude=exclude, progress=_progress, subtract=[Sketch.read(p) for p in args.subtract])
     print(file=sys.stderr)
     missing = sk.meta.get("exclude_not_found", 0)
     if missing:
@@ -88,6 +92,8 @@ def cmd_build(args) -> int:
           f"{len(sk):,} hashes (k={sk.k}, scaled={sk.scaled}), {m['seconds']} s")
     if m.get("excluded_sequences"):
         print(f"  left out {m['excluded_sequences']:,} sequences ({m['excluded_bp'] / 1e6:,.1f} Mb)")
+    if m.get("subtracted"):
+        print(f"  left out {m['subtracted_hashes']:,} hashes shared with {', '.join(m['subtracted'])}")
     return 0
 
 

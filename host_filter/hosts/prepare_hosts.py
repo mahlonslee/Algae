@@ -335,13 +335,15 @@ def symbiont_check(db: Path, h: dict, hosts: dict, threads: int, min_containment
     return exclude
 
 
-def _sketch_inputs(h: dict, exclude) -> str:
-    """What a host sketch was built from: the genome's MD5 and the excluded contig ids."""
+def _sketch_inputs(h: dict, exclude, checks=()) -> str:
+    """What a host sketch was built from: the genome's MD5, the excluded contig ids and the
+    algae whose shared k-mers were left out."""
     ids = ""
     if exclude:
         lines = exclude.read_text(encoding="utf-8-sig").splitlines()
         ids = "".join(sorted(l.split("\t")[0] + "\n" for l in lines if l.strip() and not l.startswith("#")))
-    return f"genome_md5={h['md5']} exclude_sha1={hashlib.sha1(ids.encode()).hexdigest()}\n"
+    return (f"genome_md5={h['md5']} exclude_sha1={hashlib.sha1(ids.encode()).hexdigest()}"
+            + (f" subtract={','.join(c['md5'] for c in checks)}" if checks else "") + "\n")
 
 
 def build_host(db: Path, h: dict, hosts: dict, threads: int, skip_checks: bool,
@@ -352,7 +354,7 @@ def build_host(db: Path, h: dict, hosts: dict, threads: int, skip_checks: bool,
         exclude = symbiont_check(db, h, hosts, threads, min_containment, min_hits, log)
     out = db / f"{h['name']}.hsk"
     stamp = out.with_name(out.name + ".inputs")
-    want = _sketch_inputs(h, exclude)
+    want = _sketch_inputs(h, exclude, [hosts[c] for c in h["checks"]] if exclude else ())
     if out.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == want:
         log(f"  {out.name} is up to date")
         return out
@@ -361,6 +363,7 @@ def build_host(db: Path, h: dict, hosts: dict, threads: int, skip_checks: bool,
             "--threads", str(threads)]
     if exclude:
         args += ["--exclude", str(exclude)]
+        args += ["--subtract"] + [str(db / "symbiont_check" / f"{c}.hsk") for c in h["checks"]]
     stamp.unlink(missing_ok=True)
     host_filter(args, log)
     stamp.write_text(want, encoding="utf-8")

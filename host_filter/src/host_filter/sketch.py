@@ -184,16 +184,23 @@ class Sketch:
 
 
 def build(paths, name: str, *, k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED,
-          threads: int = 1, exclude=None, progress=None) -> Sketch:
+          threads: int = 1, exclude=None, progress=None, subtract=()) -> Sketch:
     """Sketch the host reference FASTA files in `paths`.
 
     `exclude` is an optional collection of sequence ids to leave out (for
     example contigs of a coral assembly that are really its algal symbiont).
     When it is not empty, meta records how many of its ids named no sequence
-    of the reference ("exclude_not_found") and the first few of them."""
+    of the reference ("exclude_not_found") and the first few of them.
+
+    `subtract` is an optional list of algal sketches whose k-mers are left out: a plant's 18S
+    shares 40 to 55% of its sampled k-mers with a green alga's, enough to call the alga's own
+    rRNA contig host."""
     if not 11 <= k <= 31:
         raise ValueError("k must be between 11 and 31")
     limit = threshold(scaled)
+    for s in subtract:
+        if s.k != k or s.limit < limit:
+            raise ValueError(f"cannot subtract {s.name}: it needs k = {k} and scaled {scaled} or finer")
     stats = {"sequences": 0, "bp": 0}
     paths = [Path(p) for p in paths]
     exclude = set(exclude or ())
@@ -236,10 +243,16 @@ def build(paths, name: str, *, k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED,
             found.update(_hash_chunk(task))
             if progress:
                 progress(stats["bp"], len(found))
+    before = len(found)
+    for s in subtract:
+        found.difference_update(s.values)
     values = array("Q", sorted(found))
     meta = {"sources": [str(p) for p in paths], "sequences": stats["sequences"], "bp": stats["bp"],
             "excluded_sequences": excluded["sequences"], "excluded_bp": excluded["bp"],
             "seconds": round(time.time() - t0, 1), "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+    if subtract:
+        meta["subtracted"] = [s.name for s in subtract]
+        meta["subtracted_hashes"] = before - len(found)
     if exclude:
         missing = sorted(exclude - matched)
         meta["exclude_ids"] = len(exclude)
