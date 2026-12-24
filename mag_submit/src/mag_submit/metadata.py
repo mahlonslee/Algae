@@ -272,12 +272,15 @@ def fetch_biosamples(eu: Eutils, accs: list[str]) -> dict[str, dict]:
 
 def merge_sources(existing: list[dict], fetched: list[dict], refresh: bool = False) -> list[dict]:
     """Keep what a person typed into source_metadata.tsv: fetched values only fill empty cells
-    (or replace everything with refresh)."""
+    (or, with refresh, replace every cell NCBI has a value for)."""
     by = {r["run"]: dict(r) for r in existing if r.get("run")}
     for f in fetched:
         cur = by.get(f["run"])
-        if cur is None or refresh:
+        if cur is None:
             by[f["run"]] = f
+            continue
+        if refresh:         # a lookup that found nothing must not wipe what is there
+            by[f["run"]] = {**cur, **{k: v for k, v in f.items() if v or k == "notes"}}
             continue
         for k, v in f.items():
             if v and not (cur.get(k) or "").strip():
