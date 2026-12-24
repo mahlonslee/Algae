@@ -1521,7 +1521,8 @@ def apply_filter(g: Graph, f, uemb, members: Dict[str, Tuple[np.ndarray, np.ndar
         from .euk_join import euk_join
         from .euk_markers import lineage_markers
         lin = lineage_markers({b: c.contigs for b, c in cands.items()}, busco_dirs, host_bp=ejp.host_min_bp,
-                              min_bp=ejp.piece_min_bp)
+                              min_bp=ejp.piece_min_bp, seed_bp=ejp.seed_min_bp,
+                              seed_min_universal=ejp.seed_min_universal)
         cands, euk_joins, attached = euk_join(ctx, cands, f.gc, lin, ejp, assemble=asm, tracer=tracer,
                                               tracer_kw=tracer_kw)
         if verbose:
