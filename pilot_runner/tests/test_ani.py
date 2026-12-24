@@ -140,6 +140,7 @@ def test_report_skani_check_adds_a_flag_and_changes_no_call(tmp, job, flag):
         assert b0[k] == b1[k], k
     extra = sorted(set(b1["needs_review"].split("; ")) - set(b0["needs_review"].split("; ")))
     assert extra == ([] if flag == "skani_agrees" else [flag])
+    before["rollup"].pop("generated")         # the time of the report, in seconds
     for k, v in before["rollup"].items():     # the same counts; the listed bins differ only in needs_review
         assert (len(v) == len(after["rollup"][k])) if isinstance(v, list) else v == after["rollup"][k], k
 
