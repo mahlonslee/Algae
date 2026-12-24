@@ -276,7 +276,9 @@ def seed_from_pilot(reg: Register, bins_tsv: str | os.PathLike, run_label: str,
                 continue
             if (r["job"], r["bin"]) in done:
                 continue
-            verdict = PIPELINE_MAP.get(call) or PIPELINE_MAP.get(r.get("novelty", ""))
+            verdict = PIPELINE_MAP.get(call)
+            if verdict is None and call != "rejected":     # a rejected bin's novelty is not a candidate
+                verdict = PIPELINE_MAP.get(r.get("novelty", ""))
             unmapped = verdict is None  # e.g. call "unplaced": no register mapping, so it is recorded as unresolved
             verdict = verdict or "unresolved"
             if r.get("ani_call") == "no_close_genome" and verdict == "known_species":

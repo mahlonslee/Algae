@@ -325,3 +325,11 @@ def test_migration_failure_keeps_original(reg, monkeypatch):
     reg.add(job="S", bin="b", source="manual", result="y")  # a retry works and keeps both backups
     assert [r["result"] for r in reg.entries()] == ["x", "y"]
     assert len(list(reg.root.glob("evidence.tsv.bak-*"))) == 2
+
+
+def test_rejected_bin_is_not_seeded_as_a_candidate(reg, tmp_path):
+    p = tmp_path / "b.tsv"
+    p.write_text("job\tbin\tkind\ttier\tnovelty\tcall\tani_call\n"
+                 "S1\tb1\tnuclear_bin\trejected\tnew_species_candidate\trejected\t\n", encoding="utf-8")
+    seed_from_pilot(reg, p, "run1")
+    assert reg.rebuild_verdicts()[0]["verdict"] == "unresolved"
