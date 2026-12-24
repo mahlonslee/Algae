@@ -65,7 +65,8 @@ jobs:
           fi
           cd mag-research-algae/python
           export PYTHONIOENCODING=utf-8
-          python -m pytest -q opus_onephase/test_euk_join.py opus_onephase/test_gc_exposure.py
+          python -m pytest -q opus_onephase/test_euk_join.py opus_onephase/test_gc_exposure.py \
+            opus_onephase/test_depth_split.py opus_onephase/test_euk_rescue.py opus_onephase/test_euk_seed_lineage.py
           python -m opus_onephase.test_overlaps
           python -m opus_onephase.test_bucket_solver
 
