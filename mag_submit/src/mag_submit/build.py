@@ -14,7 +14,7 @@ from pathlib import Path
 from . import derep as derep_mod
 from . import fasta as fa
 from .config import Config
-from .metadata import (HABITAT_DEFAULTS, deg, ena_metagenomes, is_missing, metagenome_for, ncbi_latlon,
+from .metadata import (HABITAT_DEFAULTS, deg, ena_date, ena_metagenomes, is_missing, metagenome_for, ncbi_latlon,
                        parse_latlon, split_geo, valid_date)
 from .naming import propose
 from .pilot import Pilot, bin_files, job_for, qc_tier
@@ -544,7 +544,7 @@ def _ena_sample_sheet(mags: list[Mag], cfg: Config) -> str:
             "completeness software": mt["completeness_software"],
             "completeness score": _q(r.get("completeness")), "contamination score": _q(r.get("contamination")),
             "isolation_source": me.get("isolation_source") or ENA_MISSING,
-            "collection date": me.get("collection_date") or ENA_MISSING,
+            "collection date": ena_date(me.get("collection_date", "")) or ENA_MISSING,
             "geographic location (country and/or sea)": country or ENA_MISSING,
             "geographic location (region and locality)": region,
             "geographic location (latitude)": deg(ll[0]) if ll else ENA_MISSING,

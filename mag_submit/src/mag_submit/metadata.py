@@ -131,6 +131,21 @@ def valid_date(v: str) -> bool:
     return True
 
 
+_MONTH_NO = {m: f"{i:02d}" for i, m in enumerate(_MONTHS.split("|"), 1)}
+
+
+def ena_date(v: str) -> str:
+    """ENA's checklist takes ISO dates only: '14-Jul-2021' -> '2021-07-14', 'Jul-2021/Aug-2021' ->
+    '2021-07/2021-08'. Anything else is returned as it is."""
+    def one(x: str) -> str:
+        m = re.match(rf"^(?:(\d{{1,2}})-)?({_MONTHS})-(\d{{4}})$", x)
+        if not m:
+            return x
+        d, mon, y = m.groups()
+        return f"{y}-{_MONTH_NO[mon]}" + (f"-{int(d):02d}" if d else "")
+    return "/".join(one(x) for x in (v or "").strip().split("/"))
+
+
 def parse_latlon(v: str) -> tuple[float, float] | None:
     """'44.7986 N 110.7207 W' (NCBI style) or '44.7986, -110.7207' -> (lat, lon) in signed degrees."""
     v = (v or "").strip()
