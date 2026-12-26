@@ -180,7 +180,10 @@ def run(args) -> dict:
     dtsv = work / "diamond.tsv"
     vals = {"query": str(query), "diamond_db": str(local["diamond_db"]), "out": str(dtsv),
             "threads": str(args.threads)}
-    call([args.diamond] + [a.format(**vals) for a in spec["diamond_args"]] + list(args.diamond_extra),
+    dargs = list(spec["diamond_args"])
+    if "{diamond}" in dargs:      # the PC starts DIAMOND through a wrapper (resman): only what follows it is DIAMOND's
+        dargs = dargs[dargs.index("{diamond}") + 1:]
+    call([args.diamond] + [a.format(**vals) for a in dargs] + list(args.diamond_extra),
          "DIAMOND")
     evidence = ["--diamond", str(dtsv)]
     extra = work / "extra"
