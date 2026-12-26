@@ -36,8 +36,24 @@ extern "system" {
     fn UnmapViewOfFile(addr: *const c_void) -> i32;
     fn CloseHandle(h: *mut c_void) -> i32;
     fn GetCurrentProcess() -> *mut c_void;
+    fn TerminateProcess(p: *mut c_void, code: u32) -> i32;
+    fn SetErrorMode(mode: u32) -> u32;
     fn K32GetProcessMemoryInfo(p: *mut c_void, out: *mut ProcessMemoryCounters, cb: u32) -> i32;
     fn GlobalMemoryStatusEx(out: *mut MemoryStatusEx) -> i32;
+}
+
+/// No crash or missing-disk dialogs for this process and the programs it starts.
+pub fn no_crash_dialogs() {
+    const FAIL_CRITICAL_ERRORS: u32 = 0x1;
+    const NO_GP_FAULT_ERROR_BOX: u32 = 0x2;
+    const NO_OPEN_FILE_ERROR_BOX: u32 = 0x8000;
+    unsafe { SetErrorMode(FAIL_CRITICAL_ERRORS | NO_GP_FAULT_ERROR_BOX | NO_OPEN_FILE_ERROR_BOX) };
+}
+
+/// End this process now, without Windows Error Reporting and without waiting for other threads.
+pub fn end_process(code: u32) -> ! {
+    unsafe { TerminateProcess(GetCurrentProcess(), code) };
+    std::process::exit(code as i32)
 }
 
 /// Zeroed private pages; null on failure.

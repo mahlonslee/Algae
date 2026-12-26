@@ -1044,7 +1044,7 @@ pub fn resolve_residual_string_bridges(
         } else {
             contigs[start_c].nodes.clone()
         };
-        let mut acc_ovls: Vec<u32> = if rc_first {
+        let mut acc_ovls: Vec<i32> = if rc_first {
             contigs[start_c].ovls.iter().rev().copied().collect()
         } else {
             contigs[start_c].ovls.clone()
@@ -1077,7 +1077,7 @@ pub fn resolve_residual_string_bridges(
             } else {
                 contigs[next_c].nodes.clone()
             };
-            let next_ovls: Vec<u32> = if rc_next {
+            let next_ovls: Vec<i32> = if rc_next {
                 contigs[next_c].ovls.iter().rev().copied().collect()
             } else {
                 contigs[next_c].ovls.clone()
@@ -1088,14 +1088,14 @@ pub fn resolve_residual_string_bridges(
                     let skip = (*ov).min(next_seq.len());
                     acc_seq.extend_from_slice(&next_seq[skip..]);
                     acc_nodes.extend_from_slice(&next_nodes);
-                    acc_ovls.push(*ov as u32);
+                    acc_ovls.push(*ov as i32);
                     acc_ovls.extend_from_slice(&next_ovls);
                 }
                 ResJoinSpec::Bridge { seq } => {
                     acc_seq.extend_from_slice(seq);
                     acc_seq.extend_from_slice(&next_seq);
                     acc_nodes.extend_from_slice(&next_nodes);
-                    acc_ovls.push(0);
+                    acc_ovls.push(-(seq.len() as i32));
                     acc_ovls.extend_from_slice(&next_ovls);
                 }
             }

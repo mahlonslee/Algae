@@ -172,7 +172,8 @@ pub struct PeContig {
     pub name: String,
     pub seq: Vec<u8>,
     pub nodes: Vec<(u32, bool)>,
-    pub ovls: Vec<u32>,
+    /// `ovls[i]`: bases shared by `nodes[i]` and `nodes[i + 1]` as placed in `seq`; negative = fill bases between them.
+    pub ovls: Vec<i32>,
     pub cov: f64,
     pub is_circ: bool,
     pub meta_idx: usize,
@@ -1106,7 +1107,7 @@ where
         } else {
             contigs[start_c].nodes.clone()
         };
-        let mut acc_ovls: Vec<u32> = if rc_first {
+        let mut acc_ovls: Vec<i32> = if rc_first {
             contigs[start_c].ovls.iter().rev().copied().collect()
         } else {
             contigs[start_c].ovls.clone()
@@ -1138,7 +1139,7 @@ where
                             let skip = km1.min(ms.len());
                             acc_seq.extend_from_slice(&ms[skip..]);
                             acc_nodes.push((mu, mr));
-                            acc_ovls.push(km1 as u32);
+                            acc_ovls.push(km1 as i32);
                         }
                         if km1 > 0 && acc_seq.len() > 2 * km1 && acc_seq[..km1] == acc_seq[acc_seq.len() - km1..] {
                             acc_seq.truncate(acc_seq.len() - km1);
@@ -1167,7 +1168,7 @@ where
             } else {
                 contigs[next_c].nodes.clone()
             };
-            let next_ovls: Vec<u32> = if rc_next {
+            let next_ovls: Vec<i32> = if rc_next {
                 contigs[next_c].ovls.iter().rev().copied().collect()
             } else {
                 contigs[next_c].ovls.clone()
@@ -1180,19 +1181,19 @@ where
                         let skip = km1.min(ms.len());
                         acc_seq.extend_from_slice(&ms[skip..]);
                         acc_nodes.push((mu, mr));
-                        acc_ovls.push(km1 as u32);
+                        acc_ovls.push(km1 as i32);
                     }
                     let skip = km1.min(next_seq.len());
                     acc_seq.extend_from_slice(&next_seq[skip..]);
                     acc_nodes.extend_from_slice(&next_nodes);
-                    acc_ovls.push(km1 as u32);
+                    acc_ovls.push(km1 as i32);
                     acc_ovls.extend_from_slice(&next_ovls);
                 }
                 JoinSpec::Overlap { ov } => {
                     let skip = (*ov).min(next_seq.len());
                     acc_seq.extend_from_slice(&next_seq[skip..]);
                     acc_nodes.extend_from_slice(&next_nodes);
-                    acc_ovls.push(*ov as u32);
+                    acc_ovls.push(*ov as i32);
                     acc_ovls.extend_from_slice(&next_ovls);
                 }
                 JoinSpec::ReadFill { left_keep, fill, right_from } => {
@@ -1204,7 +1205,7 @@ where
                     let rf = (*right_from).min(next_seq.len());
                     acc_seq.extend_from_slice(&next_seq[rf..]);
                     acc_nodes.extend_from_slice(&next_nodes);
-                    acc_ovls.push(0);
+                    acc_ovls.push((trim_tail + rf) as i32 - fill.len() as i32);
                     acc_ovls.extend_from_slice(&next_ovls);
                 }
             }
@@ -1485,6 +1486,14 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(out.iter().any(|c| c.seq == full[0..1600]));
         assert!(out.iter().any(|c| c.seq == full[1600..2500]));
+        // Node offsets rebuilt from `ovls` must match where each unitig really sits in the joined contig.
+        for c in &out {
+            let (u0, u1) = (c.nodes[0], c.nodes[1]);
+            let next_at = g.unitig_seq[u0.0 as usize].len() as i32 - c.ovls[0];
+            let s1 = g.oseq(u1.0 as usize, u1.1);
+            assert_eq!(c.ovls.len(), 1);
+            assert_eq!(&c.seq[next_at as usize..next_at as usize + s1.len()], &s1[..], "ovls {:?}", c.ovls);
+        }
         assert!(out.iter().all(|c| !c.seq.contains(&4)), "ZERO N bases allowed!");
     }
 

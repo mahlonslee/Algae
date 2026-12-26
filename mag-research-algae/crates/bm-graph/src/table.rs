@@ -16,7 +16,7 @@ pub const FORCED: u16 = 1 << 15;
 pub const JUNC: u16 = 1 << 14;
 pub const FLAGS: u16 = FORCED | JUNC;
 pub const COUNT_MASK: u16 = 0x3FFF;
-const COUNT_SAT: u16 = 0x3F00;
+pub(crate) const COUNT_SAT: u16 = 0x3F00;
 
 /// 10-bit exact+log2 quantized k-mer count for Wide(4) (`18 <= free < 24`, i.e. k=119 in [u64; 4]):
 ///   - `0`         : empty slot sentinel
@@ -1727,7 +1727,7 @@ fn push_superkmer_weighted(dst: &mut Vec<u8>, seq: &[u8], lb: u8, rb: u8, w: u16
 
 /// Partition one retired unitig `s` with per-32bp-block base-coverage `cov_blk` and average retired
 /// read length `avg_rlen` into weighted (tag=3) super-k-mers routed by canonical minimizer.
-fn emit_weighted_superkmers(
+pub(crate) fn emit_weighted_superkmers(
     s: &[u8],
     cov_blk: &[u16],
     k: usize,
@@ -1902,7 +1902,7 @@ impl<const N: usize> LocalMap<N> {
         }
     }
     #[inline(always)]
-    fn add_w(&mut self, k: &Km<N>, h: u64, w: u16, adj_bits: u8) {
+    pub(crate) fn add_w(&mut self, k: &Km<N>, h: u64, w: u16, adj_bits: u8) {
         if (self.len + 1) * 10 > (self.mask + 1) * 7 {
             self.grow();
         }
@@ -2527,6 +2527,8 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
         let by_buck_m: Vec<Mutex<Vec<Vec<u8>>>> = by_buck.into_iter().map(Mutex::new).collect();
         let bl_bits: usize = (auto_est.saturating_mul(16) / SK_BUCKS).next_power_of_two().clamp(1 << 17, L2_BLOOM_BITS);
         let bl_mask: usize = bl_bits - 1;
+        // CUDA counter backend (see cuda_seam.rs): counts the whole bucket batch on the device before the loop.
+        let dev_sub = if crate::cuda_seam::enabled() { Some(crate::cuda_seam::count_stage::<N>(&by_buck_m, k, min_c, has_junc)) } else { None };
         let nd: usize = par_fold(
             sk_per_batch,
             1,
@@ -2550,13 +2552,38 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     if chunks.is_empty() {
                         continue;
                     }
+                    // Counter seam (see seam.rs): the bucket's records are the counter's whole input.
+                    if crate::seam::dumping() {
+                        crate::seam::dump_bucket::<N>(k, &c, min_c, has_junc, b_lo + bi, &chunks);
+                    }
+                    let seam_ref = if crate::seam::check() {
+                        Some(crate::seam::ref_count_bucket::<N>(&chunks, k, &c, min_c, has_junc))
+                    } else {
+                        None
+                    };
+                    // Stand-in backend: its tuples (when it returns any) are committed in place of the production ones.
+                    let seam_sub = if let Some(ds) = &dev_sub {
+                        let got = ds[bi].lock().unwrap().take();
+                        if let Some(t) = &got {
+                            if crate::cuda_seam::audit(b_lo + bi) {
+                                crate::cuda_seam::audit_bucket::<N>(k, b_lo + bi, t, &crate::seam::ref_count_bucket::<N>(&chunks, k, &c, min_c, has_junc));
+                            }
+                        }
+                        got
+                    } else if crate::seam::substitute() {
+                        crate::seam::backend_count_bucket::<N>(&chunks, k, &c, min_c, has_junc, b_lo + bi)
+                    } else {
+                        None
+                    };
                     let tot_bytes: usize = chunks.iter().map(|ch| ch.len()).sum();
                     lmap.clear(max_keep_lmap);
                     #[cfg(test)]
                     let l2_two_pass_min: usize = 64;
                     #[cfg(not(test))]
                     let l2_two_pass_min: usize = if bloom_prefilter || max_ram_gb > 0.0 { 4096 } else { 65536 };
-                    if min_c >= 2 && tot_bytes >= l2_two_pass_min {
+                    if dev_sub.is_some() && seam_sub.is_some() && seam_ref.is_none() {
+                        // The device already counted this bucket; its tuples are committed below.
+                    } else if min_c >= 2 && tot_bytes >= l2_two_pass_min {
                         // Exact 2-subpass L1/L2-cache-resident singleton pre-filter with seen2 skip + 8-way prefetch:
                         // Sub-pass 1 records >=2x candidates + forced/junc into BOTH seen2 and LocalMap;
                         // Sub-pass 2 skips 1x-only singletons via seen2 and computes 100% exact counts and obs_adj.
@@ -2888,16 +2915,62 @@ pub fn build_table_ex_ram_flat_ret<const N: usize>(
                     }
                     *cand_acc += lmap.len;
 
-                    for (i, key) in lmap.keys.iter().enumerate() {
-                        if key.is_empty() {
-                            continue;
-                        }
-                        let v = unsafe { *lmap.cnt.get_unchecked(i) };
-                        let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
-                        if keep {
-                            let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                    // Counter seam output: one fully reduced tuple (key, value, edge bits) per kept k-mer of the bucket.
+                    if let Some(sub) = &seam_sub {
+                        for (key, out_v, ob) in sub {
                             let (s, h) = mode.shard_hash(key);
-                            unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                            unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, *out_v, *ob));
+                        }
+                        if let Some(want) = &seam_ref {
+                            let mut tuples: Vec<(Km<N>, u16, u8)> = Vec::new();
+                            for (i, key) in lmap.keys.iter().enumerate() {
+                                if key.is_empty() {
+                                    continue;
+                                }
+                                let v = unsafe { *lmap.cnt.get_unchecked(i) };
+                                let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
+                                if keep {
+                                    let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                                    tuples.push((*key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                                }
+                            }
+                            crate::seam::compare_bucket::<N>(k, b_lo + bi, &mut tuples, want);
+                        }
+                    } else if seam_ref.is_some() || crate::seam::sorted_commit() {
+                        let mut tuples: Vec<(Km<N>, u16, u8)> = Vec::new();
+                        for (i, key) in lmap.keys.iter().enumerate() {
+                            if key.is_empty() {
+                                continue;
+                            }
+                            let v = unsafe { *lmap.cnt.get_unchecked(i) };
+                            let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
+                            if keep {
+                                let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                                tuples.push((*key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                            }
+                        }
+                        if crate::seam::sorted_commit() {
+                            tuples.sort_unstable_by(|x, y| x.0.cmp(&y.0));
+                        }
+                        for (key, out_v, ob) in &tuples {
+                            let (s, h) = mode.shard_hash(key);
+                            unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, *out_v, *ob));
+                        }
+                        if let Some(want) = &seam_ref {
+                            crate::seam::compare_bucket::<N>(k, b_lo + bi, &mut tuples, want);
+                        }
+                    } else {
+                        for (i, key) in lmap.keys.iter().enumerate() {
+                            if key.is_empty() {
+                                continue;
+                            }
+                            let v = unsafe { *lmap.cnt.get_unchecked(i) };
+                            let keep = (v & COUNT_MASK) >= min_c || (v & FORCED) != 0 || (has_junc && (v & JUNC) != 0);
+                            if keep {
+                                let out_v = if has_junc { v } else { (v & COUNT_MASK).max(1) };
+                                let (s, h) = mode.shard_hash(key);
+                                unsafe { shard_bufs.get_unchecked_mut(s) }.push((h, *key, out_v, unsafe { *lmap.obs.get_unchecked(i) }));
+                            }
                         }
                     }
                     for s in 0..nshards {

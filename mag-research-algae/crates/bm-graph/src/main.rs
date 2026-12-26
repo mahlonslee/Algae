@@ -26,6 +26,8 @@ mod peel;
 mod polish;
 mod readpath_gc;
 mod retire;
+mod cuda_seam;
+mod seam;
 mod softflow;
 mod table;
 use crate::table::collect_threaded_alive;
@@ -134,9 +136,9 @@ fn containment_dedup(
     rec_tags: &[Option<String>],
     cov_rows: Vec<String>,
     path_rows_map: &HashMap<String, String>,
-    gfa_paths: Vec<(String, Vec<(u32, bool)>, Vec<u32>)>,
+    gfa_paths: Vec<(String, Vec<(u32, bool)>, Vec<i32>)>,
     trim_left: Vec<usize>,
-) -> (Vec<(String, Vec<u8>)>, Vec<String>, Vec<String>, Vec<(String, Vec<(u32, bool)>, Vec<u32>)>, Vec<usize>, usize, usize) {
+) -> (Vec<(String, Vec<u8>)>, Vec<String>, Vec<String>, Vec<(String, Vec<(u32, bool)>, Vec<i32>)>, Vec<usize>, usize, usize) {
     let n = recs.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| recs[b].1.len().cmp(&recs[a].1.len()).then(recs[a].0.cmp(&recs[b].0)));
@@ -743,7 +745,8 @@ fn finalize_graph(
         path_det: Option<String>,
         uids: Vec<u32>,
         orient_nodes: Vec<(u32, bool)>,
-        ovls: Vec<u32>,
+        /// `ovls[i]`: bases shared by nodes i and i+1 as placed in `seq`; negative = fill bases between them
+        ovls: Vec<i32>,
         is_circ: bool,
         is_node: bool,
         bin_tag: Option<String>,
@@ -756,6 +759,8 @@ fn finalize_graph(
         let sg = &segs[pi];
         let sr = &seg_ranges[pi];
         let mut pieces: Vec<(Vec<u8>, usize, usize)> = Vec::new();
+        // p.ovl[i] joins node i to node i-1; a filled gap gets the overlap its fill really left
+        let mut ovl_in: Vec<i32> = p.ovl.iter().map(|&o| if o == paths::GAP { 0 } else { o as i32 }).collect();
         let mut cur = sg[0].clone();
         let (mut r_st, mut r_en) = sr[0];
         for i in 0..sg.len() - 1 {
@@ -767,6 +772,7 @@ fn finalize_graph(
                     cur.truncate(cur.len().saturating_sub(drop_l));
                     cur.extend_from_slice(f);
                     cur.extend_from_slice(&next[*rf..]);
+                    ovl_in[ns_i] = (drop_l + *rf) as i32 - f.len() as i32;
                     r_en = ne_i;
                 }
                 None => {
@@ -808,7 +814,7 @@ fn finalize_graph(
             }
             let uids: Vec<u32> = p.nodes[st_i..en_i].iter().map(|&(n, _)| n).collect();
             let orient_nodes: Vec<(u32, bool)> = p.nodes[st_i..en_i].to_vec();
-            let ovls: Vec<u32> = if en_i > st_i + 1 { p.ovl[st_i..en_i - 1].to_vec() } else { Vec::new() };
+            let ovls = paths::piece_overlaps(&ovl_in, st_i, en_i);
             raw_pieces.push(RawPiece {
                 seq: s,
                 depth_str: depth_str.clone(),
@@ -849,7 +855,7 @@ fn finalize_graph(
         }
         let depth: Vec<String> = c.depth_per_sample.iter().map(|&d| format!("{:.3}", d)).collect();
         let uids: Vec<u32> = c.nodes.iter().map(|&(u, _)| u).collect();
-        let ovls: Vec<u32> = c.ovls;
+        let ovls: Vec<i32> = c.ovls.iter().map(|&o| if o == paths::GAP { -10 } else { o as i32 }).collect();
         let det: Vec<String> = c
             .nodes
             .iter()
@@ -1089,7 +1095,7 @@ fn finalize_graph(
     let mut recs: Vec<(String, Vec<u8>)> = Vec::new();
     let mut rec_tags: Vec<Option<String>> = Vec::new();
     let mut rec_uids: Vec<Vec<u32>> = Vec::new();
-    let mut gfa_paths: Vec<(String, Vec<(u32, bool)>, Vec<u32>)> = Vec::new();
+    let mut gfa_paths: Vec<(String, Vec<(u32, bool)>, Vec<i32>)> = Vec::new();
     let mut cov_rows: Vec<String> = Vec::new();
     let mut path_rows_map: HashMap<String, String> = HashMap::new();
     let mut idx = 0usize;
@@ -1254,7 +1260,24 @@ fn finalize_graph(
     );
 }
 
+/// End the process at once when any thread panics. The release build aborts on a panic, and on Windows an abort is
+/// handed to Windows Error Reporting, which can keep the process alive with nobody there to answer it: a refused
+/// read file then looked like an endless assembly. The usual panic message is still printed first.
+fn end_on_panic() {
+    #[cfg(windows)]
+    win::no_crash_dialogs(); // a failed allocation aborts without passing the panic hook
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        #[cfg(windows)]
+        win::end_process(101);
+        #[cfg(not(windows))]
+        std::process::exit(101);
+    }));
+}
+
 fn main() {
+    end_on_panic();
     // Release macOS libmalloc large-allocation cache immediately to OS (saves 8-15 GB peak footprint!).
     #[cfg(not(windows))]
     if std::env::var_os("MallocLargeCache").is_none() {
@@ -1577,4 +1600,6 @@ fn main() {
         };
         eprintln!("[bm-graph] k={} done at {:.1}s", k, t0.elapsed().as_secs_f64());
     }
+    seam::report();
+    cuda_seam::report();
 }
