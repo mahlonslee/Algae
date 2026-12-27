@@ -42,6 +42,11 @@ RFAM = {
     "23S_bacteria": ("RF02541", 2700, 3100, 70, 0.20),
     "23S_archaea": ("RF02540", 2700, 3200, 20, 0.20),
 }
+# Rfam "full" regions that hold something other than rRNA. QGOO02012141.1: bases 1780 to 2752 are the
+# reverse strand of an ADP/ATP carrier protein gene (324 codons without a stop), with rRNA only around
+# it. The same gene, 67% identical, was reported as an 857 bp piece of 28S in all seven Cyanidioschyzon
+# pilot bins, at 24.3% of the seed against the 25% that counts.
+EXCLUDE = ("QGOO02012141.1_1-3546",)
 PR2_CLASSES = ("18S_nuclear", "16S_plastid", "16S_mito", "16S_bacteria")
 K = 12
 SKETCH = 300
@@ -77,6 +82,8 @@ def jaccard(a, b):
 def pick(path, lo, hi, n_max, cut, rng):
     cands = []
     for name, s in read_fasta(path):
+        if name.replace("/", "_") in EXCLUDE:
+            continue
         s = s.upper().replace("U", "T")
         if not lo <= len(s) <= hi or re.search(r"[^ACGT]", s) and len(re.findall(r"[^ACGT]", s)) > 0.002 * len(s):
             continue

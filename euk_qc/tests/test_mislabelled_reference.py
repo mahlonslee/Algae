@@ -52,3 +52,20 @@ def test_other_dinoflagellate_sets_still_vote(tmp_path):
     r = s.run(tmp_path)
     assert r["alga_call"] == "algal_lineage_no_plastid"
     assert r["lineage"] == "d__Eukaryota;c__Dinophyceae"
+
+
+def test_micromonas_bin_is_not_chimeric(tmp_path):
+    """EP00982 "Pelagococcus subviridis" (a pelagophyte) holds Micromonas pusilla proteins."""
+    s = Scenario()
+    for i in range(14):
+        s.contig(f"green_{i}", 50_000, 10.0, taxon="micromonas", markers=4, pident=99.0)
+    for i in range(6):
+        s.contig(f"pelago_{i}", 50_000, 10.0, taxon="EP00982_Pelagococcus_subviridis_P000001",
+                 markers=4, pident=99.0)
+    r = s.run(tmp_path / "now")
+    assert r["chimera"]["status"] == "pass"
+    assert r["lineage"] == "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae"
+    cfg = tmp_path / "all_hits.json"
+    cfg.write_text(json.dumps({"ignore_eukprot_sets": ["EP00970"]}))
+    before = s.run(tmp_path / "before", "--config", str(cfg))
+    assert before["chimera"]["status"] != "pass"

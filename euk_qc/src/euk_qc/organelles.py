@@ -14,6 +14,9 @@ contigs that stay inside a nuclear bin; this step handles the rest:
    A circular or deep contig whose genes vote eukaryote but name no organelle
    is `organelle_untyped`: almost certainly an organelle, type unknown (no
    organelle protein list, no Tiara); the plastid markers placed later can type it.
+   Plastid or mitochondrion typed only by the fallback rules (bacteria-like votes, or
+   Tiara with no type) adds up per file to no more than MAX_FALLBACK_ORGANELLE_BP;
+   above that the file is a bacterial chromosome and those contigs are prokaryote.
 2. Each file whose organelle contigs make up most of its length is paired with a
    nuclear bin. First by lineage: the eukaryote-only consensus of the organelle
    genes' votes is compared with each bin's euk_qc lineage (domain to class);
@@ -60,6 +63,15 @@ PAIR_MIN_RANK = "phylum"        # lineage agreement needed to pair by lineage
 PAIR_MAX_RANK = "class"         # euk_qc bin lineages stop at class
 MAX_LINEAR_UNTYPED_BP = 1_000_000   # larger linear files are not called organelles without a type
 GRADED_TIERS = ("HQ", "MQ")         # a tie among candidates is broken only by a single bin of these tiers
+# Typing by cyanobacteria- or alphaproteobacteria-like votes (or by Tiara with no type) on a
+# circular or deep contig is a fallback with no organelle-specific evidence, and a closed
+# bacterial chromosome passes it too. Above these sizes the sequence is a bacterium, not an
+# organelle: the largest plastid genome known is about 1.35 Mb (Haematococcus lacustris,
+# Bauman et al. 2018, Genome Biol Evol 10:2140), algal mitochondria are far smaller, and the
+# smallest free-living cyanobacteria (Prochlorococcus, about 1.65 Mb) and
+# alphaproteobacteria (Pelagibacter, about 1.3 Mb) are larger.
+MAX_FALLBACK_ORGANELLE_BP = {"plastid": 1_500_000, "mitochondrion": 1_000_000}
+FALLBACK_REASONS = ("-like votes", "Tiara organelle (type unknown)")
 
 
 def _graded(bins: list) -> list:
@@ -146,6 +158,7 @@ def classify_file(name, contigs, *, tiara, votes, depths, host_screen, circular_
                 k.category = "organelle_untyped"
         calls.append(k)
     f = OrganelleFile(name, calls)
+    _drop_oversized_fallback(f)
     by_cat: dict[str, int] = {}
     for k in calls:
         by_cat[k.category] = by_cat.get(k.category, 0) + k.contig.length
@@ -171,6 +184,27 @@ def classify_file(name, contigs, *, tiara, votes, depths, host_screen, circular_
     f.depth = weighted_median((k.depth, k.contig.length) for k in org) if org else None
     f.lineage, f.lineage_loci = organelle_lineage(org, params)
     return f
+
+
+def _is_fallback(k) -> bool:
+    return k.category in MAX_FALLBACK_ORGANELLE_BP and any(r in k.reason for r in FALLBACK_REASONS)
+
+
+def _drop_oversized_fallback(f: OrganelleFile) -> None:
+    """A file whose plastid or mitochondrion typed only by the fallback rules adds up to more
+    than any such organelle is a bacterium (a closed cyanobacterial or alphaproteobacterial
+    chromosome, or pieces of one): those contigs become prokaryote."""
+    for kind, cap in MAX_FALLBACK_ORGANELLE_BP.items():
+        fb = [k for k in f.calls if k.category == kind and _is_fallback(k)]
+        bp = sum(k.contig.length for k in fb)
+        if bp <= cap:
+            continue
+        for k in fb:
+            prok = "-like votes" in k.reason
+            k.category = "prokaryote" if prok else "unknown"
+            k.reason += f"; {bp:,} bp typed {kind} without organelle evidence is too large to be one"
+        f.flags.append(f"{bp:,} bp typed {kind} only by bacteria-like votes or Tiara: larger than any "
+                       f"{kind} ({cap:,} bp), so not an organelle")
 
 
 def organelle_lineage(calls, params: Params) -> tuple[Lineage, int]:

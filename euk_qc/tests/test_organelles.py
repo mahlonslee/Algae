@@ -377,3 +377,41 @@ def test_solver_circ_suffix_marks_a_circle(tmp_path):
     assert parse_header("ns1bin0127_c0_len38989_circ extra=1")[1] is True
     assert parse_header("ns1bin0127_c0_len38989")[1] is False
     assert parse_header("ns1bin0127_c0_len38989_circle")[1] is False
+
+
+def test_closed_cyanobacterial_chromosome_is_not_a_plastid(tmp_path):
+    # a 2.5 Mb circle whose genes vote cyanobacteria (a free-living Synechococcus-like genome)
+    # passed the "cyanobacteria-like votes on a circle" fallback and was paired with the lone
+    # alga as its plastid; no plastid is that large
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("ns1circ0001", "cy1", 2_500_000, 300.0, taxa=["synecho"], loci=40, circular=True))
+    r = s.run(tmp_path, "--circular-glob", "ns1circ*")
+    f = r["files"]["ns1circ0001"]
+    assert f["category"] == "prokaryote" and f["paired_bin"] == ""
+    assert "not an organelle" in f["flags"]
+    assert r["paired"]["bin.1"]["paired_plastid_bp"] == "0"
+    assert not (r["out"] / "bin.1.paired_plastid.fa").exists()
+
+
+def test_alphaproteobacterial_chromosome_in_pieces_is_not_a_mitochondrion(tmp_path):
+    # three deep linear pieces of a 1.2 Mb alphaproteobacterium in one small bin: each piece is
+    # small, but together they are larger than any algal mitochondrion
+    s = Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+    for i in range(3):
+        s.seq("bin.9", f"a{i}", 400_000, 250.0, taxa=["rickettsia"], loci=10)
+    r = s.run(tmp_path)
+    f = r["files"]["bin.9"]
+    assert f["category"] == "prokaryote" and f["paired_bin"] == ""
+    assert r["paired"]["bin.1"]["paired_mitochondrion_bp"] == "0"
+
+
+def test_fallback_plastid_of_plastid_size_is_still_typed(tmp_path):
+    # the size cap leaves a real cyanobacteria-like plastid circle alone (as in
+    # test_cyanobacteria_like_circle_without_lineage_pairs_only_with_lone_alga), and typing by
+    # organelle-encoded proteins is never capped
+    s = (Sample().nuclear("bin.1", CHLAMY_BIN, 30.0)
+         .seq("ns1circ0001", "cp1", 1_400_000, 600.0, taxa=["synecho"], circular=True)
+         .seq("ns1circ0002", "cp2", 1_600_000, 600.0, taxa=["chlamy_cp"], circular=True))
+    f = s.run(tmp_path, "--circular-glob", "ns1circ*")["files"]
+    assert f["ns1circ0001"]["category"] == "plastid"
+    assert f["ns1circ0002"]["category"] == "plastid"

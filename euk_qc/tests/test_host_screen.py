@@ -132,3 +132,15 @@ def test_host_screen_round_trip_agrees_with_host_filter(tmp_root):
     got = read_host_screen(p)
     for r in rows:
         assert (got[r.contig].containment >= screen.DEFAULT_MIN_CONTAINMENT) == (r.call == "host")
+
+
+def test_a_second_screen_with_a_weaker_match_does_not_hide_the_host(tmp_root):
+    # two screen files, one per host genome: the last one read used to replace the first
+    s = clean_alga(completeness=80)
+    s.contig("coral_nc", 150_000, 8.0, tiara=("eukarya", "n/a"))
+    coral = screen_file(tmp_root / "a", [("coral_nc", 1500, 1300, "acropora")])
+    # 2 of 2 k-mers is 100% containment but too few to call: it must not outrank the real match
+    human = screen_file(tmp_root / "b", [("coral_nc", 2, 2, "human")])
+    for i, order in enumerate(((coral, human), (human, coral))):
+        r = s.run(tmp_root / str(i), "--host-screen", *map(str, order))
+        assert r["_contigs"]["coral_nc"] == "host" and r["removed_host_kmer_bp"] == 150_000

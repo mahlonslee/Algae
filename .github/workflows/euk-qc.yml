@@ -29,19 +29,35 @@ jobs:
           python-version: ${{ matrix.python }}
       # host_filter too, so the host-screen round-trip test runs instead of skipping
       - run: pip install -e "euk_qc[test,rescore]" -e host_filter
-      # official DIAMOND build, for the build-db end-to-end test (makedb with taxonomy, blastx, euk_qc)
-      - name: DIAMOND (Linux)
-        if: runner.os == 'Linux'
+      # official DIAMOND build, for the build-db end-to-end test (makedb with taxonomy, blastx, euk_qc).
+      # The cache holds the program only, never data; a new version needs its number changed in the key too
+      - name: DIAMOND from the cache
+        id: diamond
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/diamond
+          key: diamond-2.2.9-${{ runner.os }}
+      - name: DIAMOND download (Linux)
+        if: runner.os == 'Linux' && steps.diamond.outputs.cache-hit != 'true'
         run: |
-          curl -sSL -o d.tgz https://github.com/bbuchfink/diamond/releases/download/v2.2.9/diamond-linux64.tar.gz
+          curl -fsSL -o d.tgz https://github.com/bbuchfink/diamond/releases/download/v2.2.9/diamond-linux64.tar.gz
           mkdir -p "$RUNNER_TEMP/diamond" && tar xzf d.tgz -C "$RUNNER_TEMP/diamond"
-          echo "DIAMOND=$RUNNER_TEMP/diamond/diamond" >> "$GITHUB_ENV"
-      - name: DIAMOND (Windows)
-        if: runner.os == 'Windows'
+      - name: DIAMOND download (Windows)
+        if: runner.os == 'Windows' && steps.diamond.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/bbuchfink/diamond/releases/download/v2.2.9/diamond-windows.zip -OutFile d.zip
           Expand-Archive d.zip -DestinationPath "$env:RUNNER_TEMP\diamond"
+      - name: DIAMOND path (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          "$RUNNER_TEMP/diamond/diamond" version
+          echo "DIAMOND=$RUNNER_TEMP/diamond/diamond" >> "$GITHUB_ENV"
+      - name: DIAMOND path (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\diamond\diamond.exe" version
           "DIAMOND=$env:RUNNER_TEMP\diamond\diamond.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: python -m pytest -q
         working-directory: euk_qc

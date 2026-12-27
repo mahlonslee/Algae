@@ -23,5 +23,5 @@ python pilot_runner/dryrun/dryrun.py "C:\LLM Projects\Algae_ID dryrun" --bio-bin
 ```
 
 `--bio-bin` is the folder holding the sra-tools, DIAMOND, BLAST+ and FastTree programs (MAFFT
-can be on PATH instead). It takes about five minutes. The GitHub Actions workflow
-`pilot-dryrun.yml` runs it on Windows with the official Windows builds of every tool.
+can be on PATH instead). It takes about five minutes. Run it on the PC, not on GitHub: it
+downloads real sequencing reads.

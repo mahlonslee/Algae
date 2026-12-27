@@ -95,6 +95,38 @@ def test_outputs_and_reader_take_only_counted_rows(tmp_path):
     assert gff == {"c1": {"18S"}, "c7": {"23S"}}
 
 
+# An ADP/ATP carrier protein gene (reverse strand). It sat inside the 28S seed RF02543
+# QGOO02012141.1, so carrier genes were reported as 28S.
+CARRIER_GENE = (
+    "ATGTGTACTTCTTGATCTCATCGTACAAGACAAGCACAAAGGCGCCACCCATGCCTCTGAGAACGTTGGACCATGCGCCCTTGAAAAAAGCCTTGCTCCC"
+    "TTCATCTCGCGCGATCTTCCGCCAGCAGTCAAGCATGCCTGTGTACATGATATTAGTTCCTTTGAGTCCAGACTGCATCATCATACGATGGCGAACCGTG"
+    "TCAAAAGGATAGGAAGTCAGGCCAGCGACAGCAGTGACAGACTGTGCAATCATCCAGCTGATGAAGATGTGAGTATTCTTGGGATCTGGGAGCATTCCCT"
+    "TTGCAGTGTCATAGATACCAAAGTAGGCAGCTCGGTAGATGATAATGCCCTGTACTGACACATTAAAGCCTTGGTACAGGCCCTTAATCCCATCAGATTT"
+    "GTAGATCTTAACCAGGCAGTCACCAAGGCCTTTGAATTCCCTTTCAGCTCCAGCTTTGCCCACATCAGCTGCTAGACGGGTACCAGCAAAATCAAGAGGG"
+    "TACACAAAGCACAAGGATGTAGCCCCAGCGGCACCACCTGATGCCAGGTTCCCTACAAAGTAGCACCAGAACTGGGTCCTCTTGTCCACACCACCCAGAA"
+    "AGATCTGCTTGTATTTATCTTTGAAGGCAAAGTTGAGAGCCTGGGTGGGGAAGTATCTGATGACATTGGCCAGGTTCCCACACCAGAAGGACAGGACTCC"
+    "CTGTTCCTTGGGGATATGAACCACACAGTCTATGATGCCCTTGTATTGCTTATCTGTTGTGATTTGCTTGCTGGCATGCTGCACCTGCAGAAGCAGCTTG"
+    "ACCCTCTCGATGGGTGCTACCGCCATCTTGGAGATGGCTGCGGCCACTCCACCGGCCAAGAAGTCCTTGGCGAAGGACACAGCAGCATCTGTCATGTTGA"
+    "AAGCAAAGAAAGAAGAGGGAGGCGACTGCAGGACAGGACTTGGTTGGCAACCTGCTTTGACTCCCAGGCTCAA")
+
+
+def test_no_seed_holds_the_carrier_gene():
+    k = 24
+    words = {CARRIER_GENE[i:i + k] for i in range(len(CARRIER_GENE) - k + 1)}
+    for name, seq in rr.iter_fasta([rr.SEED_FILE]):
+        assert not any(seq[i:i + k] in words for i in range(len(seq) - k + 1)), name
+
+
+@needs_blast
+def test_a_carrier_protein_gene_is_not_a_28s(tmp_path):
+    # with the old seed this contig held a counted 28S (27% of the seed), enough for HQ
+    rng = random.Random(5)
+    flank = lambda: "".join(rng.choices("ACGT", k=1500))
+    fa = tmp_path / "bin.fa"
+    fa.write_text(f">c1\n{flank()}{CARRIER_GENE}{flank()}\n")
+    assert rr.scan([fa], tmp_path / "out") == []
+
+
 def test_seed_panel_has_every_class():
     with gzip.open(rr.SEED_FILE, "rt") as fh:
         classes = {line[1:].split("__")[0] for line in fh if line.startswith(">")}
@@ -121,6 +153,15 @@ def test_hq_from_scan_rrna_table(tmp_root):
                              {"contig": "alg_1", "type": "28S", "counted": False}])
     r = clean_alga(completeness=95).run(tmp_root, "--rrna", str(p))
     assert r["tier"] == "HQ" and r["nuclear_rrna"] == ["18S"]
+
+
+def test_types_from_two_rrna_files_add_up(tmp_root):
+    # the second file used to replace the first one's types for a contig named in both
+    a, b = tmp_root / "a.tsv", tmp_root / "b.tsv"
+    a.write_text("alg_0\t18S\n")
+    b.write_text("alg_0\t5.8S\n")
+    r = clean_alga(completeness=95).run(tmp_root / "r", "--rrna", str(a), str(b))
+    assert r["nuclear_rrna"] == ["18S", "5.8S"] and r["tier"] == "HQ"
 
 
 def test_58s_alone_is_not_enough_for_hq(tmp_root):
@@ -219,6 +260,20 @@ def test_link_rrna_ties_the_array_to_its_bin(tmp_path):
     assert list(links) == ["binA"] and links["binA"][0]["rrna_types"] == "18S,5.8S,28S"
     fa = (tmp_path / "out" / lk.LINKED_18S).read_text().splitlines()
     assert fa[0] == ">binA|rdna1|u50" and len(fa[1]) == 6500 and len(fa) == 2   # only the linked 18S
+
+
+def test_component_does_not_depend_on_neighbour_order():
+    # R1-a-b-c is three hops, R1-x-R2-c one hop from R2, so d and e are within three hops of an
+    # rRNA unitig whichever way the walk goes first. Lists fix the order a set would give at random
+    edges = [("R1", "a"), ("a", "b"), ("b", "c"), ("R1", "x"), ("x", "R2"), ("R2", "c"), ("c", "d"), ("d", "e")]
+    for flip in (False, True):
+        adj = {}
+        for a, b in edges:
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+        if flip:
+            adj = {u: vs[::-1] for u, vs in adj.items()}
+        assert lk.components({"R1", "R2"}, adj, {}, 3) == [{"R1", "R2", "a", "b", "c", "d", "e", "x"}]
 
 
 def test_link_rrna_read_pairs_can_outvote_a_stray_edge(tmp_path):

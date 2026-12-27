@@ -273,7 +273,26 @@ def read_busco_table(path: str | Path) -> MarkerTable:
             start = _int(row[3]) if len(row) > 3 else 0
             end = _int(row[4]) if len(row) > 4 else 0
             table.hits.append(MarkerHit(marker, first_word(row[2]), start, end, status in _COMPLETE))
+    if not table.lineage:
+        table.lineage = _lineage_beside(Path(path))
     return table
+
+
+def _lineage_beside(path: Path) -> str:
+    """The set of a table that does not name it. compleasm 0.2.10 writes <out>/<set>/full_table.tsv
+    with bare column names, and names the set in the full_table_busco_format.tsv beside it and in
+    the folder name."""
+    twin = path.with_name("full_table_busco_format.tsv")
+    if path.name == "full_table.tsv" and twin.is_file():
+        with open_text(twin) as fh:
+            for line in fh:
+                if not line.startswith("#"):
+                    break
+                m = _LINEAGE_HEADER.search(line)
+                if m:
+                    return next(g for g in m.groups() if g)
+    folder = path.parent.name
+    return folder if re.fullmatch(r"[a-z0-9_-]+_odb\d+(?:\.\d+)?", folder) else ""
 
 
 def _grader(line: str) -> str:

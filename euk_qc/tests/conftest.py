@@ -22,6 +22,8 @@ LINEAGES = {
     "thaps": "d__Eukaryota;Sar;Stramenopiles;p__Bacillariophyta;c__Thalassiosirophyceae;g__Thalassiosira",
     "EP00970_Alexandrium_tamarense_P000001": "d__Eukaryota;Sar;Alveolata;c__Dinophyceae;g__Alexandrium",
     "EP00408_Alexandrium_pacificum_P000001": "d__Eukaryota;Sar;Alveolata;c__Dinophyceae;g__Alexandrium",
+    "micromonas": "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae;g__Micromonas",
+    "EP00982_Pelagococcus_subviridis_P000001": "d__Eukaryota;Sar;Stramenopiles;c__Pelagophyceae;g__Pelagococcus",
     "arabidopsis": "d__Eukaryota;k__Viridiplantae;p__Streptophyta;Embryophyta;c__Magnoliopsida;g__Arabidopsis",
     "human": "d__Eukaryota;k__Metazoa;p__Chordata;c__Mammalia;g__Homo",
     "coral": "d__Eukaryota;k__Metazoa;p__Cnidaria;c__Anthozoa;g__Acropora",
