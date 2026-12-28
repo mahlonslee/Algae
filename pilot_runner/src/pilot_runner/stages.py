@@ -13,6 +13,7 @@ import gzip
 import json
 import logging
 import math
+import os
 import shutil
 import threading
 import time
@@ -935,6 +936,9 @@ def run_ani(cfg: Config, job_name: str, qc_dir: Path, kept_bins: Path, out: Path
            "--out", str(out), "--threads", str(max(1, min(int(threads), len(inputs)))),
            "--min-ani", str(a["min_ani"]), "--min-af", str(a["min_af"])] + [str(x) for x in a["extra_args"]]
     run(cmd)
+    facts: dict = {}
+    if a.get("skani_check"):
+        facts = run_skani_check(cfg, job_name, out, inp, run)
     shutil.rmtree(inp, ignore_errors=True)   # copies of the bins
     rows = read_tsv(out / "ani.tsv")
     calls: dict[str, int] = {}
@@ -942,7 +946,28 @@ def run_ani(cfg: Config, job_name: str, qc_dir: Path, kept_bins: Path, out: Path
         calls[r.get("call", "?")] = calls.get(r.get("call", "?"), 0) + 1
     log.info("%s: genome ANI for %d bins: %s", job_name, len(rows),
              ", ".join(f"{v} {k}" for k, v in sorted(calls.items())) or "none")
-    return {"ani_bins": len(rows), "ani_calls": calls}
+    return {"ani_bins": len(rows), "ani_calls": calls, **facts}
+
+
+def run_skani_check(cfg: Config, job_name: str, out: Path, inp: Path, run) -> dict:
+    """pyskani's second opinion on the bins genome_ani flagged near the species line
+    ([ani] skani_check). Writes out/skani_check.tsv; ani.tsv and the calls are not changed, and a
+    failure here is recorded without failing the ANI step."""
+    a = cfg.raw["ani"]
+    genomes = os.path.expandvars(os.path.expanduser(a["skani_genomes"]))
+    cmd = [cfg.tool("python"), "-m", "genome_ani", "skani-check", "--ani-dir", str(out), "--bins", str(inp),
+           "--genomes-dir", genomes, "--min-ani", str(a["min_ani"]), "--min-af", str(a["min_af"])]
+    try:
+        run(cmd)
+    except Exception as exc:
+        log.warning("%s: skani check failed (ANI calls kept): %s", job_name, exc)
+        return {"skani_error": str(exc)[:300]}
+    flags: dict[str, int] = {}
+    for r in read_tsv(out / "skani_check.tsv"):
+        flags[r.get("flag", "?")] = flags.get(r.get("flag", "?"), 0) + 1
+    if flags:
+        log.info("%s: skani check: %s", job_name, ", ".join(f"{v} {k}" for k, v in sorted(flags.items())))
+    return {"skani_flags": flags}
 
 
 # =========================================================================== archive

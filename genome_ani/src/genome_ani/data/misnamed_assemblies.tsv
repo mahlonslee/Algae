@@ -1,0 +1,5 @@
+# Assemblies whose NCBI name is wrong. The name here replaces NCBI's wherever the accession is used, so a bin that
+# matches one gets the right species; ani.tsv still shows NCBI's name in best_ref_ncbi_flag. If NCBI renames an
+# assembly, its entry stops applying.
+accession	ncbi_organism	organism	taxid	group	evidence
+GCA_019702425.1	Pelagococcus subviridis	Micromonas pusilla	38833	Chlorophyta	2026-12-22: skani 99.96% ANI to M. pusilla CCMP1545 GCF_000151265.4 over 98.3% of this assembly and 95.0% of CCMP1545; NCBI marks it "unverified source organism"

@@ -65,6 +65,7 @@ class FakeNCBI:
         self.assemblies: list[dict] = []        # reports answered by accession only
         self.genomes: dict[str, list[str]] = {}
         self.fail: dict[str, int] = {}          # accession -> HTTP status to answer
+        self.truncate: dict[str, int] = {}      # accession -> downloads still to cut short
         self.calls: list[str] = []
         self.page_size = 2
         fake = self
@@ -111,6 +112,9 @@ class FakeNCBI:
                         self.end_headers()
                         return
                     data = ncbi_zip(acc, fake.genomes[acc])
+                    if fake.truncate.get(acc, 0) > 0:
+                        fake.truncate[acc] -= 1
+                        data = data[:len(data) // 2]
                     self.send_response(200)
                     self.send_header("Content-Type", "application/zip")
                 else:

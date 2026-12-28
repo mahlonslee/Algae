@@ -46,6 +46,7 @@ from pathlib import Path
 
 from bisect import bisect_left
 
+from .catalog import genus_of
 from .db import Database, Genome
 from .kmers import hash_sequence, read_fasta, threshold
 
@@ -67,7 +68,9 @@ HIT_COLUMNS = ["bin", "rank", "ref", "organism", "group", "ani", "af_query", "af
 BIN_COLUMNS = ["bin", "bp", "windows", "assessed_windows", "assessed_bp", "assessed_pct", "sampled_kmers",
                "call", "ani", "af_query", "af_ref", "best_ref", "best_organism", "best_group",
                "second_ref", "second_ani", "second_af_query", "references_hit", "flags",
-               "best_ref_ncbi_flag"]     # appended: NCBI marks the best reference atypical (why)
+               "best_ref_ncbi_flag",     # appended: NCBI marks the best reference atypical (why)
+               "genus_not_compared"]     # appended: assemblies of the genera hit that are not in the database
+UNCHECKED_GENUS = "unchecked_assemblies_in_genus"
 
 
 @dataclass
@@ -218,8 +221,12 @@ def compare(b: BinSketch, db: Database, *, candidates: int = DEFAULT_CANDIDATES,
         # fast intergenic DNA): up to about 1 point above skani in tests, so the band
         # above the cut-off is wider than the band below
         res.flags.append("ani_near_cutoff")
-    if len(good) >= 2 and res.call == "known_species" and (good[1].ani or 0) >= min_ani:
-        if good[0].ref.organism.split()[:2] != good[1].ref.organism.split()[:2]:
+    if res.call == "known_species":
+        # every reference at the species line counts, not only the runner-up: a second
+        # assembly of the best species (a stale sketch, an extend representative) can sit
+        # between the best hit and a differently named species that also passes
+        best_species = res.best.ref.organism.split()[:2]
+        if any(h.ref.organism.split()[:2] != best_species for h in good[1:] if (h.ani or 0) >= min_ani):
             res.flags.append("two_species_at_95")
     if res.assessed_pct < min_assessed_pct:
         # most of the bin is in windows too sparse to assess (short contigs): the AF says
@@ -261,9 +268,23 @@ def _fmt(x: float | None, nd: int = 2) -> str:
     return "" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
 
 
-def result_rows(results: list[BinResult], ncbi_flags: dict | None = None) -> tuple[list[dict], list[dict]]:
+def _not_compared(r: BinResult, left_out: dict) -> str:
+    """For a bin that is not a known species: "Genus:n" for each genus among its hits (over at
+    least 1% of the bin) with n assemblies at NCBI that the database leaves out. One species
+    name can cover several species, so such a bin may belong to one of them."""
+    if r.call not in ("new_species", "no_close_genome"):
+        return ""
+    genera = dict.fromkeys(genus_of(h.ref.organism) for h in r.hits if h.af_query >= 1.0)
+    return ";".join(f"{g}:{left_out[g]}" for g in genera if left_out.get(g))
+
+
+def result_rows(results: list[BinResult], ncbi_flags: dict | None = None,
+                left_out: dict | None = None) -> tuple[list[dict], list[dict]]:
     """ncbi_flags: accession -> NCBI's atypical flag (catalog.ncbi_flags), shown beside the
-    reference, so a known_species call against a contaminated or atypical assembly is visible."""
+    reference, so a known_species call against a contaminated or atypical assembly is visible.
+    left_out: genus -> assemblies not in the database (catalog.genus_left_out); a new_species or
+    no_close_genome call in such a genus is flagged unchecked_assemblies_in_genus, because it
+    stands only once the bin has been compared with them."""
     nf = ncbi_flags or {}
     bins, hits = [], []
     for r in results:
@@ -271,6 +292,7 @@ def result_rows(results: list[BinResult], ncbi_flags: dict | None = None) -> tup
         g = b.ref if b else None
         second = next((h for h in r.hits if b is not None and h.gid != b.gid), None)
         g2 = second.ref if second else None
+        unchecked = _not_compared(r, left_out or {})
         bins.append({
             "bin": r.name, "bp": r.bp, "windows": r.windows, "assessed_windows": r.assessed_windows,
             "assessed_bp": r.assessed_bp, "assessed_pct": _fmt(r.assessed_pct, 1), "sampled_kmers": r.sampled, "call": r.call,
@@ -281,8 +303,9 @@ def result_rows(results: list[BinResult], ncbi_flags: dict | None = None) -> tup
             "second_ref": f"{g2.id} {g2.organism}".strip() if g2 else "",
             "second_ani": _fmt(second.ani) if second else "",
             "second_af_query": _fmt(second.af_query, 1) if second else "",
-            "references_hit": len(r.hits), "flags": ",".join(r.flags),
+            "references_hit": len(r.hits), "flags": ",".join(r.flags + ([UNCHECKED_GENUS] if unchecked else [])),
             "best_ref_ncbi_flag": nf.get(g.id, "") if g else "",
+            "genus_not_compared": unchecked,
         })
         for i, h in enumerate(r.hits, 1):
             gg = h.ref

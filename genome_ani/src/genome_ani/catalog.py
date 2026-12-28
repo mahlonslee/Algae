@@ -12,7 +12,8 @@ getting them into the database.
   tried again next time.
 * `extend` adds listed assemblies to the catalog on top of the one per species name:
   the packaged list holds one representative per 95% ANI group of the Cyanidiales,
-  where one NCBI species name covers several species.
+  where one NCBI species name covers several species. A second packaged list,
+  `named-species`, does the same for other names, such as Micromonas commoda.
 * `add` sketches local FASTA files: genomes that are not in NCBI, such as JGI
   PhycoCosm assemblies or the Tara Oceans eukaryotic MAGs.
 
@@ -23,6 +24,7 @@ by tests against a stand-in server that answers like the API.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import http.client
 import json
 import os
 import re
@@ -36,7 +38,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .db import read_tsv, safe_name, sketch_dir, sketch_path, write_tsv
+from .db import misnamed, read_tsv, right_name, safe_name, sketch_dir, sketch_path, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED, Sketch, is_fasta_name, sketch_fasta
 
 API = "https://api.ncbi.nlm.nih.gov/datasets/v2"
@@ -64,6 +66,10 @@ UNNAMED = {"sp.", "sp", "spp.", "cf.", "aff.", "nr.", "gen.", "uncultured", "env
 
 class FetchError(RuntimeError):
     pass
+
+
+class _Incomplete(Exception):
+    """A download that ended before the whole file arrived: worth another try."""
 
 
 def snake(obj):
@@ -161,8 +167,12 @@ def report_row(rep: dict, group: str) -> dict:
     acc = rep.get("current_accession") or rep.get("accession") or ""
     atyp = (info.get("atypical") or {}).get("is_atypical")
     warn = (info.get("atypical") or {}).get("warnings") or []
+    taxid = org.get("tax_id", "")
+    fix = right_name(acc, name)
+    if fix:
+        name, taxid, group = fix["organism"], fix["taxid"], fix["group"]
     return {
-        "id": acc, "organism": name, "taxid": org.get("tax_id", ""), "group": group,
+        "id": acc, "organism": name, "taxid": taxid, "group": group,
         "level": info.get("assembly_level", ""), "refseq_category": info.get("refseq_category", ""),
         "bp": int(float(stats.get("total_sequence_length") or 0)),
         "contig_n50": int(float(stats.get("contig_n50") or 0)),
@@ -177,7 +187,8 @@ def report_row(rep: dict, group: str) -> dict:
 
 def ncbi_flags(db: Path) -> dict:
     """Accession -> NCBI's flag for assemblies NCBI marks atypical (its warnings, such as
-    "contaminated", when the catalog recorded them; else "atypical"). Read from the db's
+    "contaminated", when the catalog recorded them; else "atypical"), and "misnamed at NCBI as
+    ..." for those in the packaged list of misnamed assemblies. Read from the db's
     catalog_all.tsv, or catalog.tsv; empty when the db has no catalog (local genomes)."""
     for name in ("catalog_all.tsv", "catalog.tsv"):
         p = Path(db) / name
@@ -186,8 +197,34 @@ def ncbi_flags(db: Path) -> dict:
             for r in read_tsv(p):
                 if (r.get("atypical") or "").strip().lower() == "yes":
                     out[r.get("id", "")] = (r.get("atypical_reasons") or "").strip() or "atypical"
+                e = misnamed().get((r.get("id") or "").split(".")[0])
+                if e and (r.get("organism") or "").startswith((e["ncbi_organism"], e["organism"])):
+                    old = out.get(r["id"])
+                    out[r["id"]] = f"misnamed at NCBI as {e['ncbi_organism']}" + (f"; {old}" if old else "")
             return out
     return {}
+
+
+def genus_of(organism: str) -> str:
+    """The genus in an NCBI name: "Micromonas commoda" and "uncultured Micromonas" both give
+    Micromonas. Empty when the name has none."""
+    words = [w for w in organism.replace("[", "").replace("]", "").split() if w.lower() not in UNNAMED]
+    return words[0] if words and words[0][:1].isupper() else ""
+
+
+def genus_left_out(db: Path) -> dict[str, int]:
+    """Genus -> number of assemblies the catalog lists but the database does not hold, so no bin
+    was compared with them. A GenBank copy of a listed RefSeq assembly is not counted: it is the
+    same sequence. Empty when the db has no catalog_all.tsv."""
+    p = Path(db) / "catalog_all.tsv"
+    out: dict[str, int] = {}
+    if p.exists():
+        for r in read_tsv(p):
+            why = r.get("chosen") or ""
+            genus = genus_of(r.get("organism") or "")
+            if genus and why.startswith("no:") and not why.startswith("no: RefSeq copy"):
+                out[genus] = out.get(genus, 0) + 1
+    return out
 
 
 def query_taxon(taxon: str, api_key: str | None = None, api: str = API, exclude_atypical: bool = False,
@@ -294,12 +331,15 @@ def build_catalog(db: Path, taxa: list[str], *, api_key: str | None = None, api:
 # --------------------------------------------------------------------------- extend
 
 CYANIDIALES_REPS = Path(__file__).parent / "data" / "cyanidiales_95ani_reps.tsv"
+NAMED_SPECIES_REPS = Path(__file__).parent / "data" / "named_species_95ani_reps.tsv"
+PACKAGED_LISTS = {"default": CYANIDIALES_REPS, "named-species": NAMED_SPECIES_REPS}
 _ASSEMBLY = re.compile(r"^GC[AF]_(\d+)(?:\.\d+)?$")
 
 
 def read_accession_list(path: Path) -> list[dict]:
     """A list of assemblies to add: TSV with a column `accession` and, optionally,
-    `organism` (the name to file the genome under), `ani_group` and `note`.
+    `organism` (the name to file the genome under), `ani_group`, `group` (its algal group)
+    and `note`.
     Lines starting with # are comments."""
     with open(path, newline="", encoding="utf-8-sig") as fh:
         lines = [ln for ln in fh.read().splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
@@ -350,7 +390,8 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
     An assembly already in the catalog (the same accession, another version of it, or its
     RefSeq or GenBank copy) is left as it is, name included: its sketch already carries that
     name. Others are taken from catalog_all.tsv; NCBI is asked, once, only for accessions
-    that are in neither file. Running it again adds nothing."""
+    that are in neither file. Running it again adds nothing. Assemblies NCBI misnames
+    (data/misnamed_assemblies.tsv) get their right name in both files."""
     db = Path(db)
     if not (db / "catalog.tsv").exists():
         raise ValueError(f"no catalog.tsv in {db}: run the catalog command first")
@@ -363,6 +404,7 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
     catalog = read_tsv(db / "catalog.tsv")
     has_all = (db / "catalog_all.tsv").exists()
     everything = read_tsv(db / "catalog_all.tsv") if has_all else []
+    renamed = _rename_misnamed(catalog) + _rename_misnamed(everything)
     in_catalog: dict[str, dict] = {}
     for r in catalog:
         in_catalog.setdefault(_same_assembly(r["id"]), r)
@@ -382,7 +424,7 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
     def add(e: dict, row: dict) -> None:
         row = dict(row)
         row["organism"] = e.get("organism") or row.get("organism", "")
-        row["group"] = row.get("group") or group
+        row["group"] = e.get("group") or row.get("group") or group
         row["chosen"] = reason(e)
         catalog.append(row)
         in_catalog[_same_assembly(row["id"])] = row
@@ -411,7 +453,7 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
                 add(e, pick(found[key], e["accession"]))
             else:
                 unknown.append(e["accession"])
-    if added:
+    if added or renamed:
         by_id = {r["id"]: r for r in everything}
         for r in added:
             if r["id"] in by_id:
@@ -427,6 +469,17 @@ def extend_catalog(db: Path, lists: list[Path] | None = None, *, group: str = "R
         _update_summary(db, catalog, len(everything) if has_all else None, [r["id"] for r in added])
     return {"listed": len(listed), "present": present, "added": added, "unknown": unknown,
             "added_gb": round(sum(_bp(r) for r in added) / 1e9, 3), "asked_ncbi": asked}
+
+
+def _rename_misnamed(rows: list[dict]) -> int:
+    """Give the assemblies NCBI misnames their right name in rows; returns how many were changed."""
+    n = 0
+    for r in rows:
+        e = right_name(r["id"], r.get("organism", ""))
+        if e:
+            r.update(organism=e["organism"], taxid=e["taxid"], group=e["group"], species_key=species_key(e["organism"]))
+            n += 1
+    return n
 
 
 def _update_summary(db: Path, catalog: list[dict], n_all: int | None, added_ids: list[str]) -> None:
@@ -468,7 +521,9 @@ def download_genome(acc: str, dest: Path, *, api_key: str | None = None, api: st
             with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as fh:
                 shutil.copyfileobj(r, fh, 1 << 20)
             if not zipfile.is_zipfile(part):
-                raise FetchError(f"{acc}: the download is not a zip file")
+                # most often a transfer cut short (urllib does not raise when a stream ends
+                # early), so it is tried again like a network error
+                raise _Incomplete(f"{acc}: the download is not a complete zip file")
             with zipfile.ZipFile(part) as zf:
                 if not any(is_fasta_name(i.filename) for i in zf.infolist()):
                     raise FetchError(f"{acc}: no genome FASTA in the download (suppressed or withdrawn?)")
@@ -482,7 +537,8 @@ def download_genome(acc: str, dest: Path, *, api_key: str | None = None, api: st
         except FetchError as exc:
             last = exc
             break
-        except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile, _Incomplete,
+                http.client.HTTPException) as exc:
             last = exc
         time.sleep(wait)
     try:
@@ -511,12 +567,15 @@ def _meta(row: dict) -> dict:
 
 def fetch(db: Path, *, threads: int = 4, downloads: int = 3, api_key: str | None = None, api: str = API,
           k: int = DEFAULT_K, scaled: int = DEFAULT_SCALED, keep_downloads: Path | None = None,
-          limit: int = 0, max_sketch_gb: float = 15.0, log=print) -> dict:
-    """Download and sketch every genome of catalog.tsv not sketched yet."""
+          limit: int = 0, max_sketch_gb: float = 15.0, download_dir: Path | None = None, log=print) -> dict:
+    """Download and sketch every genome of catalog.tsv not sketched yet.
+
+    Zips go to `keep_downloads` (kept), else `download_dir` (a scratch folder, such as the
+    PC's X: drive; deleted once sketched), else db/downloads (deleted once sketched)."""
     db = Path(db)
     rows = read_tsv(db / "catalog.tsv")
     sketch_dir(db).mkdir(parents=True, exist_ok=True)
-    dl_dir = Path(keep_downloads) if keep_downloads else db / "downloads"
+    dl_dir = Path(keep_downloads) if keep_downloads else Path(download_dir) if download_dir else db / "downloads"
     dl_dir.mkdir(parents=True, exist_ok=True)
     todo = [r for r in rows if not sketch_path(db, r["id"]).exists()]
     n_todo = len(todo)

@@ -10,12 +10,16 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .catalog import (API, CYANIDIALES_REPS, DEFAULT_TAXA, FetchError, add_local, build_catalog, check_sketches,
-                      extend_catalog, fetch, find_fasta, ncbi_flags)
+from .catalog import (API, CYANIDIALES_REPS, DEFAULT_TAXA, PACKAGED_LISTS, FetchError, add_local, build_catalog, check_sketches,
+                      download_genome, extend_catalog, fetch, find_fasta, genus_left_out, ncbi_flags)
 from .db import DEFAULT_INDEX_SCALED, Database, build_index, sketch_dir, write_tsv
 from .kmers import DEFAULT_K, DEFAULT_SCALED
 from .search import (BIN_COLUMNS, DEFAULT_CANDIDATES, DEFAULT_MIN_AF, DEFAULT_MIN_ANI, DEFAULT_MIN_ASSESSED_PCT,
                      DEFAULT_MIN_SCREEN_HITS, DEFAULT_MIN_WINDOW_HITS, DEFAULT_WINDOW, HIT_COLUMNS, result_rows, search)
+from .skani_check import DEFAULT_COMPRESSION as SKANI_COMPRESSION
+from .skani_check import DEFAULT_FLAGS as SKANI_DEFAULT_FLAGS
+from .skani_check import DEFAULT_MAX_REFS as SKANI_MAX_REFS
+from .skani_check import skani_check
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -41,7 +45,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="NCBI API key (or set NCBI_API_KEY): allows more requests a second")
     c.add_argument("--extend", action="append", default=[], metavar="FILE",
                    help="after building, add the assemblies listed in FILE as the extend command does; "
-                        "repeat, or give the word 'default' for the packaged Cyanidiales list")
+                        "repeat, or give the word 'default' for the packaged Cyanidiales list or 'named-species' "
+                        "for the packaged list of other names that cover several species")
     c.add_argument("--api", default=API, help=argparse.SUPPRESS)
 
     e = sub.add_parser("extend", help="add listed assemblies to the catalog, on top of one per species name",
@@ -56,7 +61,8 @@ def _parser() -> argparse.ArgumentParser:
     e.add_argument("--accessions", action="append", default=[], type=Path, metavar="FILE",
                    help="TSV with a column accession and, optionally, organism (the name to give the genome), "
                         "ani_group and note; lines starting with # are skipped; repeat for more files. "
-                        f"Default: the packaged list {CYANIDIALES_REPS.name}")
+                        f"Default: the packaged list {CYANIDIALES_REPS.name}. The word named-species gives the "
+                        "packaged list of other names that cover several species")
     e.add_argument("--group", default="Rhodophyta",
                    help="group for assemblies that are not in catalog_all.tsv (default Rhodophyta)")
     e.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"),
@@ -70,6 +76,9 @@ def _parser() -> argparse.ArgumentParser:
     f.add_argument("--limit", type=int, default=0, help="fetch at most this many now (0 = all)")
     f.add_argument("--keep-downloads", type=Path, default=None,
                    help="keep the downloaded zips in this folder (default: deleted once sketched)")
+    f.add_argument("--download-dir", type=Path, default=None,
+                   help="scratch folder for the zips while they are sketched, deleted after (default: "
+                        "DB/downloads); on the PC use the X: scratch drive")
     f.add_argument("--k", type=int, default=DEFAULT_K, help=argparse.SUPPRESS)
     f.add_argument("--scaled", type=int, default=DEFAULT_SCALED,
                    help=f"keep 1 k-mer in this many (default {DEFAULT_SCALED})")
@@ -113,6 +122,23 @@ def _parser() -> argparse.ArgumentParser:
                    help="reference genomes compared in detail per bin")
     s.add_argument("--min-screen-hits", type=int, default=DEFAULT_MIN_SCREEN_HITS)
     s.add_argument("--min-window-hits", type=int, default=DEFAULT_MIN_WINDOW_HITS)
+
+    k = sub.add_parser("skani-check", help="second opinion from pyskani on bins near the species line "
+                       "(adds skani_check.tsv beside ani.tsv; changes no call)")
+    k.add_argument("--ani-dir", required=True, type=Path, help="a search --out folder (ani.tsv, ani_hits.tsv)")
+    k.add_argument("--bins", nargs="+", required=True, type=Path, help="the same bin FASTA files or folders")
+    k.add_argument("--genomes-dir", required=True, type=Path,
+                   help="where reference genomes are kept: NCBI ones are downloaded here once and reused")
+    k.add_argument("--flags", default=",".join(SKANI_DEFAULT_FLAGS),
+                   help="re-measure bins carrying any of these ani.tsv flags (comma list)")
+    k.add_argument("--all", action="store_true", help="re-measure every bin with a reference hit")
+    k.add_argument("--max-refs", type=int, default=SKANI_MAX_REFS, help="references per bin, closest first")
+    k.add_argument("--min-ani", type=float, default=DEFAULT_MIN_ANI)
+    k.add_argument("--min-af", type=float, default=DEFAULT_MIN_AF)
+    k.add_argument("--compression", type=int, default=SKANI_COMPRESSION, help="pyskani compression (default 125)")
+    k.add_argument("--no-download", action="store_true", help="use only genomes already in --genomes-dir")
+    k.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"))
+    k.add_argument("--api", default=API, help=argparse.SUPPRESS)
     return p
 
 
@@ -132,6 +158,10 @@ def _index_scale(db: Path) -> int:
         return int(json.loads((Path(db) / "index.json").read_text(encoding="utf-8"))["index_scaled"])
     except (OSError, ValueError, KeyError):
         return DEFAULT_INDEX_SCALED
+
+
+def _lists(names) -> list[Path]:
+    return [PACKAGED_LISTS.get(str(x)) or Path(x) for x in names]
 
 
 def _extend(db: Path, lists: list[Path], group: str, api_key, api: str) -> None:
@@ -173,20 +203,20 @@ def _run(args) -> int:
             _log("not found in NCBI (check the name): " + ", ".join(s["taxa_not_found"]))
         _log(f"wrote {args.db / 'catalog.tsv'} (chosen) and catalog_all.tsv (everything, with the reason when not chosen)")
         if args.extend:
-            _extend(args.db, [CYANIDIALES_REPS if x == "default" else Path(x) for x in args.extend],
+            _extend(args.db, _lists(args.extend),
                     "Rhodophyta", args.api_key, args.api)
         return 0
     if args.cmd == "extend":
         if not (args.db / "catalog.tsv").exists():
             raise ValueError(f"no catalog.tsv in {args.db}: run the catalog command first")
-        _extend(args.db, args.accessions, args.group, args.api_key, args.api)
+        _extend(args.db, _lists(args.accessions), args.group, args.api_key, args.api)
         return 0
     if args.cmd == "fetch":
         if not (args.db / "catalog.tsv").exists():
             raise ValueError(f"no catalog.tsv in {args.db}: run the catalog command first")
         r = fetch(args.db, threads=args.threads, downloads=args.downloads, api_key=args.api_key, api=args.api,
                   k=args.k, scaled=args.scaled, keep_downloads=args.keep_downloads, limit=args.limit,
-                  max_sketch_gb=args.max_sketch_gb, log=_log)
+                  max_sketch_gb=args.max_sketch_gb, download_dir=args.download_dir, log=_log)
         _log(f"fetched {r['fetched']}, failed {len(r['failed'])}"
              + (f" (listed in {args.db / 'fetch_failures.tsv'}; run fetch again to retry)" if r["failed"] else ""))
         if not args.no_index:
@@ -229,7 +259,7 @@ def _run(args) -> int:
                          candidates=args.candidates, min_screen_hits=args.min_screen_hits,
                          min_window_hits=args.min_window_hits, min_ani=args.min_ani, min_af=args.min_af,
                          min_assessed_pct=args.min_assessed_pct, progress=lambda name: _log(f"  {name}"))
-        bins, hits = result_rows(results, ncbi_flags(args.db))
+        bins, hits = result_rows(results, ncbi_flags(args.db), genus_left_out(args.db))
         with Database(args.db) as db:
             meta = dict(db.meta)
         args.out.mkdir(parents=True, exist_ok=True)
@@ -247,5 +277,18 @@ def _run(args) -> int:
         for b in bins:
             calls[b["call"]] = calls.get(b["call"], 0) + 1
         _log(f"{len(bins)} bins: " + ", ".join(f"{v} {k}" for k, v in sorted(calls.items())))
+        return 0
+    if args.cmd == "skani-check":
+        if args.max_refs < 1 or args.compression < 1:
+            raise ValueError("--max-refs and --compression must be 1 or more")
+        dl = None if args.no_download else (
+            lambda acc, dest: download_genome(acc, dest, api_key=args.api_key, api=args.api))
+        r = skani_check(args.ani_dir, find_fasta(args.bins), args.genomes_dir,
+                        flags=[f.strip() for f in args.flags.split(",") if f.strip()], every=args.all,
+                        max_refs=args.max_refs, min_ani=args.min_ani, min_af=args.min_af,
+                        compression=args.compression, download=dl, log=_log)
+        _log(f"skani-check: {r['checked']} bins re-measured: "
+             + (", ".join(f"{v} {k}" for k, v in sorted(r["flags"].items())) or "none")
+             + f" ({r['seconds']} s; ani.tsv unchanged)")
         return 0
     return 2
