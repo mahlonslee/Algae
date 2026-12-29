@@ -260,7 +260,8 @@ def test_cli_search_shows_ncbi_flag(db, genomes, tmp_path):
     assert rows["div1"]["best_ref"] == "refA"
     assert rows["div1"]["best_ref_ncbi_flag"] == "contaminated; genome length too large"
     assert rows["unrelated"]["best_ref_ncbi_flag"] == ""
-    assert list(rows["div1"])[-2:] == ["best_ref_ncbi_flag", "genus_not_compared"]   # appended in this order
+    assert list(rows["div1"])[-4:-2] == ["best_ref_ncbi_flag", "genus_not_compared"]   # appended in this order
+    assert list(rows["div1"])[-2:] == ["second_closer_pct", "mix_with"]
     hits = read_tsv(out / "ani_hits.tsv")
     assert hits and all(h["ncbi_flag"] == ("contaminated; genome length too large" if h["ref"] == "refA" else "")
                         for h in hits)
@@ -271,3 +272,27 @@ def test_ncbi_flag_without_reasons_and_without_catalog(db, tmp_path):
     assert ncbi_flags(db) == {}                              # local genomes: no catalog
     (tmp_path / "catalog.tsv").write_text("id\tatypical\nGCA_1\tyes\nGCA_2\t\n", encoding="utf-8")
     assert ncbi_flags(tmp_path) == {"GCA_1": "atypical"}     # older catalogs: no reasons column
+
+
+def test_two_species_mix(genomes, tmp_path):
+    """Two sister species (4.5% apart) both in the catalog. A bin with 40% of its windows from the
+    sister is flagged two_species_mix, naming it; a pure bin of either is not (a pure genome sits
+    evenly between them)."""
+    rng = random.Random(31)
+    a = genomes["A"]
+    c = mutate(rng, a, 0.045)
+    d = tmp_path / "db"
+    sketch_dir(d).mkdir(parents=True)
+    for name, org, seq in (("refA", "Chlorella testensis", a), ("refC", "Chlorella sororia", c)):
+        p = write_fasta(tmp_path / f"{name}.fa", fragment(rng, seq, 50_000, 200_000))
+        sketch_fasta(p, name, meta={"organism": org, "group": "Chlorophyta"}).write(sketch_dir(d) / f"{name}.gsk")
+    build_index(d)
+    mix = mutate(rng, a[:360_000], 0.01) + mutate(rng, c[360_000:], 0.01)
+    bins = {"mix": mix, "pureA": mutate(rng, a, 0.01), "pureC": mutate(rng, c, 0.01)}
+    with Database(d) as db_:
+        res = {n: compare(sketch_bin(write_fasta(tmp_path / f"{n}.fa", fragment(rng, s)), db_.k, db_.scaled), db_)
+               for n, s in bins.items()}
+    assert "two_species_mix" in res["mix"].flags, res["mix"].second_closer_pct
+    assert res["mix"].second_closer_pct > 25 and res["mix"].mix_with == "Chlorella sororia"
+    for n in ("pureA", "pureC"):
+        assert "two_species_mix" not in res[n].flags and res[n].second_closer_pct < 5, (n, res[n].second_closer_pct)

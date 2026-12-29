@@ -146,6 +146,17 @@ def test_cloud_runs_the_pcs_euk_qc_arguments(tmp, monkeypatch):
     assert [a for a in got if a.startswith("--")] == [a for a in want if a.startswith("--")]
 
 
+def test_cloud_skips_the_launcher_the_pc_starts_diamond_with(tmp, monkeypatch):
+    """On the PC a wrapper (resman) starts DIAMOND: [python, resman.py, run, ..., --, {diamond}, blastx, ...]."""
+    direct = base_config(tmp)["commands"]["diamond"]
+    cfg = make(tmp, commands__diamond=[direct[0], "resman.py", "run", "--threads", "{threads}", "--",
+                                       "{diamond}", *direct[1:]])
+    run(cfg, only=["SRR0000001"])
+    assert cloud(tmp, "SRR0000001", monkeypatch) == 0
+    assert run(cfg, only=["SRR0000001"]) == 0
+    assert state(cfg, "SRR0000001")["status"] == "done"
+
+
 def test_next_job_assembles_while_the_cloud_works(tmp, monkeypatch):
     cfg = make(tmp)
     assert run(cfg, only=["SRR0000001", "SRR0000004"]) == 0

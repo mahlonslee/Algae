@@ -124,8 +124,11 @@ def test_set_stem_and_fit_rules():
     # Trebouxiophyceae is checked before Chlorophyta: the Chlorophyceae set does not fit it
     assert marker_set_fit("chlorophyceae_odb12.2", {"Chlorophyta", "Trebouxiophyceae"}, p)
     assert marker_set_fit("chlorophyta_odb12.2", {"Chlorophyta", "Trebouxiophyceae"}, p) is None
-    # no clade with a set of its own (a haptophyte): not judged
-    assert marker_set_fit("stramenopiles_odb12.2", {"Eukaryota", "Haptophyta"}, p) is None
+    # no clade named in the table: not judged
+    assert marker_set_fit("stramenopiles_odb12.2", {"Eukaryota"}, p) is None
+    # a haptophyte has no set of its own: any group's set is a mismatch, eukaryota fits
+    assert "no BUSCO set of its own" in marker_set_fit("stramenopiles_odb12.2", {"Eukaryota", "Haptophyta"}, p)
+    assert marker_set_fit("eukaryota_odb12.2", {"Eukaryota", "Haptophyta"}, p) is None
 
 
 # ------------------------------------------------------------- scan-markers with a red set
@@ -154,3 +157,37 @@ def test_scan_markers_warns_when_only_some_sets_have_a_kept_list(env):  # noqa: 
     assert "chlorophyta_odb12.2 use a bacteria_blind.txt kept list but rhodophyta_odb12.2 do not" in log
     rc, out = scan(env, green, red_set, extra=["--all-markers"])     # no kept list is used: no warning
     assert (out / "scan_markers.log").read_text().count("kept list but") == 1
+
+
+def _ref_table(root, n_found, n=20):
+    rows = ["# BUSCO-like"]
+    for i in range(n):
+        rows.append(f"e{i:03d}\tComplete\talg_{i}\t10\t900\t+\t50\t300" if i < n_found else f"e{i:03d}\tMissing")
+    p = root / "ref_table.tsv"
+    p.write_text("\n".join(rows) + "\n")
+    return p
+
+
+@pytest.mark.parametrize("with_ref,switch", [(True, True), (True, False), (False, True)])
+def test_haptophyte_on_a_stramenopile_set_is_tiered_on_eukaryota(tmp_root, with_ref, switch):
+    """Mock v2: a Diacronema bin with 80% of its genome read 57% on stramenopiles_odb12.2 (the whole
+    genome reads 65% there and 98% on eukaryota). With a eukaryota reference table the tier uses it."""
+    extra = ["--reference-markers", str(_ref_table(tmp_root, 19))] if with_ref else []
+    if not switch:
+        cfg = tmp_root / "params.json"
+        cfg.write_text('{"tier_on_reference_without_set": false}')
+        extra += ["--config", str(cfg)]
+    r = alga("hapto", "stramenopiles_odb12.2", completeness=40).run(tmp_root, *extra)
+    assert any("no BUSCO set of its own" in f for f in r["flags"]), r["flags"]
+    if with_ref and switch:
+        assert r["tier_basis"] == "reference" and r["tier"] == "MQ"    # 95%, no 18S in the scenario
+        assert any(f.startswith("tier_on_reference_set: Haptophyta") for f in r["flags"])
+    else:
+        assert r["tier_basis"] == "raw" and r["tier"] == "LQ"
+
+
+def test_red_alga_is_not_tiered_on_eukaryota(tmp_root, red):
+    """A lineage with a set of its own keeps it (and its kept lists), reference table or not."""
+    r = alga("cyanidio", "stramenopiles_odb12.2", completeness=40).run(
+        tmp_root, "--reference-markers", str(_ref_table(tmp_root, 19)))
+    assert r["tier_basis"] == "raw" and r["tier"] == "LQ"

@@ -40,6 +40,7 @@ import io
 import json
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -124,6 +125,8 @@ class NoveltyRules:
     by_group: dict = field(default_factory=dict)      # marker -> {group: Thresholds}
     tax: object = None
     placement_time: bool = False                      # the cut-offs placement used (from meta.json)
+    needs_genome: bool = True                         # [report] novelty_needs_genome
+    mix_caps_hq: bool = False                         # [report] mix_caps_hq
 
     @classmethod
     def load(cls, path: Path | str | None, tax, refs: Path | str | None = None) -> "NoveltyRules":
@@ -512,11 +515,79 @@ def held_back_only_by_rrna(qc: dict | None) -> bool:
     return rule == "any" or missing == ["18S"]
 
 
+# A bin's linked 18S (link-rrna tied an rDNA component outside the bin to it through the graph)
+# must name the same organism as the bin. Ace Lake SRR7528442 ns1bin0000: a 754 bp partial 18S
+# of Mantoniella antarctica (component depth 119, bin 11.9) was linked to a Micromonas genome
+# (99.3% ANI, 1,505 of 1,537 contigs' proteins), and it alone made the bin HQ. Depth is no test:
+# rDNA is high-copy (C. reinhardtii's linked components read 33 to 69 copies). The lineage is.
+LINKED_18S_OTHER = "linked_18S_other_organism"
+LINKED_18S_NOT_HQ = "HQ only with a linked 18S of another organism"
+PR2_GENUS_RANK = 7          # PR2 lineages: domain;supergroup;division;subdivision;class;order;family;genus;species
+RRNA_TYPES_ALL = ("18S", "28S", "5.8S")
+
+
+def _pr2_names(lineage: str) -> list[str]:
+    """PR2 ranks, with placeholders ("Chlorophyta_X", "Dinophyceae_XXX", "Novel-clade-2") as ""."""
+    out = []
+    for x in (lineage or "").split(";"):
+        x = x.strip()
+        out.append("" if (not x or "_X" in x or x.startswith(("Novel-clade", "Clade_"))) else x)
+    return out
+
+
+_NO_GENUS_WORDS = {"uncultured", "unclassified", "unidentified", "environmental"}
+_HIGHER_TAXON = re.compile(r"(phyta|phytina|phyceae|phycidae|ales|aceae)$")
+
+
+def ncbi_genus(organism: str) -> str:
+    """The genus in an NCBI name, or "" when it gives none: "uncultured Micromonas" -> Micromonas,
+    "[Myrmecia] bisecta" -> Myrmecia, "Trebouxiophyceae sp. KSI-1" -> ""."""
+    w = [x for x in (organism or "").replace("[", "").replace("]", "").split() if x.lower() not in _NO_GENUS_WORDS]
+    return w[0] if w and w[0][:1].isupper() and not _HIGHER_TAXON.search(w[0]) else ""
+
+
+def linked_18s_conflict(linked_lineage: str, own_18s_lineage: str, bin_genus: str) -> str:
+    """Why a linked 18S names another organism than the bin, or "".
+
+    - The bin's own 18S (placed in the bin) and the linked one name different taxa at a rank
+      where both have a real name (placeholders skipped).
+    - The linked 18S names a genus, and it is not the bin's genus (genome ANI's known species,
+      or a g__ in euk_qc's protein lineage), synonyms allowed."""
+    ln = _pr2_names(linked_lineage)
+    if not any(ln):
+        return ""
+    own = _pr2_names(own_18s_lineage)
+    for rank, (a, b) in enumerate(zip(own, ln)):
+        if a and b and a != b:
+            return f"the bin's own 18S says {a}, the linked one {b}"
+    genus = ln[PR2_GENUS_RANK] if len(ln) > PR2_GENUS_RANK else ""
+    if genus and bin_genus and genus not in genus_names(bin_genus) and bin_genus not in genus_names(genus):
+        return f"the linked 18S says {genus}, the bin's genome {bin_genus}"
+    return ""
+
+
+def hq_without_linked_rrna(qc: dict) -> bool:
+    """Whether euk_qc's rRNA rule for HQ holds on the rRNA found in the bin alone."""
+    own = set(_flags(qc.get("nuclear_rrna", ""), ","))
+    if (qc.get("hq_rrna_rule") or "any").strip() == "all":
+        return all(t in own for t in RRNA_TYPES_ALL)
+    return bool(own & {"18S", "28S"})
+
+
 ANI_REVIEW_FLAGS = ("partial_match_at_species_level", "two_species_at_95", "ani_near_cutoff",
-                    "low_assessed_fraction", "unchecked_assemblies_in_genus")
+                    "low_assessed_fraction", "unchecked_assemblies_in_genus", "two_species_mix")
+# genome_ani two_species_mix: 12% or more of the bin is closer to a second species in the catalog,
+# which markers miss when the two are sisters (shared single-copy genes). Over MIMAG's 10%
+# contamination for HQ, so with [report] mix_caps_hq an HQ bin with it is graded MQ.
+MIX_CAPS_TIER = {"HQ": "MQ"}
 # pyskani's second opinion ([ani] skani_check): review flags only, never a change of call
 SKANI_REVIEW_FLAGS = ("skani_says_new", "skani_says_known", "skani_unchecked")
 FIRST_GENOME_CALLS = ("new_species", "no_close_genome")
+# A marker novelty claim counts only when genome_ani found no genome of the species: these calls.
+# A missing ANI result, not_assessed or a near-cutoff known_species leave the claim unconfirmed.
+NOVELTY_GENOME_CALLS = ("new_species", "no_close_genome")
+# With a relative's genome over 25% of the bin (genome_ani new_species), the deepest headline call.
+NOVELTY_CAP_WITH_RELATIVE = "new_species_candidate"
 
 
 def _host_of(lineage: str, tax=None) -> str:
@@ -656,6 +727,18 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         review.append(HOST_18S_OVERRULED)
     elif host and alga in ALGAL_CALLS and tier != "rejected":
         review.append(HOST_18S_UNCONFIRMED)    # euk_qc says alga, nothing else to back it: kept as host
+    linked_conflict = ""
+    if linked.get("nuclear_lineage") and kind == "nuclear_bin":
+        ani_genus = ncbi_genus(ani.get("best_organism", "")) if ani.get("call") == "known_species" else ""
+        qc_genus = next((t[3:] for t in (qc.get("lineage") or "").split(";") if t.startswith("g__")), "")
+        linked_conflict = linked_18s_conflict(linked["nuclear_lineage"], nuc_lin,   # not a host 18S set aside above
+                                              ani_genus or qc_genus)
+    if linked_conflict:
+        review.append(LINKED_18S_OTHER)
+        if tier == "HQ" and _flags(qc.get("nuclear_rrna_linked", ""), ",") and not hq_without_linked_rrna(qc):
+            # the linked component was all that met the rRNA rule: without it the bin is MQ
+            tier = "MQ"
+            qc_reasons = (qc_reasons + " | " if qc_reasons else "") + f"{LINKED_18S_NOT_HQ} ({linked_conflict})"
     # Genome-level check (genome_ani): a bin at 95% ANI or more over 25% of its nuclear
     # contigs to a published genome is that species, whatever the markers say (a marker gap
     # is a gap in the marker references, which lack many sequenced species).
@@ -664,6 +747,9 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     review += [f"ani_{f}" if not f.startswith("ani_") else f for f in a_flags if f in ANI_REVIEW_FLAGS]
     if ani.get("skani_flag") in SKANI_REVIEW_FLAGS:
         review.append(ani["skani_flag"])
+    if rules.mix_caps_hq and "two_species_mix" in a_flags and tier in MIX_CAPS_TIER:
+        tier = MIX_CAPS_TIER[tier]
+        review.append("two_species_mix_caps_hq")
     ani_org = ani.get("best_organism", "")
     borderline = "ani_near_cutoff" in a_flags
     if ani_call == "known_species" and borderline and call.startswith(("new_", "organelle:new_")):
@@ -681,6 +767,17 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
     elif ani_call == "new_species" and novelty == "known_species" and tier in count_tiers:
         # a related genome exists but below 95%: the 18S may not separate the two species
         review.append("ani_new_species_markers_known")
+    elif rules.needs_genome and ani_call == "new_species" \
+            and (novelty_rank(call) or 0) > novelty_rank(NOVELTY_CAP_WITH_RELATIVE):
+        # A genome shares a quarter of the bin at 87% identity or more: a relative in the same
+        # genus (25 of 26 such calls in the blind test with the species hidden; 1 of 122 with
+        # the genus hidden, and that one was the same family). The marker call of a new genus
+        # or deeper contradicts the genome, so the headline stops at a new species.
+        marker_call = call
+        call = NOVELTY_CAP_WITH_RELATIVE
+        review.append("ani_relative_caps_marker_novelty")
+        basis = (f"capped by genome ANI {ani.get('ani', '')}% over {ani.get('af_query', '')}% of the bin to "
+                 f"{ani_org or ani.get('best_ref', '')} (markers: {marker_call}, {basis})")
     prot_known = (kind in ORGANELLE_KINDS and organelle_known(prot)
                   and call not in ("rejected", "host", "not_algal"))
     if prot_known:
@@ -697,9 +794,15 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         org_review.append("organelle_protein_check_missing")
     review = sorted(set(review + org_review))
     # A novelty claim needs a named 18S: a plastid-only call is often a reference gap.
-    novel = call.startswith("new_") and tier in count_tiers and has_18s
+    # It also needs the whole genome to agree: genome_ani must have looked and found no genome
+    # of this species (new_species or no_close_genome). Marker novelty alone over-calls divergent
+    # strains of known species (mock v2: a known Galdieria strain called a new order).
+    genome_agrees = ani_call in NOVELTY_GENOME_CALLS or not rules.needs_genome
+    novel = call.startswith("new_") and tier in count_tiers and has_18s and genome_agrees
     if call.startswith("new_") and not has_18s:
         review = sorted(review + ["plastid_only_novelty"])
+    if call.startswith("new_") and tier in count_tiers and has_18s and not genome_agrees:
+        review = sorted(set(review + ["novelty_needs_genome_check"]))
     # plastid contigs alone count only through euk_qc's own threshold (plastid_bearing_unplaced)
     group = None
     if rules.tax is not None and hasattr(rules.tax, "algal_group"):
@@ -772,6 +875,8 @@ def bin_row(job, bin_name: str, qc: dict | None, summ: dict | None, pls: list[di
         "plastid_tree_support": (pp or {}).get("tree_support", ""),
         "ani_call": ani_call, "ani": ani.get("ani", ""), "ani_af": ani.get("af_query", ""),
         "ani_ref": ani.get("best_ref", ""), "ani_organism": ani_org, "ani_group": ani.get("best_group", ""),
+        "ani_mix_pct": ani.get("second_closer_pct", ""), "ani_mix_with": ani.get("mix_with", ""),
+        "linked_18S_conflict": linked_conflict,
         "first_genome": "yes" if first_genome else "",
         "organelle_protein_loci": prot.get("loci", ""), "organelle_protein_close": prot.get("close", ""),
         "organelle_protein_taxid": prot.get("taxid", ""), "organelle_protein_taxid_loci": prot.get("taxid_loci", ""),
@@ -896,7 +1001,9 @@ BIN_COLUMNS = ["job", "rank", "slice", "habitat", "expected_genus", "bin", "kind
                "organelle_protein_loci", "organelle_protein_close", "organelle_protein_taxid",
                "organelle_protein_taxid_loci", "organelle_protein_median",
                "novelty", "novelty_basis", "novelty_source", "call", "algal", "algal_group", "novel_candidate",
-               "matches_expected_genus", "needs_review", "class", "flags", "reasons"]
+               "matches_expected_genus", "needs_review", "class", "flags", "reasons",
+               "ani_mix_pct", "ani_mix_with",   # appended: genome_ani two_species_mix
+               "linked_18S_conflict"]           # appended: a linked 18S of another organism
 
 
 # --------------------------------------------------------------------------- roll-up
@@ -1140,6 +1247,8 @@ def report_settings(cfg: Config, thresholds: str | Path | None = None, out: str 
     th = thresholds if thresholds is not None else rep["novelty_thresholds"]
     rules = NoveltyRules.load(expand(th), _markers_taxonomy(cfg), expand(cfg.raw["place"]["refs"]))
     out_dir = expand(out) or expand(rep["out"]) or cfg.data / "report"
+    rules.needs_genome = bool(rep.get("novelty_needs_genome", True))
+    rules.mix_caps_hq = bool(rep.get("mix_caps_hq", False))
     tiers = [str(t) for t in rep["count_tiers"]]
     bad = [t for t in tiers if t not in TIER_ORDER]
     if bad or not tiers:

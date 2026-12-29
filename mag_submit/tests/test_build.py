@@ -441,6 +441,28 @@ def test_report_hq_from_placement_is_filed_at_euk_qc_tier(pilot):
     assert rows["SRR5000001"]["tier"] == "MQ"
 
 
+def test_report_lowered_tier_is_filed_lowered(pilot):
+    # [report] mix_caps_hq: euk_qc said HQ, but 12% or more of the bin is closer to a second
+    # species, so the report grades it MQ; the deposit must not claim HQ
+    pilot.run("SRR5000001")
+    pilot.add_bin("SRR5000001", "bin.1", pilot.genome("A"), tier="MQ", qc_tier="HQ",
+                  reasons="HQ | two_species_mix_caps_hq")
+    res = run_build(pilot.write())
+    m = next(m for m in res.mags if m.job == "SRR5000001")
+    bs = {r["isolate"]: r for r in read_tsv(res.out / "ncbi" / "biosample_MIMAG.6.0.tsv")}
+    assert bs[m.isolate]["assembly_qual"] == "Medium-quality draft genome"
+    rows = {r["job"]: r for r in read_tsv(res.out / "mags.tsv")}
+    assert rows["SRR5000001"]["tier"] == "MQ"
+
+
+def test_qc_tier_takes_the_lower_of_the_two():
+    from mag_submit.pilot import qc_tier
+    assert qc_tier({"tier": "HQ", "qc_tier": "MQ"}) == "MQ"      # placement raise: not taken
+    assert qc_tier({"tier": "MQ", "qc_tier": "HQ"}) == "MQ"      # mix cap: taken
+    assert qc_tier({"tier": "HQ", "qc_tier": "HQ"}) == "HQ"
+    assert qc_tier({"tier": "HQ"}) == "HQ" and qc_tier({"tier": "MQ", "qc_tier": ""}) == "MQ"
+
+
 def test_report_without_qc_tier_column_uses_tier(pilot):
     # a pilot_bins.tsv written before the qc_tier column existed
     pilot.run("SRR5000002")

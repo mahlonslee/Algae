@@ -89,6 +89,10 @@ def build_jobs(cfg: Config) -> list[Job]:
     if unknown:
         raise ConfigError("[run.job_cap_gbp]: not in the shortlist or co-assembly sets: "
                           + ", ".join(sorted(unknown)))
+    unknown = set(cfg.run.get("adapter_trim_jobs") or []) - {j.name for j in jobs}
+    if unknown:
+        raise ConfigError("[run] adapter_trim_jobs: not in the shortlist or co-assembly sets: "
+                          + ", ".join(sorted(unknown)))
     # Each job owns a state file and folders named after it; Windows disks ignore case and
     # drop trailing dots and spaces, and '<job>.old' / '<job>.partial' are the runner's own.
     seen: dict[str, str] = {}

@@ -113,8 +113,59 @@ def test_report_borderline_ani_does_not_overrule_markers(tmp):
                 flags="ani_near_cutoff")])
     _, rep = make_report(cfg, store)
     g = by(rep["bins"], job="SRR0000002", bin="bin.1")
-    assert g["call"] == "new_species_candidate" and g["novel_candidate"] == "yes"
+    # the candidate is kept, but a genome at the species line is no agreement: not counted
+    assert g["call"] == "new_species_candidate" and g["novel_candidate"] == ""
     assert "ani_borderline_same_species" in g["needs_review"] and "ani_near_cutoff" in g["needs_review"]
+    assert "novelty_needs_genome_check" in g["needs_review"]
+
+
+def test_report_novelty_needs_a_genome_check(tmp):
+    """[report] novelty_needs_genome (default on): a marker novelty claim counts only when
+    genome_ani looked and found no genome of the species. No ANI result, or not_assessed: the
+    call stays, flagged novelty_needs_genome_check, and the bin is not a candidate."""
+    cfg, store = setup(tmp)
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", [
+        ani_row("bin.3", "not_assessed", "99.20", "80.0", "GCA_1.1", "X y", flags="low_assessed_fraction")])
+    _, rep = make_report(cfg, store)
+    m = by(rep["bins"], job="SRR0000002", bin="bin.3")
+    assert m["call"] == "new_genus_candidate" and m["novel_candidate"] == ""
+    assert "novelty_needs_genome_check" in m["needs_review"]
+    assert rep["rollup"]["novel"] == []
+    (tmp / "off").mkdir()
+    cfg, store = setup(tmp / "off", novelty_needs_genome=False)
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", [
+        ani_row("bin.3", "not_assessed", "99.20", "80.0", "GCA_1.1", "X y", flags="low_assessed_fraction")])
+    _, rep = make_report(cfg, store)
+    m = by(rep["bins"], job="SRR0000002", bin="bin.3")
+    assert m["novel_candidate"] == "yes" and "novelty_needs_genome_check" not in m["needs_review"]
+
+
+@pytest.mark.parametrize("needs_genome", [True, False])
+def test_report_relative_genome_caps_marker_novelty(tmp, needs_genome):
+    """genome_ani new_species (a genome over a quarter of the bin, under 95%: a relative in the same
+    genus) contradicts a marker call of a new genus or deeper. The mock v2 case: a known Galdieria
+    strain whose own genome is not in the catalog, 88% to another Galdieria, 18S says new order."""
+    cfg, store = setup(tmp, novelty_needs_genome=needs_genome)
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", [
+        ani_row("bin.3", "new_species", "88.42", "30.8", "GCF_000341285.1", "Galdieria sulphuraria")])
+    _, rep = make_report(cfg, store)
+    m = by(rep["bins"], job="SRR0000002", bin="bin.3")
+    assert m["novelty"] == "new_genus_candidate"            # the marker call is kept in its column
+    assert m["novel_candidate"] == "yes" and m["first_genome"] == "yes"
+    if needs_genome:
+        assert m["call"] == "new_species_candidate"
+        assert "ani_relative_caps_marker_novelty" in m["needs_review"]
+        assert m["novelty_basis"].startswith("capped by genome ANI 88.42% over 30.8% of the bin to Galdieria")
+        assert "markers: new_genus_candidate" in m["novelty_basis"]
+    else:
+        assert m["call"] == "new_genus_candidate"
+
+
+def test_bad_novelty_needs_genome_setting(tmp):
+    raw = base_config(tmp)
+    raw["report"] = {"novelty_needs_genome": "yes"}
+    with pytest.raises(ConfigError, match="novelty_needs_genome"):
+        config_from_dict(raw)
 
 
 def _skani_row(bin, flag, ani="94.10"):
@@ -387,3 +438,34 @@ def test_ani_inputs_use_cleaned_nuclear_contigs(tmp):
         f.unlink()
     # euk_qc ran with --no-fasta: whole bins
     assert ani_inputs(cfg, qc, kept) == {"b1": kept / "b1.fa", "b2": kept / "b2.fa", "b4": kept / "b4.fa"}
+
+
+@pytest.mark.parametrize("caps", [False, True])
+def test_report_two_species_mix_flags_and_caps_hq(tmp, caps):
+    """genome_ani two_species_mix (12% or more of the bin closer to a second species): a review
+    flag on every bin, the share in ani_mix_pct; with [report] mix_caps_hq an HQ bin is graded MQ
+    (over MIMAG's 10%), and without it (the default) the grade stays."""
+    cfg, store = setup(tmp, mix_caps_hq=caps)
+    _, base = make_report(cfg, store)
+    bins = [b for b in base["bins"] if b["job"] == "SRR0000002" and b["kind"] == "nuclear_bin"]
+    assert any(b["tier"] == "HQ" for b in bins)
+    rows = [dict(ani_row(b["bin"], "known_species", "97.30", "80.0", "GCA_9.1", "Microchloropsis gaditana",
+                         flags="two_species_mix"), second_closer_pct="38.2", mix_with="Microchloropsis salina")
+            for b in bins]
+    write_ani(cfg.results_dir / "SRR0000002" / "ani", rows)
+    _, rep = make_report(cfg, store)
+    for b in bins:
+        m = by(rep["bins"], job="SRR0000002", bin=b["bin"])
+        assert "ani_two_species_mix" in m["needs_review"]
+        assert m["ani_mix_pct"] == "38.2" and m["ani_mix_with"] == "Microchloropsis salina"
+        assert m["qc_tier"] == b["qc_tier"]
+        capped = caps and b["tier"] == "HQ"
+        assert m["tier"] == ("MQ" if capped else b["tier"])
+        assert ("two_species_mix_caps_hq" in m["needs_review"]) == capped
+
+
+def test_bad_mix_caps_hq_setting(tmp):
+    raw = base_config(tmp)
+    raw["report"] = {"mix_caps_hq": "yes"}
+    with pytest.raises(ConfigError, match="mix_caps_hq"):
+        config_from_dict(raw)
