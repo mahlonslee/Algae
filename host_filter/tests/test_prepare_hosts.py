@@ -471,3 +471,14 @@ def test_crlf_files_stay_crlf():
     text = "[run]\r\nthreads = 8\r\n\r\n[host]\r\ndefault = []\r\n\r\n[place]\r\ntree = 'x'\r\n"
     new = ph.replace_host_tables(text, "[host]\ndefault = [\"human\"]\n")
     assert "\n" not in new.replace("\r\n", "")
+
+
+def test_host_sketch_leaves_out_kmers_shared_with_its_algae(ncbi, tmp_path):
+    shared, plant, alga = rand_seq(2_000, 51), rand_seq(200_000, 52), rand_seq(80_000, 53)
+    hosts = {
+        "alga": publish(ncbi, "alga", "GCA_000000051.1", [("a1", alga + shared)], role="check"),
+        "plant": publish(ncbi, "plant", "GCA_000000052.1", [("chr1", plant + shared)], checks=["alga"]),
+    }
+    hsk = ph.build_host(tmp_path / "db", hosts["plant"], hosts, 1, False, log=lambda *a: None)
+    q = write_fasta(tmp_path / "q.fa", [("rrna", shared), ("plant", plant[:5_000])])
+    assert {r.contig: r.call for r in screen([q], [Sketch.read(hsk)])} == {"rrna": "clean", "plant": "host"}

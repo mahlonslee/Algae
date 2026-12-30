@@ -317,3 +317,28 @@ def test_clean_dir_output_clashes_and_stale_host_file(tmp_path, contigs, host_fa
     assert main(["screen", "--contigs", str(only_alga), "--sketch", str(hsk), "--out", str(tmp_path / "o.tsv"),
                  "--clean-dir", str(clean)]) == 0
     assert sorted(p.name for p in clean.iterdir()) == ["bin.2.fa"]
+
+
+def _ssu(tmp_path, *names):
+    """One FASTA per 18S gene (public INSDC records, tests/data/ssu_18S.fa)."""
+    from pathlib import Path
+    from host_filter.sketch import read_fasta_bytes
+    seqs = dict(read_fasta_bytes(Path(__file__).parent / "data" / "ssu_18S.fa"))
+    return [write_fasta(tmp_path / f"{n}.fa", [(n, next(s for k, s in seqs.items() if k.startswith(n)).decode())])
+            for n in names]
+
+
+def test_green_algal_18s_is_not_plant_host(tmp_path):
+    plant, chlorella, chlamy, ostreo = _ssu(tmp_path, "arabidopsis", "chlorella", "chlamydomonas", "ostreococcus")
+    sk = build([plant], "plant", subtract=[build([chlorella], "chlorella")])
+    calls = {r.contig.split("_")[0]: r.call for r in screen([plant, chlorella, chlamy, ostreo], [sk])}
+    assert calls == {"arabidopsis": "host", "chlorella": "clean", "chlamydomonas": "clean", "ostreococcus": "clean"}
+
+
+def test_subtract_on_the_command_line(tmp_path, capsys):
+    plant, chlorella = _ssu(tmp_path, "arabidopsis", "chlorella")
+    assert main(["build", "--fasta", str(chlorella), "--name", "alga", "--out", str(tmp_path / "a.hsk")]) == 0
+    args = ["build", "--fasta", str(plant), "--name", "plant", "--out", str(tmp_path / "p.hsk")]
+    assert main(args + ["--subtract", str(tmp_path / "a.hsk")]) == 0
+    assert Sketch.read(tmp_path / "p.hsk").meta["subtracted"] == ["alga"]
+    assert main(args + ["--scaled", "50", "--subtract", str(tmp_path / "a.hsk")]) == 2    # coarser: refused

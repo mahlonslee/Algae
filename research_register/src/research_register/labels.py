@@ -69,7 +69,7 @@ def _kv(text: str) -> dict:
 
 
 def label_for(verdict: str, history: list[dict]) -> dict:
-    pipe = next((e for e in history if e["source"] == "pipeline"), None)
+    pipe = next((e for e in reversed(history) if e["source"] == "pipeline"), None)     # the latest run
     kv = _kv(pipe["result"]) if pipe else {}
     placement = kv.get("nuclear_taxon") or kv.get("plastid_taxon") or kv.get("mito_taxon") or ""
     basis_txt = kv.get("novelty_basis", "")
@@ -125,7 +125,7 @@ def _reference_fields(kv: dict, history: list[dict], genome, lab: dict, conflict
     if lab["material_status"] != "ORGANISM":
         out["display_name"] = {"ARTEFACT": "Artefact", "HOST": "Host or contaminant DNA", "NOT_ALGAL": "Not algal"}[lab["material_status"]] + f" ({what})"
         return out
-    pipe = next((e for e in history if e["source"] == "pipeline"), {})
+    pipe = next((e for e in reversed(history) if e["source"] == "pipeline"), {})
     marker_rows = [e for e in history if e["source"] in MARKER_SOURCES and e.get("value")]
     if genome:
         out.update(closest_named_reference=kv.get("ani_organism", ""), reference_accession=pipe.get("target", ""),

@@ -325,3 +325,59 @@ def test_migration_failure_keeps_original(reg, monkeypatch):
     reg.add(job="S", bin="b", source="manual", result="y")  # a retry works and keeps both backups
     assert [r["result"] for r in reg.entries()] == ["x", "y"]
     assert len(list(reg.root.glob("evidence.tsv.bak-*"))) == 2
+
+
+def test_rejected_bin_is_not_seeded_as_a_candidate(reg, tmp_path):
+    p = tmp_path / "b.tsv"
+    p.write_text("job\tbin\tkind\ttier\tnovelty\tcall\tani_call\n"
+                 "S1\tb1\tnuclear_bin\trejected\tnew_species_candidate\trejected\t\n", encoding="utf-8")
+    seed_from_pilot(reg, p, "run1")
+    assert reg.rebuild_verdicts()[0]["verdict"] == "unresolved"
+
+
+def test_add_after_a_line_without_line_end(reg):
+    reg.add(job="S", bin="b1", source="manual", verdict_after="not_algal", reason="first")
+    reg.evidence_path.write_bytes(reg.evidence_path.read_bytes().rstrip(b"\r\n"))
+    reg.add(job="S", bin="b2", source="manual", verdict_after="artefact", reason="second")
+    assert [(e["bin"], e["verdict_after"]) for e in reg.entries()] == [("b1", "not_algal"), ("b2", "artefact")]
+
+
+def test_rebuild_waits_for_a_writer(reg):
+    reg.add(job="S", bin="b", source="manual", verdict_after="artefact", reason="x")
+    reg.lock_timeout = 0.2
+    with reg._lock():
+        with pytest.raises(TimeoutError):
+            reg.rebuild_verdicts()
+    assert reg.rebuild_verdicts()[0]["verdict"] == "artefact"
+
+
+def test_raw_file_name_is_safe(reg):
+    raw = reg.freeze_raw("mgdb", "../../S", "co:b|1", {"hits": []}, "q")
+    assert raw.startswith("raw/mgdb/") and raw.count("/") == 2 and ":" not in raw and "|" not in raw
+    assert (reg.root / raw).is_file()
+
+
+def test_cut_off_raw_write_is_not_kept(reg, monkeypatch):
+    from pathlib import Path
+    real = Path.write_text
+
+    def cut(self, text, **kw):
+        real(self, text[:3], **kw)
+        raise OSError("disk full")
+    monkeypatch.setattr(Path, "write_text", cut)
+    with pytest.raises(OSError):
+        reg.freeze_raw("mgdb", "S", "b", {"hits": [1]}, "q")
+    monkeypatch.setattr(Path, "write_text", real)
+    raw = reg.freeze_raw("mgdb", "S", "b", {"hits": [1]}, "q")
+    assert "hits" in (reg.root / raw).read_text(encoding="utf-8")
+
+
+def test_labels_use_the_latest_pipeline_run(reg):
+    from research_register.labels import label_for
+    reg.add(job="S", bin="b", source="pipeline", method="pilot:run1", verdict_after="candidate_new_species",
+            result="kind=nuclear_bin; nuclear_taxon=Chlorella", reason="r")
+    reg.add(job="S", bin="b", source="pipeline", method="pilot:run2", verdict_after="known_species", target="GCA_9",
+            result="kind=nuclear_bin; nuclear_taxon=Bathycoccus; ani=99.1; ani_af=80; ani_organism=Bathycoccus prasinos",
+            reason="r")
+    lab = label_for(reg.rebuild_verdicts()[0]["verdict"], reg.history("S", "b"))
+    assert lab["taxonomic_placement"] == "Bathycoccus" and lab["reference_accession"] == "GCA_9"

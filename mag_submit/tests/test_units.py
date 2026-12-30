@@ -172,3 +172,28 @@ def test_merge_sources():
     m = merge_sources(old, new)
     assert m[0]["collection_date"] == "2019" and m[0]["depth"] == "5 m" and m[1]["run"] == "SRR2"
     assert merge_sources(old, new, refresh=True)[0]["collection_date"] == "2020"
+
+
+def test_names_from_euk_qc_lineage_and_unnamed_species():
+    """euk_qc's own lineage has rank prefixes; an unnamed published species still gives its genus."""
+    lin = "d__Eukaryota;k__Viridiplantae;p__Chlorophyta;c__Mamiellophyceae"
+    p = propose({"qc_lineage": lin}, {})
+    assert p["organism_proposed"] == "Mamiellophyceae sp." and p["name_rank"] == "class"
+    assert p["lineage"] == "Eukaryota;Viridiplantae;Chlorophyta;Mamiellophyceae"
+    p = propose({"qc_lineage": lin, "ani_call": "known_species", "ani_organism": "Ostreococcus sp. Co_Eukbin6",
+                 "ani": "99.81"}, {})
+    assert p["organism_proposed"] == "Ostreococcus sp." and p["name_rank"] == "genus"
+    p = propose({"qc_lineage": lin, "ani_call": "known_species", "ani_organism": "uncultured Bathycoccus"}, {})
+    assert p["organism_proposed"] == "Bathycoccus sp."
+    p = propose({"qc_lineage": lin, "ani_call": "new_species", "ani_organism": "Ostreococcus sp. Co_Eukbin6"}, {})
+    assert p["organism_proposed"] == "Mamiellophyceae sp."
+
+
+def test_a_class_or_order_in_an_ncbi_name_is_not_a_genus():
+    """'Trebouxiophyceae sp. KSI-1' gave the name 'Trebouxiophyceae sp.' at rank genus, over the bin's own genus."""
+    row = {"ani_call": "known_species", "ani_organism": "Trebouxiophyceae sp. KSI-1", "ani": "99.1",
+           "qc_lineage": "d__Eukaryota;p__Chlorophyta;c__Trebouxiophyceae;g__Chlorella"}
+    p = propose(row, {})
+    assert (p["organism_proposed"], p["name_rank"]) == ("Chlorella sp.", "genus")
+    p = propose({**row, "qc_lineage": "d__Eukaryota;p__Chlorophyta;c__Trebouxiophyceae"}, {})
+    assert (p["organism_proposed"], p["name_rank"]) == ("Trebouxiophyceae sp.", "class")

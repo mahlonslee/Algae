@@ -205,9 +205,18 @@ class Register:
         }
         row = {k: _clean(v) for k, v in row.items()}
         row["entry_id"] = self._next_entry_id()
+        # a write cut short, or a hand edit, can leave the last line without its line end: the new
+        # row would then be glued to it and both lost
+        with open(self.evidence_path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            glue = f.read(1) != b"\n"
         with open(self.evidence_path, "a", encoding="utf-8", newline="") as f:
+            if glue:
+                f.write("\r\n")
             csv.DictWriter(f, EVIDENCE_FIELDS, delimiter="\t", restval="").writerow(row)
-        self.rebuild_verdicts()
+            f.flush()
+            os.fsync(f.fileno())
+        self._rebuild_locked()
         return row
 
     def freeze_raw(self, source: str, job: str, bin_: str, payload, label: str = "") -> str:
@@ -218,15 +227,25 @@ class Register:
         h = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
         day = now_utc()[:10]
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)[:40]
-        name = f"{day}_{job}_{bin_}{'_' + safe if safe else ''}_{h}.json"
+        # job and bin come here before add() has checked them; ':' and '/' must not reach a file name
+        who = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{job}_{bin_}")
+        name = f"{day}_{who}{'_' + safe if safe else ''}_{h}.json"
         d = self.root / "raw" / source
         d.mkdir(parents=True, exist_ok=True)
         p = d / name
         if not p.exists():
-            p.write_text(text, encoding="utf-8")
+            tmp = p.with_name(p.name + ".tmp")      # a cut-off write must not stay as the frozen result
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, p)
         return str(p.relative_to(self.root)).replace("\\", "/")
 
     def rebuild_verdicts(self) -> list[dict]:
+        """Rebuild verdicts.tsv from the evidence. Under the lock: otherwise a reader that started
+        before another writer's add could put its older table over the newer one."""
+        with self._lock():
+            return self._rebuild_locked()
+
+    def _rebuild_locked(self) -> list[dict]:
         cur: dict[tuple, dict] = {}
         counts: dict[tuple, int] = {}
         for e in self.entries():
@@ -276,7 +295,9 @@ def seed_from_pilot(reg: Register, bins_tsv: str | os.PathLike, run_label: str,
                 continue
             if (r["job"], r["bin"]) in done:
                 continue
-            verdict = PIPELINE_MAP.get(call) or PIPELINE_MAP.get(r.get("novelty", ""))
+            verdict = PIPELINE_MAP.get(call)
+            if verdict is None and call != "rejected":     # a rejected bin's novelty is not a candidate
+                verdict = PIPELINE_MAP.get(r.get("novelty", ""))
             unmapped = verdict is None  # e.g. call "unplaced": no register mapping, so it is recorded as unresolved
             verdict = verdict or "unresolved"
             if r.get("ani_call") == "no_close_genome" and verdict == "known_species":

@@ -6,6 +6,7 @@ and then uploads (NCBI Submission Portal, ENA Webin or genome_uploader).
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from pathlib import Path
 from . import derep as derep_mod
 from . import fasta as fa
 from .config import Config
-from .metadata import (HABITAT_DEFAULTS, deg, ena_metagenomes, is_missing, metagenome_for, ncbi_latlon,
+from .metadata import (HABITAT_DEFAULTS, deg, ena_date, ena_metagenomes, is_missing, metagenome_for, ncbi_latlon,
                        parse_latlon, split_geo, valid_date)
 from .naming import propose
 from .pilot import Pilot, bin_files, job_for, qc_tier
@@ -70,6 +71,7 @@ class Mag:
     files: object = None
     clean: fa.CleanResult | None = None
     excluded_organelle: int = 0
+    fingerprint: str = ""
     meta: dict = field(default_factory=dict)
     prov: dict = field(default_factory=dict)
     names: dict = field(default_factory=dict)
@@ -108,6 +110,14 @@ def _select(m: Mag, cfg: Config) -> None:
         m.status, m.reason = "hold", f"flagged for review: {r.get('needs_review')}"
 
 
+def _fingerprint(contigs) -> str:
+    """Identity of a bin's nuclear contigs: order, names and case do not matter."""
+    h = hashlib.sha1()
+    for d in sorted(hashlib.sha1(c.seq.encode()).hexdigest() for c in contigs):
+        h.update(d.encode())
+    return h.hexdigest()[:16]
+
+
 def _registry(out: Path) -> dict[str, str]:
     return {f"{r['job']}:{r['bin']}": r["isolate"] for r in read_tsv(out / "isolates.tsv")
             if r.get("job") and r.get("isolate")}
@@ -141,6 +151,7 @@ def _load_sequences(m: Mag, cfg: Config, pilot: Pilot) -> None:
                                            "(job not archived, or euk_qc ran without FASTA output)")
         return
     contigs = fa.read_fasta(f.nuclear)
+    m.fingerprint = _fingerprint(contigs)
     if cfg.select["organelles"]:
         for p, loc in ((f.plastid, "chloroplast"), (f.mitochondrion, "mitochondrion")):
             if p:
@@ -219,14 +230,20 @@ def _quality_checks(m: Mag, cfg: Config) -> None:
 def _value(vals: list[tuple[str, str]], fieldname: str, m: Mag,
            fallback: list[tuple[str, str]] = ()) -> tuple[str, str]:
     """The source BioSamples' value (one per run); the shortlist's only when no run has one.
-    Warns when the runs of a co-assembly disagree."""
+    When the runs of a co-assembly disagree the field is left empty, as genome_uploader does: one
+    run's date or coordinates are not the co-assembly's. A value only some runs have is used, with a warning."""
     for group in (vals, fallback):
         good = [(v, p) for v, p in group if v and not is_missing(v)]
         if not good:
             continue
         distinct = list(dict.fromkeys(v for v, _ in good))
         if len(distinct) > 1:
-            m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"runs differ: {' | '.join(distinct[:4])}; the first is used")
+            m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"runs differ: {' | '.join(distinct[:4])}; "
+                                                              "left empty, set it in overrides.tsv")
+            return "", ""
+        if len(good) < len(group):
+            m.check(BOTH, WARN, f"co-assembly_{fieldname}", f"only {len(good)} of {len(group)} runs give a value "
+                                                              f"({distinct[0]}): confirm it holds for all")
         return good[0]
     return "", ""
 
@@ -257,7 +274,7 @@ def _metadata(m: Mag, cfg: Config, sources: dict[str, dict], accepted: set[str],
     put("isolation_source", *_value([(s.get("isolation_source", ""), "source BioSample") for s in src],
                                     "isolation_source", m, [(s.get("source", ""), "shortlist") for s in sl]))
     for k in ("env_broad_scale", "env_local_scale", "env_medium"):
-        if not meta[k] and defaults.get(k):
+        if not meta[k] and defaults.get(k) and not any(c["check"] == f"co-assembly_{k}" for c in m.checks):
             put(k, defaults[k], f"suggested from habitat {habitat}")
     org_src = next((s.get("source_organism") for s in src if s.get("source_organism")), "")
     origin = "source BioSample"
@@ -410,6 +427,22 @@ def _derep_report_text(m: Mag) -> str:
 # --------------------------------------------------------------------------- outputs
 
 
+def _claims_hq(r: dict) -> bool:
+    """May the deposit call this MAG high quality? euk_qc can grade HQ on completeness relative to the
+    lineage's own gene list, while the deposit states the raw figure. The archives (and genome_uploader,
+    from completeness, contamination and rRNA_presence) judge by the stated figures, so HQ needs both."""
+    comp, cont = _f(r.get("completeness")), _f(r.get("contamination"))
+    return qc_tier(r) == "HQ" and comp is not None and comp >= 90 and cont is not None and cont <= 5
+
+
+def _rrna_for_uploader(m: Mag) -> bool:
+    """genome_uploader calls a MAG high quality when it is >= 90% complete, <= 5% contaminated and
+    rRNA_presence is True. So rRNA is left out for a MAG with such figures that we do not claim as HQ."""
+    comp, cont = _f(m.row.get("completeness")), _f(m.row.get("contamination"))
+    would_be_hq = comp is not None and comp >= 90 and cont is not None and cont <= 5
+    return bool((m.files.qc.get("nuclear_rrna") or "").strip()) and (_claims_hq(m.row) or not would_be_hq)
+
+
 def _q(v) -> str:
     x = _f(v)
     return f"{x:g}" if x is not None else ""
@@ -420,7 +453,6 @@ def _ncbi_rows(mags: list[Mag], cfg: Config) -> tuple[list[dict], list[dict], li
     bios, genomes, tax = [], [], []
     for m in mags:
         me, n, r = m.meta, m.names, m.row
-        tier = qc_tier(r)
         desc = (f"Eukaryotic algal metagenome-assembled genome from SRA run(s) {', '.join(m.jobinfo.runs)}"
                 f" ({me.get('bioprojects', '')}); {'third-party data, ' if p['third_party'] else ''}"
                 f"{r.get('completeness')}% complete by {mt['completeness_software']}")
@@ -439,7 +471,7 @@ def _ncbi_rows(mags: list[Mag], cfg: Config) -> tuple[list[dict], list[dict], li
             "metagenome_source": me.get("metagenome", ""),
             "sample_type": "metagenomic assembly",
             "depth": me.get("depth", ""),
-            "assembly_qual": "High-quality draft genome" if tier == "HQ" else "Medium-quality draft genome",
+            "assembly_qual": "High-quality draft genome" if _claims_hq(r) else "Medium-quality draft genome",
             "assembly_software": " ".join(x for x in (mt["assembly_software"], mt["assembly_software_version"]) if x),
             "binning_software": " ".join(x for x in (mt["binning_software"], mt["binning_software_version"]) if x),
             "bin_param": mt["binning_parameters"],
@@ -517,13 +549,13 @@ def _ena_sample_sheet(mags: list[Mag], cfg: Config) -> str:
             "project name": p["title"],
             "sequencing method": me.get("instrument_model") or me.get("platform", ""),
             "assembly software": " ".join(x for x in (mt["assembly_software"], mt["assembly_software_version"]) if x),
-            "assembly quality": HQ_TEXT if qc_tier(r) == "HQ" else MQ_TEXT,
+            "assembly quality": HQ_TEXT if _claims_hq(r) else MQ_TEXT,
             "binning software": " ".join(x for x in (mt["binning_software"], mt["binning_software_version"]) if x),
             "binning parameters": mt["binning_parameters"],
             "completeness software": mt["completeness_software"],
             "completeness score": _q(r.get("completeness")), "contamination score": _q(r.get("contamination")),
             "isolation_source": me.get("isolation_source") or ENA_MISSING,
-            "collection date": me.get("collection_date") or ENA_MISSING,
+            "collection date": ena_date(me.get("collection_date", "")) or ENA_MISSING,
             "geographic location (country and/or sea)": country or ENA_MISSING,
             "geographic location (region and locality)": region,
             "geographic location (latitude)": deg(ll[0]) if ll else ENA_MISSING,
@@ -646,6 +678,9 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
             overrides[r["isolate"]] = r
     accepted = ena_metagenomes()
 
+    prints = {f"{r['job']}:{r['bin']}": r.get("nuclear_sha1", "") for r in read_tsv(out / "isolates.tsv")
+              if r.get("job")}
+
     mags = []
     for r in cand:
         key = f"{r['job']}:{r['bin']}"
@@ -670,6 +705,14 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
         _load_sequences(m, cfg, pilot)
         if m.clean is None:
             continue
+        old = prints.get(m.key, "")
+        if old and old != m.fingerprint:
+            m.check(BOTH, FAIL, "bin_changed", f"{m.key} holds other contigs than when {m.isolate} was assigned (the "
+                                               "job was run again?). Check that it is the same organism and that its "
+                                               "overrides.tsv row still fits, then clear its nuclear_sha1 cell in "
+                                               "isolates.tsv; otherwise give it a new isolate name there")
+        else:
+            prints[m.key] = m.fingerprint
         _quality_checks(m, cfg)
         _metadata(m, cfg, sources, accepted, ov)
         _names(m, ov)
@@ -685,8 +728,9 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
     write_tsv(out / "mags.tsv", MAG_COLUMNS, [_mag_row(m) for m in listed]
               + [_mag_row(m) for m in mags if not m.isolate])
     write_tsv(out / "checks.tsv", CHECK_COLUMNS, [c for m in listed for c in m.checks])
-    write_tsv(out / "isolates.tsv", ["isolate", "job", "bin"],
-              sorted(({"isolate": v, "job": k.split(":", 1)[0], "bin": k.split(":", 1)[1]} for k, v in reg.items()),
+    write_tsv(out / "isolates.tsv", ["isolate", "job", "bin", "nuclear_sha1"],
+              sorted(({"isolate": v, "job": k.split(":", 1)[0], "bin": k.split(":", 1)[1],
+                       "nuclear_sha1": prints.get(k, "")} for k, v in reg.items()),
                      key=lambda x: x["isolate"]))
     if not (out / "overrides.tsv").exists():
         write_tsv(out / "overrides.tsv", OVERRIDE_COLUMNS,
@@ -748,7 +792,7 @@ def build(cfg: Config, pilot: Pilot, *, write_fasta: bool = True, log=print) -> 
                 "broad_environment": m.meta.get("env_broad_scale") or ENA_MISSING,
                 "local_environment": m.meta.get("env_local_scale") or ENA_MISSING,
                 "environmental_medium": m.meta.get("env_medium") or ENA_MISSING,
-                "rRNA_presence": "True" if (m.files.qc.get("nuclear_rrna") or "").strip() else "False",
+                "rRNA_presence": "True" if _rrna_for_uploader(m) else "False",
                 "NCBI_lineage": m.names.get("ena_taxid") or m.names.get("lineage", ""),
                 "chromosome_level": "True" if ch else "False",
             })

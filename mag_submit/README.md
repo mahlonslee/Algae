@@ -31,7 +31,7 @@ Run `build` again whenever the report changes or after editing a table below; it
 
 ### 1. What gets taken
 
-Only nuclear bins in tier HQ or MQ are considered. The tier is euk_qc's own (the `qc_tier` column of `pilot_bins.tsv`, or `tier` in a report written before that column existed). The pilot report can raise a bin from MQ to HQ when placement found its nuclear 18S, but euk_qc found no rRNA gene in it, so it is submitted as MQ (medium quality, `rRNA_presence` False). Of those:
+Only nuclear bins in tier HQ or MQ are considered. The tier is euk_qc's own (the `qc_tier` column of `pilot_bins.tsv`, or `tier` in a report written before that column existed). The pilot report can raise a bin from MQ to HQ when placement found its nuclear 18S, but euk_qc found no rRNA gene in it, so it is submitted as MQ (medium quality, `rRNA_presence` False). A bin that euk_qc graded HQ on relative completeness but whose stated completeness is under 90% is also described as medium quality, because the archives judge by the stated figure. Of those:
 
 | Status | When |
 |---|---|
@@ -50,7 +50,7 @@ Only nuclear bins in tier HQ or MQ are considered. The tier is euk_qc's own (the
 | `SUMMARY.md` | Counts, why bins were left out, held bins, blocking problems, and what is still to do |
 | `mags.tsv` | One row per MAG: status and why, `ncbi` / `ena` (yes, or what blocks it), `todo`, quality, size, N50, coverage, names, metadata and where each value came from (`provenance`) |
 | `checks.tsv` | Every check per MAG and archive: PASS, WARN (to do before upload) or FAIL (blocks that archive) |
-| `isolates.tsv` | Isolate names. Kept between runs, so ALGMAG0001 stays the same genome. Never edit or delete this file once anything is submitted |
+| `isolates.tsv` | Isolate names. Kept between runs, so ALGMAG0001 stays the same genome. Never edit or delete this file once anything is submitted. `nuclear_sha1` records the contigs each name was given to: if a job is run again and its bin holds other contigs, the `bin_changed` check blocks it until you have looked and cleared that cell |
 | `overrides.tsv` | Your corrections, one row per MAG (written once, then only read): `status`, `organism_ncbi`, `organism_ena`, `ena_taxid`, and any metadata field |
 | `contig_map.tsv` | New contig name → original contig, file, organelle location, and whether it is in each archive's FASTA |
 
