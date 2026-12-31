@@ -34,6 +34,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .fasta import read_fasta, write_fasta
+from .mosaic import MosaicParams, check_mosaics
 from .newick import parse_newick
 from .refdb import RefSet
 from .taxonomy import (
@@ -43,6 +44,7 @@ from .taxonomy import (
     consistent,
     lca,
     is_placeholder,
+    is_unnamed_species,
     lineage_to_str,
     majority_lineage,
 )
@@ -52,7 +54,9 @@ from .tools import Toolbox, run, run_blast
 @dataclass
 class PlaceParams:
     blast_task: str = "dc-megablast"
-    max_target_seqs: int = 250
+    # As many as the calibration's first pass. BLAST keeps the highest-scoring hits, not the most
+    # identical, so a short list can miss the closest reference and the ties that should shorten a name.
+    max_target_seqs: int = 1000
     min_query_cov: float = 0.7  # alignment must span this share of the query
     tie_window: float = 0.5  # percent identity below the best still counted
     # Near-identical hits only: when the best identity reaches
@@ -70,6 +74,7 @@ class PlaceParams:
     n_neighbours: int = 15  # closest references (one per species) in the tree
     use_backbone: bool = True
     tree: str = "fasttree"  # fasttree | iqtree | none
+    check_mosaics: bool = True  # look for chimeras and too-short references (mosaic.py)
     trim_gap_frac: float = 0.5  # drop alignment columns with more gaps than this
     threads: int = 4
     # References longer than this are left out of trees: they carry introns
@@ -107,6 +112,10 @@ class Placement:
     nearest_distance: float | None = None
     tree_file: str = ""
     flags: list[str] = field(default_factory=list)
+    chimera_parents: list[str] = field(default_factory=list)  # left and right parent, when possible_chimera
+    chimera_breakpoint: int | None = None
+    closer_partial_ref: str = ""  # when closer_partial_reference
+    closer_partial_identity: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -165,11 +174,10 @@ def classify(hits: list[Hit], ref: RefSet, p: PlaceParams, pl: Placement) -> lis
     pl.blast_lineage = lineage_to_str(lineage)
     pl.blast_rank = RANKS[len(lineage) - 1] if lineage else ""
     pl.novelty = th.novelty(best.pident)
-    # PR2 names environmental sequences '<taxon>_sp.' or '<taxon>_X...'. A
-    # close match to one of those means "seen before, never named or
+    # PR2 names environmental sequences '<taxon>_sp.' or '<taxon>_X...', and
+    # GenBank '<genus>_sp._<strain>' or 'uncultured_<genus>'. A close match to one of those means "seen before, never named or
     # genome-sequenced", which is worth knowing before claiming novelty.
-    species = ref.taxonomy[best.ref][-1]
-    if species.endswith("_sp.") or "_X" in species:
+    if is_unnamed_species(ref.taxonomy[best.ref][-1]):
         pl.flags.append("best_hit_unnamed")
     return valid
 
@@ -311,6 +319,8 @@ def place_markers(
                     break
             wanted[qn] = neighbours
             placements.append((qn, pl))
+        if p.check_mosaics:
+            _check_mosaics(placements, seqs, ref, tools, p, work_dir)
         if p.tree != "none":
             needed = set(ref.backbone if p.use_backbone and not ref.backbone_alignment() else [])
             for ids in wanted.values():
@@ -335,6 +345,25 @@ def place_markers(
     finally:
         if own_tmp is not None:
             own_tmp.cleanup()
+
+
+def _check_mosaics(placements: list[tuple[str, Placement]], seqs: dict[str, str], ref: RefSet, tools: Toolbox,
+                   p: PlaceParams, work: Path) -> None:
+    """Flag low identities that come from a chimera or a too-short reference.
+    Loci already at known-species identity are skipped: they claim nothing."""
+    doubtful = {qn: pl for qn, pl in placements if pl.novelty != "known_species"}
+    results = check_mosaics({qn: seqs[qn] for qn in doubtful}, {qn: pl.best_ref for qn, pl in doubtful.items()},
+                            ref, tools, work, MosaicParams(threads=p.threads))
+    for qn, r in results.items():
+        pl = doubtful[qn]
+        if r.chimera:
+            pl.flags.append("possible_chimera")
+            pl.chimera_parents = [r.left_ref, r.right_ref]
+            pl.chimera_breakpoint = r.breakpoint
+        if r.partial_ref:
+            pl.flags.append("closer_partial_reference")
+            pl.closer_partial_ref = r.partial_ref
+            pl.closer_partial_identity = r.partial_identity
 
 
 def _rename_leaves(newick: str, leaf_to_ref: dict[str, str], ref: RefSet) -> str:
