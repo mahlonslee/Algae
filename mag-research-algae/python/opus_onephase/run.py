@@ -25,6 +25,7 @@ from .graph import assert_writable, load_named
 from .features import load_features
 from . import engine as E
 from . import rust_bridge as _rb
+from .replicon_filter import euk_rescue
 
 
 def polymer_members(st, P, recruits: dict = None):
@@ -85,6 +86,53 @@ def polymer_members(st, P, recruits: dict = None):
                     "scg_present": int((st.MK[lab] > 0.3).sum()),
                     **({"n_recruited": int(len(rec))} if rec is not None and len(rec) else {})}
     return labs, members, meta, shared
+
+
+def split_by_depth(g, nd, P, members: dict, meta: dict, shared: dict) -> list:
+    """Split each eukaryote-positive polymer that holds two depth populations (depth_split.py) into the part with
+    more eukaryote markers (keeps the bin name) and the other part (name + 'd'). Members, meta and shared flags are
+    edited in place; returns the split records (also in meta[b]["depth_split"])."""
+    from .depth_split import depth_split
+    if P.depth_split_min_hi_bp <= 0 or not E.euk_on(nd, P):
+        return []
+    dep = g.depth.sum(1)
+    out = []
+    for b in list(members):
+        idx, cp, other = members[b]
+        idx = np.asarray(idx, np.int64)
+        if float(g.length[idx].sum()) < P.depth_split_min_hi_bp + 5e6:
+            continue
+        s = depth_split(dep[idx], g.length[idx], min_hi_bp=P.depth_split_min_hi_bp, min_ratio=P.depth_split_min_ratio)
+        if s is None:
+            continue
+        hi = s.pop("hi")
+        n_hi = int((E.euk_vec(nd, idx[hi]) > 0.3).sum())
+        n_lo = int((E.euk_vec(nd, idx[~hi]) > 0.3).sum())
+        if max(n_hi, n_lo) < P.euk_min_present:
+            continue
+        keep = hi if n_hi >= n_lo else ~hi
+        cp = np.asarray(cp).copy()
+        other = np.asarray(other)
+        sh = np.asarray(shared[b])
+        # the engine's double memberships (copies 2) were read against the merged polymer's depth: within each part,
+        # a unitig keeps 2 copies only if its depth is >= 1.65x that part's own flow scale
+        lam_part = np.where(hi, s["lam_hi"], s["lam_lo"])
+        cp = np.where((cp >= 2) & (dep[idx] < 1.65 * lam_part), 1, cp)
+        nb = b + "d"
+        members[nb] = (idx[~keep], cp[~keep], other[~keep])
+        shared[nb] = sh[~keep]
+        members[b] = (idx[keep], cp[keep], other[keep])
+        shared[b] = sh[keep]
+        rec = {**s, "euk_present_hi": n_hi, "euk_present_lo": n_lo, "kept_part": "hi" if n_hi >= n_lo else "lo",
+               "other_part": nb}
+        meta[nb] = {**{k: v for k, v in meta[b].items() if k in ("label",)}, "depth_split_of": b,
+                    "unitigs": int(len(members[nb][0]))}
+        meta[b] = {**meta[b], "depth_split": rec, "unitigs": int(len(members[b][0]))}
+        out.append({"bin": b, **rec})
+        print(f"[depth_split] {b}: {s['hi_bp'] / 1e6:.1f} Mb at {s['lam_hi']}x and {s['lo_bp'] / 1e6:.1f} Mb at "
+              f"{s['lam_lo']}x (cut {s['cut']}x); eukaryote markers {n_hi} / {n_lo}; kept the "
+              f"{rec['kept_part']} part, the other is {nb}", flush=True)
+    return out
 
 
 def small_circle_bins(g, st, P, members: dict) -> dict:
@@ -183,6 +231,7 @@ def emit_walk_bins(g, f, uemb, nd, st, P, out: Path, extra: dict, *, tier: str, 
     from .readout import write_bins
     from .replicon_filter import DiploidParams, GateParams, ReducedParams, SplitParams, StrainParams, apply_filter
     labs, members, meta, shared = polymer_members(st, P, recruits)
+    split_by_depth(g, nd, P, members, meta, shared)
     tr = WalkTracer(g, backend=backend)
     tk = dict(tracer_kw or {})
     tk.setdefault("join_policy", P.join_policy)
@@ -263,15 +312,23 @@ def emit_walk_bins(g, f, uemb, nd, st, P, out: Path, extra: dict, *, tier: str, 
         if (ek > 0.3).sum() >= P.euk_min_present:
             print(f"[euk_markers] {b}: {int((ek > 0.3).sum())} markers present, median summed weight "
                   f"{np.median(ek[ek > 0.3]):.3f}, duplication {E.scg_dup_sum(ek, 1.0 + P.scg_slack):.2f}", flush=True)
+        why = euk_rescue(reject[b], int((ek > 0.3).sum()), P.euk_rescue_min)
+        if why:
+            n_ek = int((ek > 0.3).sum())
+            dup_ek = float(E.scg_dup_sum(ek, 1.0 + P.scg_slack)) / max(n_ek, 1)
+            meta[b]["euk_rescue"] = {"parked_as": reject[b], "euk_present": n_ek, "euk_dup_frac": round(dup_ek, 4)}
+            meta[b]["replicon_filter"]["reason"] = None
+            reject[b] = None
+            print(f"[euk_rescue] {b}: kept, was parked as {why} ({n_ek} eukaryote markers, eukaryote duplication "
+                  f"{dup_ek:.3f}); flagged for QC", flush=True)
+        two = E.two_eukaryotes_flag(nd, P, us)
         if root in ceil:
             c = ceil[root]
-            meta[b]["size_ceiling"] = {"ceiling_mb": round(c["ceiling_bp"] / 1e6, 3), "euk_present": c["euk_present"],
-                                       "euk_dup_frac": c["euk_dup_frac"], "euk_confirmed": c["euk_confirmed"]}
+            meta[b]["size_ceiling"] = E.ceiling_manifest(c, two)
             if us.size and float(nd.length[us].sum()) > P.max_genome_bp_euk:
                 print(f"[ceiling] {b}: {float(nd.length[us].sum()) / 1e6:.1f} Mb, ceiling {c['ceiling_bp'] / 1e6:.0f} Mb, "
                       f"{c['euk_present']} eukaryote markers, duplication {c['euk_dup_frac']:.3f}, "
                       f"confirmed={c['euk_confirmed']}", flush=True)
-        two = E.two_eukaryotes_flag(nd, P, us)
         if two:
             meta[b]["may_hold_two_eukaryotes"] = two
             print(f"[euk_markers] {b} may hold two eukaryotes: {two}", flush=True)
@@ -351,8 +408,8 @@ def main():
                          "(recorded as feature_provenance.features_fresh_or_cached)")
     ap.add_argument("--backend", choices=["rust", "python"], default=None,
                     help="compute backend: 'rust' (default, native bm-onephase) or 'python' (pure Python/Numba)")
-    ap.add_argument("--algae", action="store_true", help="algal profile: no UEMB; genomes up to 150 Mb when the eukaryote markers "
-                    "confirm one eukaryote (else 45 Mb; --set max_genome_bp_euk_pos=200e6 to raise); rejoin split-off eukaryote pieces, "
+    ap.add_argument("--algae", action="store_true", help="algal profile: no UEMB; genomes up to 200 Mb when the eukaryote markers "
+                    "confirm one eukaryote (else 45 Mb; --set max_genome_bp_euk_pos=150e6 to lower); rejoin split-off eukaryote pieces, "
                     "marking those whose depth gap is unexplained; eukaryote markers in the solver (needs --set euk_busco_dirs=...)")
     a = ap.parse_args()
     eff_backend = "rust" if _rb.use_rust(a.backend) else "python"
@@ -365,7 +422,7 @@ def main():
         P.use_uemb, P.euk_join, P.euk_join_require_depth = False, True, False
         # package 4: Chlamydomonas is 111 Mb, Emiliania about 168 Mb; only a bin the eukaryote markers confirm as one
         # eukaryote may pass 45 Mb
-        P.max_genome_bp_euk, P.max_genome_bp_euk_pos = 45e6, 150e6
+        P.max_genome_bp_euk, P.max_genome_bp_euk_pos = 45e6, 200e6   # 200: every package 4 test passed there
         P.euk_markers = True
     for kv in a.set:
         k, v = kv.split("=", 1)

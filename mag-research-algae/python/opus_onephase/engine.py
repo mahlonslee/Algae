@@ -220,6 +220,15 @@ class Params:
     # universal BUSCO markers as extra marker columns of the solver (needs euk_busco_dirs), and what they will do there
     euk_markers: bool = False
     euk_min_present: int = 10            # eukaryote markers present (> 0.3) that make a polymer eukaryote-positive
+    # keep a polymer the replicon gate parked as a soup (soup_scg_dup, soup_shattered, soup_strain) when it carries at
+    # least this many eukaryote markers: the gate's duplication is read on the prokaryote INLOOP markers, which a
+    # eukaryote-dominated bin with bacterial passengers (or a strain mixture) can exceed. The bin is kept and flagged
+    # (meta "euk_rescue"); QC labels its duplication. 0 = off (old behaviour)
+    euk_rescue_min: int = 25
+    # split a eukaryote-positive polymer that holds two depth populations before the walks, so each part gets its own
+    # flow scale and the higher one is not spelled twice (depth_split.py; SRR29605941 / SRR29605940). 0 = off
+    depth_split_min_hi_bp: float = 10e6
+    depth_split_min_ratio: float = 2.5
     euk_gamma: float = 4.0               # nats per marker two eukaryotes both carry, beyond the free ones
     euk_free_frac: float = 0.05          # free duplicates, as a share of the smaller side's markers (at least 1)
     euk_busco_dirs: str = ""             # comma-separated BUSCO folders: the universal set, then the algal lineages
@@ -262,7 +271,7 @@ class Params:
     # max_genome_bp_euk, so the default 0 changes nothing)
     max_genome_bp_euk_pos: float = 0.0
     euk_ceiling_min_present: int = 20
-    euk_ceiling_max_dup: float = 0.10
+    euk_ceiling_max_dup: float = 0.25    # the may_hold_two_eukaryotes flag line; C. reinhardtii sits at 0.088
 
 
 # ----------------------------------------------------------------------------------------------
@@ -2218,6 +2227,15 @@ def bin_ceiling(nd: NodeData, st: State, P: Params, A: int, ek: Optional[Tuple[n
         frac = float(scg_dup_sum(x, euk_ploidy(x)[:, None] + P.scg_slack)[0]) / max(pres, 1)
     return {"ceiling_bp": float(size_ceiling(P, sparse, pos, conf)), "euk_present": pres,
             "euk_dup_frac": round(frac, 4), "euk_confirmed": conf}
+
+
+def ceiling_manifest(c: dict, two: Optional[dict]) -> dict:
+    """The manifest's size_ceiling entry for a bin.  A bin the two-eukaryote flag fires on is not reported as a
+    confirmed eukaryote, even when its ploidy-adjusted duplication passed the ceiling gate (a diploid-looking soup of
+    two genomes).  A label only: the ceiling itself, and every binning decision, are unchanged."""
+    return {"ceiling_mb": round(c["ceiling_bp"] / 1e6, 3), "euk_present": c["euk_present"],
+            "euk_dup_frac": c["euk_dup_frac"], "euk_confirmed": bool(c["euk_confirmed"]) and not two,
+            **({"may_hold_two_eukaryotes": True} if two else {})}
 
 
 def euk_vec(nd: NodeData, nodes: np.ndarray) -> np.ndarray:

@@ -1365,6 +1365,17 @@ def shatter_counterfactual(f: Dict[str, float], S: int, gp: GateParams, stp: Opt
     return {m: gate_decision(f, S, replace(gp, shatter_euk_exempt=m), stp) for m in SHATTER_EXEMPT}
 
 
+EUK_RESCUE_REASONS = ("soup_scg_dup", "soup_shattered", "soup_strain")
+
+
+def euk_rescue(reason, n_euk_present: int, min_present: int):
+    """The park reason to overturn, or None: a soup-parked polymer that carries >= min_present eukaryote markers
+    (min_present 0 = off). Other reasons (small or shattered replicons) are left as they are."""
+    if min_present > 0 and reason in EUK_RESCUE_REASONS and n_euk_present >= min_present:
+        return reason
+    return None
+
+
 def gate_decision(f: Dict[str, float], S: int, gp: GateParams = GateParams(),
                   stp: Optional[StrainParams] = None) -> Optional[str]:
     """None = keep; otherwise the park reason.  stp (S = 1 only): park strain soups the peel could not rescue."""
@@ -1510,7 +1521,8 @@ def apply_filter(g: Graph, f, uemb, members: Dict[str, Tuple[np.ndarray, np.ndar
         from .euk_join import euk_join
         from .euk_markers import lineage_markers
         lin = lineage_markers({b: c.contigs for b, c in cands.items()}, busco_dirs, host_bp=ejp.host_min_bp,
-                              min_bp=ejp.piece_min_bp)
+                              min_bp=ejp.piece_min_bp, seed_bp=ejp.seed_min_bp,
+                              seed_min_universal=ejp.seed_min_universal)
         cands, euk_joins, attached = euk_join(ctx, cands, f.gc, lin, ejp, assemble=asm, tracer=tracer,
                                               tracer_kw=tracer_kw)
         if verbose:

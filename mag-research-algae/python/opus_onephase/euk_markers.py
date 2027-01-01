@@ -129,16 +129,20 @@ def scan_bins(contigs: Dict[str, Sequence], busco_dir: Path, *, threads: int = 8
 
 
 def lineage_markers(contigs: Dict[str, Sequence], busco_dirs: Sequence[str], *, host_bp: float, min_bp: float,
-                    min_universal: int = 20) -> Tuple[Dict[str, str], Dict[str, Dict[str, Counter]], Dict[str, int]]:
+                    min_universal: int = 20, seed_bp: float = 0.0, seed_min_universal: int = 8
+                    ) -> Tuple[Dict[str, str], Dict[str, Dict[str, Counter]], Dict[str, int]]:
     """busco_dirs: the universal set first, then the algal lineage sets.
     -> (host bin -> lineage set, set -> bin -> join-half Counter, set -> join-half size).  A host is a bin of host_bp
-    or more with min_universal universal markers; its lineage set is the one with the most markers in it."""
+    or more with min_universal universal markers; its lineage set is the one with the most markers in it.
+    seed_bp > 0 (euk_join seed hosts): bins from seed_bp up to host_bp with seed_min_universal universal markers are
+    host candidates too, so euk_join can pick a seed among them."""
     bp = {b: sum(len(c[2]) for c in cs) for b, cs in contigs.items()}
-    big = {b: cs for b, cs in contigs.items() if bp[b] >= host_bp}
+    floor = min(host_bp, seed_bp) if seed_bp > 0 else host_bp
+    big = {b: cs for b, cs in contigs.items() if bp[b] >= floor}
     if not big or len(busco_dirs) < 2:
         return {}, {}, {}
     uni = scan_bins(big, Path(busco_dirs[0]))
-    hosts = [b for b in big if len(uni[b]) >= min_universal]
+    hosts = [b for b in big if len(uni[b]) >= (min_universal if bp[b] >= host_bp else seed_min_universal)]
     if not hosts:
         return {}, {}, {}
     cand = {b: cs for b, cs in contigs.items() if bp[b] >= min_bp}
